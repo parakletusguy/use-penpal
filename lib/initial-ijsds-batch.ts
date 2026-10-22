@@ -32,6 +32,14 @@ export function manuscriptTitle(fileName: string) {
   return fileName.replace(/\.docx$/i, "");
 }
 
+// Uploaded manuscripts use this prefix in source_file_id; the colon keeps them
+// from ever passing the Drive file ID check.
+export const UPLOAD_SOURCE_PREFIX = "upload:";
+
+export function isDriveSource(sourceFileId: string) {
+  return !sourceFileId.startsWith(UPLOAD_SOURCE_PREFIX);
+}
+
 export function driveFileUrl(fileId: string) {
   return `https://drive.google.com/open?id=${encodeURIComponent(fileId)}`;
 }

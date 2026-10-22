@@ -8,7 +8,7 @@ import { RunAnalysisButton } from "@/app/manuscripts/[id]/run-analysis-button";
 import { SourceUpload } from "@/app/manuscripts/[id]/source-upload";
 import { UploadRevisedToDriveButton } from "@/app/manuscripts/[id]/upload-revised-to-drive-button";
 import { VerifyReferencesButton } from "@/app/manuscripts/[id]/verify-references-button";
-import { driveFileUrl } from "@/lib/initial-ijsds-batch";
+import { driveFileUrl, isDriveSource } from "@/lib/initial-ijsds-batch";
 import { isDriveUploadConfigured } from "@/lib/drive/upload-revised-document";
 import { requireEditor } from "@/lib/editor-access";
 
@@ -70,7 +70,7 @@ export default async function ManuscriptPage({ params }: { params: Promise<{ id:
         <div>
           <p className="eyebrow">Manuscript workspace</p>
           <h1>{manuscript.title ?? manuscript.source_file_name}</h1>
-          <a className="drive-link" href={driveFileUrl(manuscript.source_file_id)} rel="noreferrer" target="_blank">Open unchanged Drive original ↗</a>
+          {isDriveSource(manuscript.source_file_id) ? <a className="drive-link" href={driveFileUrl(manuscript.source_file_id)} rel="noreferrer" target="_blank">Open unchanged Drive original ↗</a> : null}
         </div>
         <div className="status-stack"><span className="status"><i />{labelFromStatus(manuscript.workflow_status)}</span><span className="status status-muted">Consent recorded</span></div>
       </header>

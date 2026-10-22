@@ -7,6 +7,9 @@ import { assessIjsdsDocxStructure } from "@/lib/ijsds/docx-structure";
 import { assessIjsdsTechnicalProfile, IJSDS_TECHNICAL_PROFILE_VERSION } from "@/lib/ijsds/technical-profile";
 import { createClient } from "@/utils/supabase/server";
 
+// Leaves room for a reasoning model to finish a full manuscript review.
+export const maxDuration = 300;
+
 function validId(value: string) {
   const id = Number(value);
   return Number.isSafeInteger(id) && id > 0 ? id : null;
@@ -80,6 +83,7 @@ export async function POST(
       model_provider: "openai",
       report_content: {
         findingCount: findings.length,
+        model: review.model,
         profileVersion: IJSDS_TECHNICAL_PROFILE_VERSION,
         suggestionCount: review.suggestions.length,
         documentStructureFindingCount: docxStructure.findings.length,

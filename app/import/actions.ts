@@ -1,10 +1,12 @@
 "use server";
 
+import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import {
   IJSDS_INITIAL_FOLDER,
   IJSDS_INITIAL_MANUSCRIPTS,
   manuscriptTitle,
+  UPLOAD_SOURCE_PREFIX,
   WORD_DOCUMENT_MIME,
 } from "@/lib/initial-ijsds-batch";
 import { requireEditor } from "@/lib/editor-access";
@@ -85,4 +87,75 @@ export async function importVerifiedIJSDSBatch(
   revalidatePath("/import");
   revalidatePath("/manuscripts");
   return { message: `${manuscriptCount} manuscripts are ready in your workspace.`, status: "success" };
+}
+
+const MAX_UPLOAD_BATCH = 50;
+
+export type UploadedManuscriptsResult =
+  | { manuscripts: { fileName: string; id: number }[]; ok: true }
+  | { message: string; ok: false };
+
+export async function createUploadedManuscripts(
+  fileNames: string[],
+  consentConfirmed: boolean,
+): Promise<UploadedManuscriptsResult> {
+  const { editorId, supabase } = await requireEditor();
+  if (!consentConfirmed) {
+    return { message: "Confirm that every author has consented to AI-assisted review.", ok: false };
+  }
+  if (
+    !Array.isArray(fileNames) || !fileNames.length || fileNames.length > MAX_UPLOAD_BATCH ||
+    fileNames.some((name) => typeof name !== "string" || !/\.docx$/i.test(name) || name.length > 255)
+  ) {
+    return { message: `Choose between 1 and ${MAX_UPLOAD_BATCH} .docx files.`, ok: false };
+  }
+
+  const completedAt = new Date().toISOString();
+  const { data: batch, error: batchError } = await supabase
+    .from("import_batches")
+    .insert({
+      attention_file_count: 0,
+      completed_at: completedAt,
+      editor_id: editorId,
+      import_notes: `Direct upload. AI consent confirmed by the editor for all ${fileNames.length} manuscripts.`,
+      import_status: "complete",
+      imported_file_count: fileNames.length,
+      source_folder_id: "upload",
+      source_folder_name: "Direct upload",
+      source_provider: "upload",
+      total_files: fileNames.length,
+      valid_file_count: fileNames.length,
+    })
+    .select("id")
+    .single();
+
+  if (batchError || !batch) return { message: "PenPal could not create the upload batch. Please try again.", ok: false };
+
+  const { data: manuscripts, error: manuscriptsError } = await supabase
+    .from("manuscripts")
+    .insert(fileNames.map((fileName) => ({
+      batch_id: batch.id,
+      consent_recorded_at: completedAt,
+      consent_status: "recorded",
+      consent_verified_by: editorId,
+      editor_id: editorId,
+      source_file_id: `${UPLOAD_SOURCE_PREFIX}${randomUUID()}`,
+      source_file_name: fileName,
+      source_mime_type: WORD_DOCUMENT_MIME,
+      title: manuscriptTitle(fileName),
+      workflow_status: "imported",
+    })))
+    .select("id, source_file_name");
+
+  if (manuscriptsError || !manuscripts) {
+    await supabase
+      .from("import_batches")
+      .update({ import_notes: "Upload did not complete. No manuscript records were created.", import_status: "failed" })
+      .eq("id", batch.id);
+    return { message: "PenPal could not create the manuscript records. Please try again.", ok: false };
+  }
+
+  revalidatePath("/");
+  revalidatePath("/manuscripts");
+  return { manuscripts: manuscripts.map((manuscript) => ({ fileName: manuscript.source_file_name, id: manuscript.id })), ok: true };
 }

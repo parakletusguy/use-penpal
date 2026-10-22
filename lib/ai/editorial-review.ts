@@ -171,7 +171,7 @@ function readOpenAiErrorDetails(payload: unknown) {
 
 export async function createEditorialReview(manuscriptText: string) {
   const apiKey = process.env.OPENAI_API_KEY;
-  const model = process.env.OPENAI_MODEL || "gpt-4o-mini";
+  const model = process.env.OPENAI_REVIEW_MODEL || process.env.OPENAI_MODEL || "gpt-4o-mini";
   if (!apiKey) throw new Error("OpenAI is not configured.");
 
   const limitedText = manuscriptText.slice(0, 120_000);
@@ -183,7 +183,8 @@ MANUSCRIPT END`;
     body: JSON.stringify({
       input,
       instructions: editorialInstructions,
-      max_output_tokens: 8_000,
+      // Reasoning models spend part of this budget before writing the review.
+      max_output_tokens: 32_000,
       model,
       store: false,
       text: {
@@ -197,7 +198,7 @@ MANUSCRIPT END`;
     }),
     headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
     method: "POST",
-    signal: AbortSignal.timeout(90_000),
+    signal: AbortSignal.timeout(270_000),
   });
 
   if (!response.ok) {
@@ -217,7 +218,7 @@ MANUSCRIPT END`;
   if (!outputText) throw new Error("OpenAI returned no usable review.");
 
   try {
-    return parseReview(JSON.parse(outputText), limitedText);
+    return { ...parseReview(JSON.parse(outputText), limitedText), model };
   } catch {
     throw new Error("OpenAI returned a review that PenPal could not validate.");
   }

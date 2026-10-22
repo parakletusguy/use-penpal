@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { BrandName } from "@/components/brand-name";
 import { ImportButton } from "@/app/import/import-button";
+import { UploadImport } from "@/app/import/upload-import";
 import { IJSDS_INITIAL_FOLDER, IJSDS_INITIAL_MANUSCRIPTS } from "@/lib/initial-ijsds-batch";
 import { requireEditor } from "@/lib/editor-access";
 
@@ -53,6 +54,15 @@ export default async function ImportPage() {
           </dl>
         </div>
         <ImportButton alreadyImported={alreadyImported} manuscriptCount={manuscriptCount} />
+      </section>
+
+      <section className="connection-card" aria-labelledby="upload-heading">
+        <div>
+          <p className="eyebrow">Additional manuscripts</p>
+          <h2 id="upload-heading">Upload Word manuscripts directly.</h2>
+          <p className="lede">Each .docx becomes its own manuscript with a private source copy, ready for batch review. Your files are copied into PenPal and are not changed.</p>
+        </div>
+        <UploadImport />
       </section>
     </main>
   );
