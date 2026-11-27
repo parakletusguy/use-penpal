@@ -1,0 +1,104 @@
+"use client";
+
+import { useActionState, useState } from "react";
+import { ArrowRight, BookOpen, ChevronDown, FileText, FolderOpen, GraduationCap, LockKeyhole, ScrollText } from "lucide-react";
+import { signIn, submitProject } from "@/app/actions";
+import { pathways, type StudyPathway } from "@/lib/workflow";
+
+export function SignInForm() {
+  const [state, submit, pending] = useActionState(signIn, null);
+  return (
+    <form className="form-stack" action={submit}>
+      <label className="field">Email address
+        <input name="email" type="email" inputMode="email" autoComplete="email" required autoFocus />
+      </label>
+      {state && <p className={state.success ? "notice success" : "notice warning"} role="status">{state.message}</p>}
+      <button className="button primary" type="submit" disabled={pending}>
+        {pending ? "Sending link…" : "Send sign-in link"}<ArrowRight size={18} aria-hidden="true" />
+      </button>
+    </form>
+  );
+}
+
+const pathwayIcons = {
+  undergraduate: GraduationCap, masters: BookOpen, doctoral: ScrollText, paper: FileText,
+};
+
+const outlines: Record<StudyPathway, string[]> = {
+  undergraduate: ["Introduction", "Literature review", "Methodology", "References"],
+  masters: ["Introduction", "Literature review", "Research design", "References"],
+  doctoral: ["Research problem", "Literature review", "Approach", "References"],
+  paper: ["Introduction", "Literature review", "Methods", "References"],
+};
+
+export function ProjectForm({ id }: { id: string }) {
+  const [pathway, setPathway] = useState<StudyPathway>("undergraduate");
+  const [title, setTitle] = useState("");
+  const [mode, setMode] = useState("proposal");
+  const [consent, setConsent] = useState(false);
+  const [state, submit, pending] = useActionState(submitProject, null);
+
+  return (
+    <form action={submit} className="panel setup-card">
+      <input type="hidden" name="id" value={id} />
+      <header className="page-heading">
+        <h1>Create a project</h1>
+        <p>Choose a pathway and give your research a working title.</p>
+      </header>
+      <div className="setup-grid">
+        <div className="form-stack">
+          <fieldset className="pathways">
+            <legend>Research pathway</legend>
+            <div className="pathway-grid">
+              {pathways.map(({ id, label }) => {
+                const Icon = pathwayIcons[id];
+                return (
+                  <label className="pathway" key={id}>
+                    <Icon size={22} aria-hidden="true" />
+                    <span>{label}</span>
+                    <input type="radio" name="pathway" value={id} checked={pathway === id}
+                      onChange={() => setPathway(id)} />
+                  </label>
+                );
+              })}
+            </div>
+          </fieldset>
+          <label className="field">Working title
+            <input name="title" value={title} onChange={(event) => setTitle(event.target.value)}
+              required minLength={3} maxLength={140} placeholder="Financial inclusion in Nigeria" />
+          </label>
+          <div className="form-row">
+            <label className="field">Study mode
+              <span className="select-wrap">
+                <select name="mode" value={mode} onChange={(event) => setMode(event.target.value)}>
+                  <option value="proposal">Research proposal</option>
+                  <option value="completed">Completed study</option>
+                </select>
+                <ChevronDown size={17} aria-hidden="true" />
+              </span>
+            </label>
+            <div className="field">Citation style <span className="read-only">APA 7</span></div>
+          </div>
+        </div>
+        <aside className="outline" aria-label="Project outline preview">
+          <div className="tile-icon"><FolderOpen aria-hidden="true" size={23} /></div>
+          <h2>Project outline</h2>
+          <ul>{outlines[pathway].map((item) => <li key={item}><FileText size={16} aria-hidden="true" />{item}</li>)}</ul>
+        </aside>
+      </div>
+      <div className="setup-footer">
+        <div className="privacy">
+          <p><LockKeyhole size={16} aria-hidden="true" />Only you can access this project.</p>
+          <label className="check">
+            <input type="checkbox" name="consent" checked={consent} onChange={(event) => setConsent(event.target.checked)} required />
+            <span>Allow PenPal to share the search terms I submit with OpenAlex.</span>
+          </label>
+        </div>
+        <button className="button primary" type="submit" disabled={pending}>
+          {pending ? "Creating project…" : "Create project"}<ArrowRight size={18} aria-hidden="true" />
+        </button>
+      </div>
+      {state && <p className="notice warning" role="alert">{state.message}</p>}
+    </form>
+  );
+}
