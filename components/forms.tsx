@@ -7,14 +7,39 @@ import { pathways, type StudyPathway } from "@/lib/workflow";
 
 export function SignInForm() {
   const [state, submit, pending] = useActionState(signIn, null);
+  if (state?.step === "code") {
+    return (
+      <form key="code" className="form-stack" action={submit}>
+        <input name="email" type="hidden" value={state.email} />
+        <p>Signing in as <strong>{state.email}</strong></p>
+        <label className="field">Verification code
+          <input name="code" type="text" inputMode="numeric" autoComplete="one-time-code"
+            pattern="[0-9]{6}" maxLength={6} required autoFocus />
+        </label>
+        <p className={state.success ? "notice success" : "notice warning"} role="status">{state.message}</p>
+        <button className="button primary" type="submit" name="intent" value="verify" disabled={pending}>
+          Sign in<ArrowRight size={18} aria-hidden="true" />
+        </button>
+        <div className="form-row">
+          <button className="button secondary" type="submit" name="intent" value="resend" formNoValidate disabled={pending}>
+            Resend code
+          </button>
+          <button className="button secondary" type="submit" name="intent" value="change-email" formNoValidate disabled={pending}>
+            Change email
+          </button>
+        </div>
+      </form>
+    );
+  }
+
   return (
-    <form className="form-stack" action={submit}>
+    <form key="email" className="form-stack" action={submit}>
       <label className="field">Email address
         <input name="email" type="email" inputMode="email" autoComplete="email" required autoFocus />
       </label>
-      {state && <p className={state.success ? "notice success" : "notice warning"} role="status">{state.message}</p>}
+      {state && <p className="notice warning" role="status">{state.message}</p>}
       <button className="button primary" type="submit" disabled={pending}>
-        {pending ? "Sending link…" : "Send sign-in link"}<ArrowRight size={18} aria-hidden="true" />
+        {pending ? "Sending code…" : "Send sign-in code"}<ArrowRight size={18} aria-hidden="true" />
       </button>
     </form>
   );

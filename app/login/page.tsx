@@ -15,7 +15,7 @@ export default async function Login({ searchParams }: { searchParams: Promise<{ 
             <h1>Sign in to PenPal</h1>
             <p>Use your email to open your private research workspace.</p>
           </header>
-          {expired && <p className="notice warning" role="alert">This sign-in link has expired. Request a new one below.</p>}
+          {expired && <p className="notice warning" role="alert">This sign-in link couldn’t be verified. Request a code below.</p>}
           <SignInForm />
         </section>
       </main>
