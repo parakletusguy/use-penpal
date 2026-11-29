@@ -1,0 +1,61 @@
+import { NextResponse } from "next/server";
+import { ownsProject, saveSource, updateDraft } from "@/lib/repository";
+import { searchWorks } from "@/lib/providers";
+import { getSession } from "@/lib/supabase";
+import { draftInput, projectIdSchema, searchInput, sourceInput } from "@/lib/workflow";
+
+export const runtime = "nodejs";
+type Context = { params: Promise<{ id: string }> };
+type Operation = "literature" | "draft";
+
+const fail = (error: string, status: number) => NextResponse.json({ error }, { status });
+
+async function handle(request: Request, context: Context, operation: Operation) {
+  if (request.headers.get("sec-fetch-site") === "cross-site") return fail("This request must come from PenPal.", 403);
+  if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) {
+    return fail("Send this request as JSON.", 415);
+  }
+  const { id } = await context.params;
+  if (!projectIdSchema.safeParse(id).success) return fail("Project not found.", 404);
+
+  try {
+    const session = await getSession();
+    if (!session) return fail("Sign in again to continue.", 401);
+    if (!await ownsProject(session, id)) return fail("Project not found.", 404);
+
+    const raw = await request.text();
+    if (raw.length > 200_000) return fail("This draft exceeds the supported size.", 413);
+    let input: unknown;
+    try { input = JSON.parse(raw); }
+    catch { return fail("The request could not be read.", 400); }
+
+    if (operation === "draft") {
+      const draft = draftInput.safeParse(input);
+      if (!draft.success) return fail("Use supported formatting and citations from this project.", 400);
+      const version = await updateDraft(session, id, draft.data.document, draft.data.version);
+      if (version === "invalid-source") return fail("One or more citations require a verified source from this project.", 422);
+      if (version === "conflict") return fail("This draft changed in another tab. Copy your edits before reloading.", 409);
+      return NextResponse.json({ version });
+    }
+
+    const search = searchInput.safeParse(input);
+    if (search.success) {
+      try {
+        return NextResponse.json({ results: await searchWorks(search.data, request.signal) });
+      } catch {
+        return fail("OpenAlex is unavailable right now. Your search terms are still here.", 503);
+      }
+    }
+
+    const source = sourceInput.safeParse(input);
+    if (!source.success) return fail("Enter a search of 2–220 characters or select a source.", 400);
+    const saved = await saveSource(session, id, source.data.workId, request.signal);
+    return saved ? NextResponse.json({ source: saved }) : fail("This source is no longer available.", 404);
+  } catch {
+    return fail(operation === "draft" ? "We couldn’t save your draft. Your changes are still here."
+      : "We couldn’t complete that action. Please try again.", 503);
+  }
+}
+
+export const POST = (request: Request, context: Context) => handle(request, context, "literature");
+export const PATCH = (request: Request, context: Context) => handle(request, context, "draft");

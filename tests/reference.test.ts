@@ -1,0 +1,60 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { formatCitations } from "../lib/citations.ts";
+import { assessMetadata, normalizeDoi, toDiscoveryRecord } from "../lib/providers.ts";
+import { citedSourceIds, draftInput } from "../lib/workflow.ts";
+
+const RETRIEVED = "2026-11-27T00:00:00.000Z";
+const SOURCE_ID = "75f0ad65-c695-42dd-b36a-7847c3da2e5e";
+const doi = "10.1596/978-1-4648-1897-4";
+const title = "The Global Findex Database 2021: Financial Inclusion, Digital Payments, and Resilience in the Age of COVID-19";
+const raw = {
+  id: "https://openalex.org/W123",
+  display_name: title,
+  doi: "https://doi.org/" + doi.toUpperCase(),
+  authorships: [{ author: { display_name: "Aslı Demirgüç-Kunt" } }],
+  publication_year: 2022,
+  abstract_inverted_index: { access: [2], financial: [1], Tracks: [0] },
+};
+const crossref = {
+  DOI: doi, title: [title], type: "book", publisher: "World Bank",
+  published: { "date-parts": [[2022]] },
+  author: [
+    { given: "Asli", family: "Demirgüç-Kunt" }, { given: "Leora", family: "Klapper" },
+    { given: "Dorothe", family: "Singer" }, { given: "Saniya", family: "Ansar" },
+  ],
+};
+const record = toDiscoveryRecord(raw, RETRIEVED)!;
+
+test("normalizes DOI and reconstructs an abstract in its original order", () => {
+  assert.equal(normalizeDoi(raw.doi), doi);
+  assert.equal(record.abstract, "Tracks financial access");
+  assert.equal(toDiscoveryRecord({ ...raw, abstract_inverted_index: null }, RETRIEVED)?.abstract, null);
+  assert.equal(toDiscoveryRecord({ ...raw, id: "https://example.com/W123" }, RETRIEVED), null);
+});
+
+test("only matching provider-backed metadata produces a citation option", () => {
+  const verified = assessMetadata(record, crossref);
+  assert.equal(verified.status, "verified");
+  assert.equal(assessMetadata(record, { ...crossref, title: ["Different work"] }).status, "conflict");
+  assert.equal(assessMetadata(record, { ...crossref, author: [{ family: "Different" }] }).status, "conflict");
+  assert.equal(assessMetadata(record, { ...crossref, published: { "date-parts": [[2024]] } }).status, "conflict");
+  assert.equal(assessMetadata({ ...record, doi: null }, crossref).status, "unresolved");
+  const [option] = formatCitations([{ ...record, id: SOURCE_ID, verification: "verified",
+    reference: verified.reference, verifiedAt: RETRIEVED }]);
+  assert.equal(option.inline, "(Demirgüç-Kunt et al., 2022)");
+  assert.match(option.bibliography, /10\.1596\/978-1-4648-1897-4/);
+  assert.deepEqual(formatCitations([{ ...record, id: SOURCE_ID, verification: "conflict",
+    reference: null, verifiedAt: null }]), []);
+});
+
+test("drafts retain a unique list of stable citation IDs and reject arbitrary nodes", () => {
+  const citation = { type: "citation", attrs: { sourceId: SOURCE_ID } };
+  const payload = {
+    version: 0,
+    document: { type: "doc", content: [{ type: "paragraph", content: [citation, citation] }] },
+  };
+  assert.deepEqual(citedSourceIds(draftInput.parse(payload).document), [SOURCE_ID]);
+  payload.document.content[0].content.push({ type: "image", attrs: { sourceId: SOURCE_ID } });
+  assert.equal(draftInput.safeParse(payload).success, false);
+});

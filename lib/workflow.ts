@@ -1,0 +1,125 @@
+import { z } from "zod";
+
+export const pathways = [
+  { id: "undergraduate", label: "Undergraduate project", heading: "Measuring the research topic" },
+  { id: "masters", label: "Master’s thesis", heading: "Review of relevant literature" },
+  { id: "doctoral", label: "Doctoral dissertation", heading: "Background and theoretical context" },
+  { id: "paper", label: "Research paper", heading: "Background" },
+] as const;
+
+export const pathwayIds = ["undergraduate", "masters", "doctoral", "paper"] as const;
+export const modes = ["proposal", "completed"] as const;
+export const consentVersion = "research-discovery-v1";
+export const workIdSchema = z.string().regex(/^W[1-9]\d{0,18}$/);
+export const projectIdSchema = z.uuid();
+
+export const projectInput = z.object({
+  id: projectIdSchema,
+  title: z.string().trim().min(3).max(140),
+  pathway: z.enum(pathwayIds),
+  mode: z.enum(modes),
+  consent: z.literal("on"),
+});
+
+export const searchInput = z.object({
+  action: z.literal("search"),
+  query: z.string().trim().min(2).max(220),
+  year: z.enum(["all", "2020", "2015", "2010"]),
+  access: z.enum(["all", "abstract", "metadata"]),
+  publication: z.enum(["all", "article", "book", "report"]),
+});
+
+export const sourceInput = z.object({ action: z.literal("save"), workId: workIdSchema });
+
+const marks = z.array(z.strictObject({ type: z.enum(["bold", "italic"]) })).max(2);
+const inlineNode = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("text"), text: z.string().min(1).max(25_000), marks: marks.optional() }),
+  z.strictObject({ type: z.literal("hardBreak"), marks: marks.optional() }),
+  z.strictObject({ type: z.literal("citation"), attrs: z.strictObject({ sourceId: z.uuid() }) }),
+]);
+const paragraph = z.strictObject({
+  type: z.literal("paragraph"), content: z.array(inlineNode).min(1).max(500).optional(),
+});
+export const draftSchema = z.strictObject({
+  type: z.literal("doc"),
+  content: z.array(paragraph).min(1).max(300),
+});
+export const draftInput = z.object({
+  version: z.number().int().nonnegative().max(2_000_000_000),
+  document: draftSchema,
+});
+
+export type StudyPathway = (typeof pathwayIds)[number];
+export type StudyMode = (typeof modes)[number];
+export type Draft = z.infer<typeof draftSchema>;
+export type SearchInput = z.infer<typeof searchInput>;
+
+export const blankDraft: Draft = { type: "doc", content: [{ type: "paragraph" }] };
+
+export function citedSourceIds(document: Draft) {
+  const ids = new Set<string>();
+  for (const block of document.content) {
+    for (const node of block.content ?? []) {
+      if (node.type === "citation") ids.add(node.attrs.sourceId);
+    }
+  }
+  return [...ids];
+}
+
+export type DiscoveryRecord = {
+  workId: string;
+  title: string;
+  doi: string | null;
+  authors: string[];
+  year: number | null;
+  publication: string | null;
+  abstract: string | null;
+  url: string;
+  retrievedAt: string;
+};
+
+export type ReferenceRecord = {
+  type: string;
+  title: string;
+  DOI: string;
+  author: Array<{ family?: string; given?: string; literal?: string }>;
+  issued: { "date-parts": [[number]] };
+  "container-title"?: string;
+  publisher?: string;
+  volume?: string;
+  issue?: string;
+  page?: string;
+  number?: string;
+};
+
+export type Verification = "verified" | "conflict" | "unresolved" | "unavailable";
+
+export type SavedSource = DiscoveryRecord & {
+  id: string;
+  verification: Verification;
+  verifiedAt: string | null;
+  reference: ReferenceRecord | null;
+};
+
+export type Project = {
+  id: string;
+  title: string;
+  pathway: StudyPathway;
+  mode: StudyMode;
+  draft: Draft;
+  draft_version: number;
+  updated_at: string;
+};
+
+export const verificationLabels: Record<Verification, string> = {
+  verified: "Metadata verified",
+  conflict: "Metadata conflict",
+  unresolved: "Metadata unresolved",
+  unavailable: "Verification unavailable",
+};
+
+export const projectPath = (id: string, view?: "literature" | "write") =>
+  `/app/projects/${id}${view ? `?view=${view}` : ""}`;
+
+export const sourcePath = (projectId: string, sourceId: string) =>
+  `${projectPath(projectId, "literature")}&source=${sourceId}`;
