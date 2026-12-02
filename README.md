@@ -15,3 +15,11 @@ Etta routes the researcher's submitted query to OpenAlex in this slice. Saving a
 ## Verify
 
 `npm test` exercises provider metadata and citation formatting, tracking of citation IDs, and owner isolation using the migration in embedded Postgres. Run `npm run lint`, `npm run typecheck`, and `npm run build` for application checks.
+
+## Discovery jobs API
+
+- `POST /api/projects/{id}/discovery` accepts a client-generated job UUID and a `search` payload with the same fields as the existing Discover request. Repeating the UUID with the same project and search returns the existing job.
+- `GET /api/projects/{id}/discovery` returns the latest job for that project. `GET /api/jobs/{id}` returns the owner’s current status, attempt, and results. The job UUID can be used to find server logs.
+- `POST /api/jobs/{id}/cancel` and `POST /api/jobs/{id}/retry` accept the displayed `attempt`. Repeating an action for an older attempt cannot modify a newer one. A search has up to three attempts, and retries reuse the stored query and filters.
+
+The API records jobs as queued, running, succeeded, failed, or cancelled. A route callback starts the bounded OpenAlex request after the response. An interrupted attempt expires after 30 seconds, and the next status read records the failure. Cancellation prevents the job from publishing a late result. The current Discover screen still uses its original search route pending the job status UI.
