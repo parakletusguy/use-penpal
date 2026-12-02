@@ -1,3 +1,9 @@
+export class ProjectRequestError extends Error {
+  constructor(message: string, readonly status: number, readonly retryable: boolean, readonly traceId?: string) {
+    super(message);
+  }
+}
+
 export async function projectRequest<T>(id: string, method: "POST" | "PATCH", input: unknown, signal?: AbortSignal) {
   const response = await fetch("/api/projects/" + id, {
     method,
@@ -7,7 +13,12 @@ export async function projectRequest<T>(id: string, method: "POST" | "PATCH", in
   });
   const data = await response.json().catch(() => null);
   if (!response.ok || !data) {
-    throw new Error(typeof data?.error === "string" ? data.error : "That action did not complete. Try again.");
+    throw new ProjectRequestError(
+      typeof data?.error === "string" ? data.error : "That action did not complete. Try again.",
+      response.status,
+      typeof data?.retryable === "boolean" ? data.retryable : response.status === 429 || response.status >= 500,
+      typeof data?.traceId === "string" ? data.traceId : undefined,
+    );
   }
   return data as T;
 }

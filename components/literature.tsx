@@ -1,9 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Bookmark, BookOpen, ChevronDown, ExternalLink, Info, Search, Sparkles } from "lucide-react";
-import { projectRequest } from "@/lib/api-client";
+import { ProjectRequestError, projectRequest } from "@/lib/api-client";
 import { projectPath, type DiscoveryRecord, type SavedSource, type SearchInput } from "@/lib/workflow";
 import { AccessBadge, EttaHeading, Modal, VerificationBadge } from "@/components/primitives";
 
@@ -13,11 +13,15 @@ const metadata = (source: DiscoveryRecord) => [
   source.publication,
 ].filter(Boolean).join(" · ");
 
-function selectOptions(label: string, options: [string, string][], onChange: (value: string) => void) {
+type SearchNotice =
+  | { kind: "validation" | "cancelled"; message: string }
+  | { kind: "failure"; message: string; input: SearchInput; retryable: boolean; traceId?: string; signIn: boolean };
+
+function selectOptions(label: string, options: [string, string][], value: string, onChange: (value: string) => void) {
   return <label className="filter">
     <span className="sr-only">{label}</span>
     <span className="select-wrap">
-      <select onChange={(event) => onChange(event.target.value)}>
+      <select value={value} onChange={(event) => onChange(event.target.value)}>
         {options.map(([value, title]) => <option value={value} key={value}>{title}</option>)}
       </select>
       <ChevronDown size={15} aria-hidden="true" />
@@ -32,15 +36,14 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
   const [year, setYear] = useState<SearchInput["year"]>("all");
   const [access, setAccess] = useState<SearchInput["access"]>("all");
   const [publication, setPublication] = useState<SearchInput["publication"]>("all");
-  const [results, setResults] = useState<DiscoveryRecord[] | null>(null);
-  const [resultQuery, setResultQuery] = useState("");
+  const [results, setResults] = useState<{ query: string; records: DiscoveryRecord[] } | null>(null);
   const [saved, setSaved] = useState(initialSources);
   const [selected, setSelected] = useState<DiscoveryRecord | null>(initialSource ?? null);
   const [tab, setTab] = useState<"find" | "saved">(initialSource ? "saved" : "find");
   const [ettaOpen, setEttaOpen] = useState(false);
-  const [pending, setPending] = useState(false);
+  const [searching, setSearching] = useState<SearchInput | null>(null);
   const [saving, setSaving] = useState(false);
-  const [searchError, setSearchError] = useState("");
+  const [searchNotice, setSearchNotice] = useState<SearchNotice | null>(null);
   const [sourceError, setSourceError] = useState("");
   const active = useRef<AbortController | null>(null);
   const saveBusy = useRef(false);
@@ -49,35 +52,44 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
   const sameSource = (a: DiscoveryRecord, b: DiscoveryRecord) => a.workId === b.workId || Boolean(a.doi && a.doi === b.doi);
   const selectedSaved = selected ? saved.find((source) => sameSource(source, selected)) : undefined;
 
-  async function runSearch(event?: FormEvent<HTMLFormElement>) {
-    event?.preventDefault();
+  function startSearch() {
     const term = query.trim();
     if (term.length < 2 || term.length > 220) {
-      setSearchError("Enter 2–220 characters to search.");
+      setSearchNotice({ kind: "validation", message: "Enter 2–220 characters to search." });
       return;
     }
+    void runSearch({ action: "search", query: term, year, access, publication });
+  }
+
+  async function runSearch(input: SearchInput) {
     active.current?.abort();
     const request = new AbortController();
     active.current = request;
-    setPending(true);
-    setSearchError("");
+    setSearching(input);
+    setSearchNotice(null);
     setEttaOpen(false);
     setSelected(null);
     setTab("find");
     try {
-      const response = await projectRequest<{ results: DiscoveryRecord[] }>(projectId, "POST", {
-        action: "search", query: term, year, access, publication,
-      }, request.signal);
+      const response = await projectRequest<{ results: DiscoveryRecord[] }>(projectId, "POST", input, request.signal);
       if (active.current === request && !request.signal.aborted) {
-        setResults(response.results);
-        setResultQuery(term);
+        setResults({ query: input.query, records: response.results });
       }
     } catch (error) {
-      if (!request.signal.aborted) setSearchError(error instanceof Error ? error.message : "Search could not complete.");
+      if (active.current !== request || request.signal.aborted) return;
+      const failure = error instanceof ProjectRequestError ? error : null;
+      setSearchNotice({
+        kind: "failure",
+        input,
+        message: failure?.message ?? "We couldn’t connect to PenPal. Your search terms are still here.",
+        retryable: failure?.retryable ?? true,
+        traceId: failure?.traceId,
+        signIn: failure?.status === 401,
+      });
     } finally {
       if (active.current === request) {
         active.current = null;
-        setPending(false);
+        setSearching(null);
       }
     }
   }
@@ -86,8 +98,8 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
     if (!active.current) return;
     active.current.abort();
     active.current = null;
-    setPending(false);
-    setSearchError("Search stopped. Your search terms are still here.");
+    setSearching(null);
+    setSearchNotice({ kind: "cancelled", message: "Search stopped. Your search terms are still here." });
   }
 
   function review(source: DiscoveryRecord) {
@@ -169,10 +181,11 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
       <p className="scope"><strong>Search scope</strong><span>{title}</span></p>
       <p className="etta-query">{query.trim() || "Enter your topic in the search field."}</p>
       <p className="etta-note">Etta sends these search terms to OpenAlex and returns the matching records.</p>
-      <button className="button secondary" type="button" onClick={() => void runSearch()} disabled={pending}><Search size={17} aria-hidden="true" />Run search</button>
+      <button className="button secondary" type="button" onClick={startSearch} disabled={Boolean(searching)}><Search size={17} aria-hidden="true" />Run search</button>
     </>
   );
-  const sourceList = tab === "saved" ? saved : results;
+  const sourceList = tab === "saved" ? saved : results?.records;
+  const previousResults = tab === "find" && Boolean(searching || searchNotice);
 
   return (
     <section>
@@ -182,31 +195,48 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
         <button type="button" aria-pressed={tab === "saved"} onClick={() => setTab("saved")}>Saved sources{saved.length ? " (" + saved.length + ")" : ""}</button>
       </div>
       {tab === "find" && (
-        <form className="search-form" onSubmit={runSearch}>
+        <form className="search-form" onSubmit={(event) => { event.preventDefault(); if (!searching) startSearch(); }}>
           <label className="search-field">
             <Search size={20} aria-hidden="true" /><span className="sr-only">Search scholarly records</span>
             <input type="search" value={query} onChange={(event) => setQuery(event.target.value)}
               minLength={2} maxLength={220} required placeholder="Enter a research topic" />
           </label>
-          {pending
-            ? <button className="button secondary" type="button" onClick={cancelSearch}>Stop search</button>
-            : <button className="button primary" type="submit"><Search size={18} aria-hidden="true" />Search</button>}
+          {searching
+            ? <button key="cancel" className="button secondary" type="button" onClick={cancelSearch}>Stop search</button>
+            : <button key="submit" className="button primary" type="submit"><Search size={18} aria-hidden="true" />Search</button>}
           <button className="button etta-mobile" type="button" onClick={() => setEttaOpen(true)}><Sparkles size={18} aria-hidden="true" />Ask Etta</button>
           <div className="filters">
-            {selectOptions("Publication year", [["all", "Any year"], ["2020", "2020 onward"], ["2015", "2015 onward"], ["2010", "2010 onward"]], (value) => setYear(value as SearchInput["year"]))}
-            {selectOptions("Access level", [["all", "Any access level"], ["abstract", "Has abstract"], ["metadata", "Metadata only"]], (value) => setAccess(value as SearchInput["access"]))}
-            {selectOptions("Publication type", [["all", "Any publication type"], ["article", "Article"], ["book", "Book"], ["report", "Report"]], (value) => setPublication(value as SearchInput["publication"]))}
+            {selectOptions("Publication year", [["all", "Any year"], ["2020", "2020 onward"], ["2015", "2015 onward"], ["2010", "2010 onward"]], year, (value) => setYear(value as SearchInput["year"]))}
+            {selectOptions("Access level", [["all", "Any access level"], ["abstract", "Has abstract"], ["metadata", "Metadata only"]], access, (value) => setAccess(value as SearchInput["access"]))}
+            {selectOptions("Publication type", [["all", "Any publication type"], ["article", "Article"], ["book", "Book"], ["report", "Report"]], publication, (value) => setPublication(value as SearchInput["publication"]))}
           </div>
         </form>
       )}
-      {searchError && tab === "find" && <p className="notice warning" role="status">{searchError}</p>}
-      {pending && tab === "find" && <p className="notice" role="status">Searching OpenAlex…</p>}
+      {tab === "find" && searching && <p className="notice discovery-notice" role="status">Searching OpenAlex for <strong>{searching.query}</strong>…</p>}
+      {tab === "find" && searchNotice && (
+        searchNotice.kind === "failure" ? (
+          <div className="notice warning discovery-notice">
+            <p role="alert">{searchNotice.message}</p>
+            <p>Search for <strong>{searchNotice.input.query}</strong></p>
+            {searchNotice.traceId && <p className="discovery-reference">Support reference {searchNotice.traceId}</p>}
+            {searchNotice.retryable && (
+              <button className="button secondary" type="button" onClick={() => void runSearch(searchNotice.input)}>
+                Retry search
+              </button>
+            )}
+            {searchNotice.signIn && <Link className="button secondary" href="/login">Sign in</Link>}
+          </div>
+        ) : <p className={searchNotice.kind === "validation" ? "notice warning" : "notice"} role="status">{searchNotice.message}</p>
+      )}
       <div className="split">
         <div className="source-list">
           {sourceList?.length ? (
             <>
-              <p className="result-count" aria-live="polite">{sourceList.length} {tab === "saved" ? "saved" : "found"} {sourceList.length === 1 ? "source" : "sources"}
-                {tab === "find" && <> for <strong>{resultQuery}</strong></>}</p>
+              <p className="result-count" aria-live="polite">
+                {previousResults ? `Previous results · ${sourceList.length}` : `${sourceList.length} ${tab === "saved" ? "saved" : "found"}`}
+                {" "}{sourceList.length === 1 ? "source" : "sources"}
+                {tab === "find" && <> for <strong>{results?.query}</strong></>}
+              </p>
               <ul>
                 {sourceList.map((source) => (
                   <li className="panel source-card" key={source.workId}>
@@ -223,7 +253,7 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
                 ))}
               </ul>
             </>
-          ) : (
+          ) : !previousResults && (
             <div className="panel empty-panel">
               <span className="tile-icon"><BookOpen size={23} aria-hidden="true" /></span>
               <h2>{tab === "saved" ? "No saved sources yet" : results ? "No matching records" : "Search your research topic"}</h2>

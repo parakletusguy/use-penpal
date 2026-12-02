@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { ownsProject, saveSource, updateDraft } from "@/lib/repository";
 import { searchWorks } from "@/lib/providers";
@@ -43,7 +44,16 @@ async function handle(request: Request, context: Context, operation: Operation) 
       try {
         return NextResponse.json({ results: await searchWorks(search.data, request.signal) });
       } catch {
-        return fail("OpenAlex is unavailable right now. Your search terms are still here.", 503);
+        if (request.signal.aborted) return new Response(null, { status: 499 });
+        const traceId = randomUUID();
+        const code = "discovery_provider_unavailable";
+        console.warn("Discovery search failed", { code, traceId });
+        return NextResponse.json({
+          error: "We couldn’t get results from OpenAlex. Your search terms are still here.",
+          code,
+          retryable: true,
+          traceId,
+        }, { status: 503 });
       }
     }
 

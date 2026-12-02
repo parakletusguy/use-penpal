@@ -93,11 +93,16 @@ export async function searchWorks(input: SearchInput, signal?: AbortSignal) {
   url.searchParams.set("search", input.query);
   url.searchParams.set("per_page", "15");
   const result = object(await openAlex(url, signal));
+  if (!Array.isArray(result.results)) throw new Error("OpenAlex returned an invalid search response.");
   const time = new Date().toISOString();
-  return list(result.results).flatMap((work) => {
+  const records = result.results.flatMap((work) => {
     const record = toDiscoveryRecord(work, time);
     return record ? [record] : [];
   });
+  if (result.results.length > 0 && records.length === 0) {
+    throw new Error("OpenAlex returned no readable search records.");
+  }
+  return records;
 }
 
 export async function getWork(id: string, signal?: AbortSignal) {

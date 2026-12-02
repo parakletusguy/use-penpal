@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { formatCitations } from "../lib/citations.ts";
-import { assessMetadata, normalizeDoi, toDiscoveryRecord } from "../lib/providers.ts";
+import { assessMetadata, normalizeDoi, searchWorks, toDiscoveryRecord } from "../lib/providers.ts";
 import { citedSourceIds, draftInput } from "../lib/workflow.ts";
 
 const RETRIEVED = "2026-11-27T00:00:00.000Z";
@@ -31,6 +31,28 @@ test("normalizes DOI and reconstructs an abstract in its original order", () => 
   assert.equal(record.abstract, "Tracks financial access");
   assert.equal(toDiscoveryRecord({ ...raw, abstract_inverted_index: null }, RETRIEVED)?.abstract, null);
   assert.equal(toDiscoveryRecord({ ...raw, id: "https://example.com/W123" }, RETRIEVED), null);
+});
+
+test("discovery only reports an empty result for a valid empty provider response", async (t) => {
+  const search = { action: "search", query: "financial inclusion", year: "2020", access: "abstract", publication: "book" } as const;
+  const replies = [
+    Response.json({ results: [] }),
+    Response.json({ results: [raw, { display_name: "Missing a work ID" }] }),
+    Response.json({ results: [{ display_name: "Missing a work ID" }] }),
+    Response.json({ error: "Unexpected shape" }),
+    new Response(null, { status: 404 }),
+  ];
+  t.mock.method(globalThis, "fetch", async (url: URL) => {
+    assert.equal(url.hostname, "api.openalex.org");
+    assert.equal(url.searchParams.get("search"), search.query);
+    assert.equal(url.searchParams.get("filter"), "from_publication_date:2020-01-01,has_abstract:true,type:book");
+    return replies.shift();
+  });
+  assert.deepEqual(await searchWorks(search), []);
+  assert.equal((await searchWorks(search))[0]?.workId, "W123");
+  await assert.rejects(searchWorks(search), /no readable search records/i);
+  await assert.rejects(searchWorks(search), /invalid search response/i);
+  await assert.rejects(searchWorks(search), /invalid search response/i);
 });
 
 test("only matching provider-backed metadata produces a citation option", () => {
