@@ -40,8 +40,11 @@ export const searchInput = z.object({
   includeCrossref: z.boolean().optional(),
 });
 
-export const sourceInput = z.object({ action: z.literal("save"), workId: workIdSchema });
-export const doiSourceInput = z.object({ action: z.literal("save-doi"), doi: z.string().trim().min(1).max(430) });
+const reviewedSourceIds = z.array(z.uuid()).max(100).optional();
+export const sourceInput = z.object({ action: z.literal("save"), workId: workIdSchema, keepSeparateFrom: reviewedSourceIds });
+export const doiSourceInput = z.object({
+  action: z.literal("save-doi"), doi: z.string().trim().min(1).max(430), keepSeparateFrom: reviewedSourceIds,
+});
 export const manualSourceTypes = [
   { id: "article-journal", label: "Journal article" },
   { id: "book", label: "Book" },
@@ -56,6 +59,7 @@ export const manualSourceInput = z.strictObject({
   manualType: z.enum(manualSourceTypes.map((type) => type.id)),
   year: z.number().int().min(1000).max(2200).nullable(),
   publication: z.string().trim().min(1).max(300).nullable(),
+  keepSeparateFrom: reviewedSourceIds,
   url: z.string().trim().max(2000).transform((value, context) => {
     const link = /^https?:\/\//i.test(value) && URL.parse(value);
     if (!link || !link.hostname || link.username || link.password || /\p{Cc}/u.test(value)) {
@@ -149,6 +153,10 @@ export type SavedSource = DiscoveryRecord & {
   verifiedAt: string | null;
   reference: ReferenceRecord | null;
 };
+
+export type SourceComparison = Pick<DiscoveryRecord, "title" | "authors" | "year" | "publication" | "doi">;
+export type DuplicateReview = { incoming: SourceComparison; candidates: Array<SourceComparison & { id: string }> };
+export type SourceSaveResponse = { source: SavedSource } | { duplicateReview: DuplicateReview };
 
 export type Project = {
   id: string;

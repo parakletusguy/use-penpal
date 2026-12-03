@@ -70,11 +70,11 @@ async function handle(request: Request, context: Context, operation: Operation) 
       const doi = normalizeDoi(doiRequest.data.doi);
       if (!doi) return fail("Enter a DOI such as 10.1596/978-1-4648-1897-4 or a doi.org link.", 400);
       try {
-        const source = await saveDoiSource(session, id, doi, request.signal);
+        const source = await saveDoiSource(session, id, doi, request.signal, doiRequest.data.keepSeparateFrom);
         if (source === "quota") return limitReached(randomUUID());
         if (source === "conflict") return fail("An existing source has a different DOI for this record. Review it in Saved sources.", 409);
         if (!source) return fail("Neither provider found this DOI. Check the identifier and try again.", 404);
-        return NextResponse.json({ source });
+        return NextResponse.json(source);
       } catch {
         if (request.signal.aborted) return new Response(null, { status: 499 });
         return fail("PenPal couldn’t finish checking this DOI. Try again.", 503);
@@ -89,13 +89,13 @@ async function handle(request: Request, context: Context, operation: Operation) 
           : "Review the title, authors, publication year and source details.", 400);
       }
       const source = await saveManualSource(session, id, manual.data);
-      return source ? NextResponse.json({ source }) : fail("Could not save this source. Try again.", 503);
+      return source ? NextResponse.json(source) : fail("Could not save this source. Try again.", 503);
     }
 
     const source = sourceInput.safeParse(input);
     if (!source.success) return fail("Enter a search of 2–220 characters or select a source.", 400);
-    const saved = await saveSource(session, id, source.data.workId, request.signal);
-    return saved ? NextResponse.json({ source: saved }) : fail("This source is no longer available.", 404);
+    const saved = await saveSource(session, id, source.data.workId, request.signal, source.data.keepSeparateFrom);
+    return saved ? NextResponse.json(saved) : fail("This source is no longer available.", 404);
   } catch {
     return fail(operation === "draft" ? "We couldn’t save your draft. Your changes are still here."
       : "We couldn’t complete that action. Please try again.", 503);

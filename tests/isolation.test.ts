@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { PGlite } from "@electric-sql/pglite";
+import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 
 const ALICE = "25396854-6d9e-4a98-8fba-4a706fbe4cbf";
 const BOB = "ff173eaa-4b83-48b8-9d68-53b02a27b02e";
@@ -10,7 +11,7 @@ const JOB = "b997c1a4-ae98-4a14-85f7-c00d14228de9";
 const QUOTA_JOB = "d3b35e71-c178-4398-8ad7-a3a2bc211449";
 
 test("research rows are visible only to their owner and verification is a server-only write", async (t) => {
-  const pg = new PGlite();
+  const pg = new PGlite({ extensions: { pg_trgm } });
   t.after(() => pg.close());
   // Model the Supabase roles and session helpers while executing the real migration in Postgres.
   await pg.exec(`
@@ -44,6 +45,8 @@ test("research rows are visible only to their owner and verification is a server
   await pg.exec("reset role");
   const citationStyleMigration = new URL("../supabase/migrations/20261203014111_project_citation_style.sql", import.meta.url);
   await pg.exec(await readFile(citationStyleMigration, "utf8"));
+  const duplicateMigration = new URL("../supabase/migrations/20261203065345_source_duplicate_review.sql", import.meta.url);
+  await pg.exec(await readFile(duplicateMigration, "utf8"));
   assert.deepEqual((await pg.query("select citation_style from public.research_projects")).rows, [{ citation_style: "apa" }]);
   await pg.exec("set role service_role");
   await assert.rejects(pg.query("update public.research_projects set citation_style = 'invented'"), /check constraint/);
@@ -72,6 +75,23 @@ test("research rows are visible only to their owner and verification is a server
   await assert.rejects(pg.query(metadataInsert, [PROJECT, ALICE, "f", { ...manual, manualType: "unknown" }]), /check constraint/);
   await assert.rejects(pg.query("update public.research_sources set verification='verified', reference='{}', verified_at=now() where id=$1",
     [addedManual.rows[0].id]), /check constraint/);
+
+  const saveSource = `select public.save_research_source($1, $2, repeat($3,64), $4, 'unresolved', null, $5::uuid[]) as result`;
+  const savedWork = { ...manual, title: "Rural lending and access to credit in Nigeria", authors: ["Ada Démir"], year: 2024 };
+  const incoming = { ...crossref, title: "Rural lending and access to credit: Nigeria", authors: ["Demir, A."], year: 2024 };
+  type Result = { result: { source?: { id: string }; candidates?: Array<{ id: string; title: string }> } | null };
+  const first = (await pg.query<Result>(saveSource, [ALICE, PROJECT, "f", savedWork, []])).rows[0].result;
+  assert.ok(first?.source?.id);
+  const similar = (await pg.query<Result>(saveSource, [ALICE, PROJECT, "0", incoming, []])).rows[0].result;
+  assert.equal(similar?.candidates?.[0].id, first.source.id);
+  assert.equal(similar?.candidates?.[0].title, savedWork.title);
+  assert.equal(similar?.source, undefined);
+  assert.equal((await pg.query<Result>(saveSource, [BOB, PROJECT, "0", incoming, []])).rows[0].result, null);
+  const separate = (await pg.query<Result>(saveSource, [ALICE, PROJECT, "0", incoming, [first.source.id]])).rows[0].result;
+  assert.ok(separate?.source?.id);
+  assert.notEqual(separate.source.id, first.source.id);
+  const repeat = (await pg.query<Result>(saveSource, [ALICE, PROJECT, "0", incoming, []])).rows[0].result;
+  assert.equal(repeat?.source?.id, separate.source.id);
 
   const enqueue = `insert into public.research_discovery_jobs (id, project_id, owner_id, input, expires_at)
     values ($1, $2, $3, '{"query":"financial inclusion"}', now() + interval '30 seconds')`;
@@ -116,12 +136,13 @@ test("research rows are visible only to their owner and verification is a server
   assert.equal((await pg.query("select id from public.research_projects")).rows.length, 1);
   assert.deepEqual((await pg.query("select citation_style from public.research_projects")).rows, [{ citation_style: "harvard1" }]);
   await assert.rejects(pg.query("update public.research_projects set citation_style = 'apa'"), /permission denied/);
-  assert.equal((await pg.query("select id from public.research_sources")).rows.length, 3);
+  assert.equal((await pg.query("select id from public.research_sources")).rows.length, 5);
   assert.deepEqual((await pg.query("select status, results from public.research_discovery_jobs where id = $1", [JOB])).rows,
     [{ status: "cancelled", results: null }]);
   assert.deepEqual((await pg.query("select provider_coverage from public.research_discovery_jobs where id = $1", [QUOTA_JOB])).rows,
     [{ provider_coverage: partialCoverage }]);
   await assert.rejects(pg.query("update public.research_sources set verification = 'verified'"), /permission denied/);
+  await assert.rejects(pg.query(saveSource, [ALICE, PROJECT, "0", incoming, []]), /permission denied/);
   await assert.rejects(pg.query("update public.research_discovery_jobs set status = 'running'"), /permission denied/);
   await assert.rejects(pg.query("select * from public.research_discovery_usage"), /permission denied/);
   await assert.rejects(pg.query(reserve, [ALICE]), /permission denied/);

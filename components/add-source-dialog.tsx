@@ -2,8 +2,9 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Modal } from "@/components/primitives";
+import { DuplicateReviewDetails } from "@/components/duplicate-review";
 import { projectRequest } from "@/lib/api-client";
-import { manualSourceTypes, type SavedSource } from "@/lib/workflow";
+import { manualSourceTypes, type DuplicateReview, type SavedSource, type SourceSaveResponse } from "@/lib/workflow";
 
 export function AddSourceDialog({ mode, projectId, onClose, onSaved }: {
   mode: "doi" | "manual";
@@ -13,32 +14,25 @@ export function AddSourceDialog({ mode, projectId, onClose, onSaved }: {
 }) {
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
+  const [review, setReview] = useState<{ details: DuplicateReview; payload: Record<string, unknown>; reviewed: string[] } | null>(null);
   const request = useRef<AbortController | null>(null);
   const manual = mode === "manual";
 
   useEffect(() => () => request.current?.abort(), []);
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function save(payload: Record<string, unknown>, reviewed: string[] = []) {
     if (request.current) return;
-    const form = new FormData(event.currentTarget);
-    const field = (key: string) => String(form.get(key) ?? "").trim();
-    const payload = manual ? {
-      action: "save-manual",
-      title: field("title"),
-      authors: field("authors").split(/\r?\n/).map((author) => author.trim()).filter(Boolean),
-      manualType: field("manualType"),
-      year: field("year") ? Number(field("year")) : null,
-      publication: field("publication") || null,
-      url: field("url") || null,
-    } : { action: "save-doi", doi: field("doi") };
     const controller = new AbortController();
     request.current = controller;
     setError("");
     setPending(true);
     try {
-      const { source } = await projectRequest<{ source: SavedSource }>(projectId, "POST", payload, controller.signal);
-      if (!controller.signal.aborted) onSaved(source);
+      const result = await projectRequest<SourceSaveResponse>(projectId, "POST", {
+        ...payload, keepSeparateFrom: reviewed,
+      }, controller.signal);
+      if (controller.signal.aborted) return;
+      if ("source" in result) onSaved(result.source);
+      else setReview({ details: result.duplicateReview, payload, reviewed });
     } catch (failure) {
       if (!controller.signal.aborted) {
         setError(failure instanceof Error ? failure.message : "Could not save the source. Try again.");
@@ -51,9 +45,24 @@ export function AddSourceDialog({ mode, projectId, onClose, onSaved }: {
     }
   }
 
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const field = (key: string) => String(form.get(key) ?? "").trim();
+    void save(manual ? {
+      action: "save-manual",
+      title: field("title"),
+      authors: field("authors").split(/\r?\n/).map((author) => author.trim()).filter(Boolean),
+      manualType: field("manualType"),
+      year: field("year") ? Number(field("year")) : null,
+      publication: field("publication") || null,
+      url: field("url") || null,
+    } : { action: "save-doi", doi: field("doi") });
+  }
+
   return (
-    <Modal title={manual ? "Add source manually" : "Add source by DOI"} onClose={onClose}>
-      <form onChange={() => setError("")} onSubmit={(event) => void submit(event)}>
+    <Modal title={review ? "Review similar sources" : manual ? "Add source manually" : "Add source by DOI"} onClose={onClose}>
+      <form hidden={Boolean(review)} onChange={() => setError("")} onSubmit={submit}>
         <fieldset className="form-stack add-source-fields" disabled={pending}>
           {manual ? <>
             <label className="field">Title <input name="title" required maxLength={600} /></label>
@@ -87,6 +96,9 @@ export function AddSourceDialog({ mode, projectId, onClose, onSaved }: {
           </button>
         </fieldset>
       </form>
+      {review && <DuplicateReviewDetails projectId={projectId} review={review.details} saving={pending} error={error}
+        onBack={() => { setError(""); setReview(null); }}
+        onKeep={() => void save(review.payload, [...review.reviewed, ...review.details.candidates.map((source) => source.id)])} />}
     </Modal>
   );
 }

@@ -4,10 +4,11 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Bookmark, BookOpen, ChevronDown, ExternalLink, Info, Plus, Search } from "lucide-react";
 import { projectRequest } from "@/lib/api-client";
-import { projectPath, type DiscoveryRecord, type SavedSource, type SearchInput } from "@/lib/workflow";
+import { projectPath, type DiscoveryRecord, type DuplicateReview, type SavedSource, type SearchInput, type SourceSaveResponse } from "@/lib/workflow";
 import { AccessBadge, EttaAvatar, EttaHeading, Modal, UserSuppliedBadge, VerificationBadge } from "@/components/primitives";
 import { useDiscovery } from "@/components/use-discovery";
 import { AddSourceDialog } from "@/components/add-source-dialog";
+import { DuplicateReviewDetails } from "@/components/duplicate-review";
 
 const metadata = (source: DiscoveryRecord) => [
   source.authors.length > 3 ? source.authors[0] + " et al." : source.authors.join(", "),
@@ -41,6 +42,7 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
   const [tab, setTab] = useState<"find" | "saved">(initialSource ? "saved" : "find");
   const [ettaOpen, setEttaOpen] = useState(false);
   const [addSource, setAddSource] = useState<"doi" | "manual" | null>(null);
+  const [duplicates, setDuplicates] = useState<{ details: DuplicateReview; reviewed: string[] } | null>(null);
   const [saving, setSaving] = useState(false);
   const [validation, setValidation] = useState("");
   const [sourceError, setSourceError] = useState("");
@@ -90,14 +92,20 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
     review(source);
   }
 
-  async function save(record: DiscoveryRecord) {
+  async function save(record: DiscoveryRecord, reviewed: string[] = []) {
     if (saveBusy.current) return;
     saveBusy.current = true;
     setSaving(true);
     setSourceError("");
     try {
       const input = record.workId ? { action: "save", workId: record.workId } : { action: "save-doi", doi: record.doi };
-      const { source } = await projectRequest<{ source: SavedSource }>(projectId, "POST", input);
+      const result = await projectRequest<SourceSaveResponse>(projectId, "POST", { ...input, keepSeparateFrom: reviewed });
+      if ("duplicateReview" in result) {
+        setDuplicates({ details: result.duplicateReview, reviewed });
+        return;
+      }
+      const { source } = result;
+      setDuplicates(null);
       setSaved((previous) => [source, ...previous.filter((item) => item.id !== source.id)]);
       review(record.crossrefMatch ? { ...source, crossrefMatch: record.crossrefMatch } : source);
     } catch (error) {
@@ -126,7 +134,7 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
               <Bookmark size={18} aria-hidden="true" />{saving ? "Saving and checking…" : "Save source"}
             </button>}
         </header>
-        {sourceError && <p className="notice warning" role="alert">{sourceError}</p>}
+        {sourceError && !duplicates && <p className="notice warning" role="alert">{sourceError}</p>}
         <div className="detail-grid">
           <article className="panel detail-panel">
             <h2>What you can read</h2>
@@ -170,6 +178,11 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
           </aside>
         </div>
         {selectedSaved && <p className="badge success saved-note" role="status"><Bookmark size={15} aria-hidden="true" />Saved to your project</p>}
+        {duplicates && <Modal title="Review similar sources" onClose={() => { setDuplicates(null); setSourceError(""); }}>
+          <DuplicateReviewDetails projectId={projectId} review={duplicates.details} saving={saving} error={sourceError}
+            onBack={() => { setDuplicates(null); setSourceError(""); }}
+            onKeep={() => void save(entry, [...duplicates.reviewed, ...duplicates.details.candidates.map((source) => source.id)])} />
+        </Modal>}
       </section>
     );
   }

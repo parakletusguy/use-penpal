@@ -1,7 +1,8 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import { getSession, writer } from "@/lib/supabase";
-import type { CitationStyle, DiscoveryRecord, Draft, ManualSourceInput, Project, ReferenceRecord, SavedSource, Verification } from "@/lib/workflow";
+import type { CitationStyle, DiscoveryRecord, Draft, DuplicateReview, ManualSourceInput, Project,
+  ReferenceRecord, SavedSource, SourceSaveResponse, Verification } from "@/lib/workflow";
 import { citedSourceIds, consentVersion } from "@/lib/workflow";
 import { getWork, resolveDoi, verifyWork, type VerificationResult } from "@/lib/providers";
 import { reserveDiscoveryAttempt } from "@/lib/discovery-search";
@@ -80,7 +81,7 @@ function sourceKey(record: DiscoveryRecord) {
 }
 
 async function storeSource(session: Session, projectId: string, record: DiscoveryRecord,
-  result: VerificationResult, duplicate: SavedSource | null) {
+  result: VerificationResult, duplicate: SavedSource | null, reviewedIds: string[] = []): Promise<SourceSaveResponse | null> {
   const key = sourceKey(record);
   const change = {
     verification: result.status,
@@ -98,59 +99,69 @@ async function storeSource(session: Session, projectId: string, record: Discover
     const { data, error } = await (duplicate.workId
       ? update.eq("provider_work_id", duplicate.workId)
       : update.is("provider_work_id", null)).select(sourceColumns).maybeSingle();
-    if (error?.code === "23505") return lookupSource(session, projectId, "source_key", key);
+    if (error?.code === "23505") {
+      const existing = await lookupSource(session, projectId, "source_key", key);
+      return existing ? { source: existing } : null;
+    }
     if (error) throw error;
-    return data ? toSource(data as SourceRow) : lookupSource(session, projectId, "source_key", key);
+    const source = data ? toSource(data as SourceRow) : await lookupSource(session, projectId, "source_key", key);
+    return source ? { source } : null;
   }
 
-  const { data, error } = await writer().from("research_sources").insert({
-    ...change, project_id: projectId, owner_id: session.id, provider_work_id: record.workId,
-    source_key: key, record,
-  }).select(sourceColumns).single();
+  type SaveResult = { source: SourceRow } | { candidates: DuplicateReview["candidates"] };
+  const { data, error } = await writer().rpc("save_research_source", {
+    p_owner_id: session.id, p_project_id: projectId, p_source_key: key, p_record: record,
+    p_verification: result.status, p_reference: result.reference, p_reviewed_ids: reviewedIds,
+  });
   if (error?.code === "23505") {
-    return await lookupSource(session, projectId, "source_key", key) ??
-      (record.workId && !record.doi ? lookupSource(session, projectId, "provider_work_id", record.workId) : null);
+    const existing = await lookupSource(session, projectId, "source_key", key) ??
+      (record.workId && !record.doi ? await lookupSource(session, projectId, "provider_work_id", record.workId) : null);
+    return existing ? { source: existing } : null;
   }
   if (error) throw error;
-  return toSource(data as SourceRow);
+  const saved = data as SaveResult | null;
+  if (!saved) return null;
+  if ("source" in saved) return { source: toSource(saved.source) };
+  const { title, authors, year, publication, doi } = record;
+  return { duplicateReview: { incoming: { title, authors, year, publication, doi }, candidates: saved.candidates } };
 }
 
-export async function saveSource(session: Session, projectId: string, workId: string, signal: AbortSignal) {
+export async function saveSource(session: Session, projectId: string, workId: string, signal: AbortSignal, reviewedIds?: string[]) {
   const existing = await lookupSource(session, projectId, "provider_work_id", workId);
-  if (existing && existing.verification !== "unavailable") return existing;
+  if (existing && existing.verification !== "unavailable") return { source: existing };
   const record = existing ?? await getWork(workId, signal);
   if (!record) return null;
   const duplicate = existing ?? await lookupSource(session, projectId, "source_key", sourceKey(record));
-  if (duplicate?.workId && duplicate.verification !== "unavailable") return duplicate;
+  if (duplicate?.workId && duplicate.verification !== "unavailable") return { source: duplicate };
   const canonical = duplicate?.workId ? duplicate : record;
-  return storeSource(session, projectId, canonical, await verifyWork(canonical, signal), duplicate);
+  return storeSource(session, projectId, canonical, await verifyWork(canonical, signal), duplicate, reviewedIds);
 }
 
-export async function saveDoiSource(session: Session, projectId: string, doi: string, signal: AbortSignal) {
+export async function saveDoiSource(session: Session, projectId: string, doi: string, signal: AbortSignal, reviewedIds?: string[]) {
   const existing = await lookupSource(session, projectId, "source_key", hashSourceKey("doi:" + doi));
-  if (existing?.workId && existing.verification !== "unavailable") return existing;
+  if (existing?.workId && existing.verification !== "unavailable") return { source: existing };
   if (!await reserveDiscoveryAttempt(session.id)) return "quota" as const;
   signal.throwIfAborted();
   const resolved = await resolveDoi(doi, signal);
   signal.throwIfAborted();
-  if (!resolved) return existing;
+  if (!resolved) return existing ? { source: existing } : null;
   const { record, verification } = resolved;
-  if (existing?.workId && !record.workId) return existing;
+  if (existing?.workId && !record.workId) return { source: existing };
   const matchingWork = !existing && record.workId
     ? await lookupSource(session, projectId, "provider_work_id", record.workId)
     : null;
   if (matchingWork?.doi && matchingWork.doi !== doi) return "conflict" as const;
   // A previously saved OpenAlex record can be missing its DOI.
   const duplicate = existing ?? matchingWork;
-  return storeSource(session, projectId, record, verification, duplicate);
+  return storeSource(session, projectId, record, verification, duplicate, reviewedIds);
 }
 
 export async function saveManualSource(session: Session, projectId: string, input: ManualSourceInput) {
-  const { title, authors, manualType, year, publication, url } = input;
+  const { title, authors, manualType, year, publication, url, keepSeparateFrom } = input;
   return storeSource(session, projectId, {
     title, authors, manualType, year, publication, url,
     provider: "manual", workId: null, doi: null, abstract: null, retrievedAt: new Date().toISOString(),
-  }, { status: "unresolved", reference: null }, null);
+  }, { status: "unresolved", reference: null }, null, keepSeparateFrom);
 }
 
 export async function updateDraft(session: Session, projectId: string, document: Draft, version: number, citationStyle?: CitationStyle) {

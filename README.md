@@ -16,6 +16,8 @@ Discover sends search terms to OpenAlex and can also include Crossref with a per
 
 **Add manually** saves bibliographic details for a work without a DOI. The title is required. Identical entries in the same project reuse the same source ID. Manual entries appear in the source library, citation picker, and draft references with a **User supplied** label.
 
+Saving a new source checks its title, first author's surname, and year against saved sources in that project. Possible duplicates open a comparison. Open the existing source to leave the library as it is, or choose **Keep separate** to save the incoming record with its own ID. The database rechecks candidates before writing so concurrent saves can trigger another comparison.
+
 ## Verify
 
 `npm test` exercises provider metadata and citation formatting, tracking of citation IDs, and owner isolation using the migration in embedded Postgres. Run `npm run lint`, `npm run typecheck`, and `npm run build` for application checks.
