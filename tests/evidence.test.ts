@@ -2,7 +2,20 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { embeddingDimensions, requestEmbeddings } from "../lib/embedding-provider.ts";
 import { rankEvidence } from "../lib/evidence-ranking.ts";
+import { matrixRequest } from "../lib/matrix-fields.ts";
 import { evidenceSearchInput, type EvidenceResult } from "../lib/workflow.ts";
+
+test("matrix edits distinguish recorded details from explicit unknowns", () => {
+  const base = {
+    action: "save-field", sourceId: "a588bf27-cab7-4d69-8fd9-9b641e12cc55", field: "sample", version: 0,
+  };
+  const passage = { text_id: "ce72b3bc-1e95-4908-9742-b430d5c311d5", passage_no: 2 };
+  assert.equal(matrixRequest.safeParse({ ...base, status: "recorded", detail: "Sixty households", passage }).success, true);
+  assert.equal(matrixRequest.safeParse({ ...base, status: "not-reported", detail: null, passage: null }).success, true);
+  assert.equal(matrixRequest.safeParse({ ...base, status: "not-reported", detail: "Sixty households", passage }).success, false);
+  assert.equal(matrixRequest.safeParse({ ...base, status: "recorded", detail: "  ", passage: null }).success, false);
+  assert.equal(matrixRequest.safeParse({ ...base, status: "recorded", detail: "Sixty households", passage: { ...passage, passage_no: 0 } }).success, false);
+});
 
 test("semantic evidence search requires an explicit boolean and combines rankings without duplicating passages", () => {
   assert.equal(evidenceSearchInput.parse({ query: "access" }).includeMeaning, undefined);

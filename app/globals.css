@@ -206,6 +206,35 @@ p.search-permission { color: var(--muted); font-size: .9rem; }
 .evidence-result .inline-link { margin-top: .7rem; }
 .evidence-match { margin-top: .8rem; }
 .evidence-match h5 { font-size: .95rem; margin: 0; }
+.matrix-scroll { overflow-x: auto; }
+.matrix-table { border-collapse: separate; border-spacing: 0; width: 100%; min-width: 65rem; overflow-wrap: anywhere; }
+.matrix-table th, .matrix-table td {
+  padding: .7rem; border: 1px solid var(--line); border-width: 0 1px 1px 0;
+  text-align: start; vertical-align: top; background: var(--surface);
+}
+.matrix-table thead th { background: var(--selected); border-top-width: 1px; }
+.matrix-table tr > :first-child { border-left-width: 1px; }
+.matrix-table tbody th { min-width: 11rem; }
+.matrix-table small { display: block; color: var(--muted); }
+.matrix-cell { min-width: 6rem; }
+.matrix-cell p { white-space: pre-wrap; margin-bottom: .35rem; }
+.matrix-cell .matrix-edit { margin-top: .35rem; min-width: 2.25rem; min-height: 2.25rem; }
+.matrix-mobile-label { display: none; }
+.matrix-edit-form, .matrix-evidence-picker { margin-block: 1rem; }
+.matrix-evidence-picker .search-form > .button { align-self: end; }
+.matrix-evidence-picker blockquote + button { margin-top: .65rem; }
+
+@media (max-width: 760px) {
+  .matrix-scroll { overflow-x: visible; }
+  .matrix-table, .matrix-table tbody, .matrix-table tr, .matrix-table tbody th { display: block; min-width: 0; }
+  .matrix-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .matrix-table tbody tr { margin-bottom: .9rem; border: 1px solid var(--line); border-radius: .65rem; overflow: hidden; }
+  .matrix-table th, .matrix-table td, .matrix-table tr > :first-child { border-left: 0; border-right: 0; }
+  .matrix-table tbody th { background: var(--selected); }
+  .matrix-table td { display: grid; grid-template-columns: minmax(5.5rem, 1fr) minmax(0, 2fr); gap: .5rem; }
+  .matrix-table td:last-child { border-bottom: 0; }
+  .matrix-mobile-label { display: block; color: var(--ink); font-size: .88rem; font-weight: 650; }
+}
 .etta-desktop { padding: 1rem; }
 .etta-heading { display: flex; gap: .65rem; align-items: center; border-bottom: 1px solid var(--line); padding-bottom: .92rem; }
 .etta-heading strong { color: var(--ink); font-size: 1.2rem; }

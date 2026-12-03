@@ -5,9 +5,9 @@ import type { EvidencePassage, EvidenceResult, MeaningCoverage } from "@/lib/wor
 
 type Session = NonNullable<Awaited<ReturnType<typeof getSession>>>;
 
-export async function findEvidence(session: Session, projectId: string, query: string) {
+export async function findEvidence(session: Session, projectId: string, query: string, sourceId?: string) {
   const { data, error } = await session.client.rpc("find_research_evidence", {
-    p_project_id: projectId, p_query: query,
+    p_project_id: projectId, p_query: query, ...(sourceId && { p_source_id: sourceId }),
   });
   if (error) throw error;
   return data as EvidenceResult[];

@@ -12,6 +12,7 @@ import { AddSourceDialog } from "@/components/add-source-dialog";
 import { DuplicateReviewDetails } from "@/components/duplicate-review";
 import { SourceTextPanel } from "@/components/source-text-panel";
 import { EvidenceSearch } from "@/components/evidence-search";
+import { LiteratureMatrix } from "@/components/literature-matrix";
 
 const metadata = (source: DiscoveryRecord) => [
   source.authors.length > 3 ? source.authors[0] + " et al." : source.authors.join(", "),
@@ -44,7 +45,7 @@ export function Literature({ projectId, title, initialSources, initialSource, in
   const [saved, setSaved] = useState(initialSources);
   const [selected, setSelected] = useState<DiscoveryRecord | null>(initialSource ?? null);
   const [linkedPassage, setLinkedPassage] = useState(initialPassage);
-  const [tab, setTab] = useState<"find" | "saved" | "evidence">(
+  const [tab, setTab] = useState<"find" | "saved" | "evidence" | "matrix">(
     initialPassage !== undefined ? "evidence" : initialSource ? "saved" : "find",
   );
   const [ettaOpen, setEttaOpen] = useState(false);
@@ -216,16 +217,18 @@ export function Literature({ projectId, title, initialSources, initialSource, in
   return (
     <section>
       <header className="page-heading">
-        <h1>{tab === "evidence" ? "Find evidence" : "Find literature"}</h1>
-        <p>{tab === "evidence" ? "Search the text attached to this project’s saved sources." : "Search scholarly records for this project."}</p>
+        <h1>{tab === "matrix" ? "Literature matrix" : tab === "evidence" ? "Find evidence" : "Find literature"}</h1>
+        <p>{tab === "matrix" ? "Compare study details across your saved sources." : tab === "evidence" ?
+          "Search the text attached to this project’s saved sources." : "Search scholarly records for this project."}</p>
       </header>
       <div className="heading-actions literature-actions">
         <div className="segmented" aria-label="Literature views">
           <button type="button" aria-pressed={tab === "find"} onClick={() => setTab("find")}>Discover</button>
           <button type="button" aria-pressed={tab === "saved"} onClick={() => setTab("saved")}>Saved sources{saved.length ? " (" + saved.length + ")" : ""}</button>
           <button type="button" aria-pressed={tab === "evidence"} onClick={() => setTab("evidence")}>Evidence</button>
+          <button type="button" aria-pressed={tab === "matrix"} onClick={() => setTab("matrix")}>Matrix</button>
         </div>
-        {tab !== "evidence" && <div className="literature-source-actions">
+        {(tab === "find" || tab === "saved") && <div className="literature-source-actions">
           <button className="button secondary" type="button" onClick={() => setAddSource("doi")}>
             <Plus size={18} aria-hidden="true" />Add by DOI
           </button>
@@ -298,7 +301,8 @@ export function Literature({ projectId, title, initialSources, initialSource, in
           )}
         </>
       )}
-      {tab === "evidence" ? <EvidenceSearch projectId={projectId} meaningAvailable={meaningAvailable} /> : <div className="split">
+      {tab === "matrix" ? <LiteratureMatrix projectId={projectId} sources={saved} onOpenLibrary={() => setTab("find")} />
+        : tab === "evidence" ? <EvidenceSearch projectId={projectId} meaningAvailable={meaningAvailable} /> : <div className="split">
         <div className="source-list">
           {tab === "find" && coverage && !previousResults && (
             <div className={"notice" + (coverageLimited ? " warning" : "")} role="status">

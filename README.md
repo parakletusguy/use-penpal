@@ -22,6 +22,8 @@ Open a saved source and choose **Attach text** to paste an excerpt or full text,
 
 The **Evidence** tab ranks keyword matches in text attached to the current project. Results show the exact passage, its source, and its locator. Each result opens the same passage in source detail. Search runs inside Postgres, and removing an attachment removes its indexed passages.
 
+The **Matrix** tab compares aims, context, methods, sample, findings, limitations, and relevance across saved sources. Researchers can record a detail, mark it as not reported, or leave it as not reviewed. A detail can link to an exact passage from that source. The matrix keeps the detail if the attachment is removed and clears its evidence link. Edits use a version check to protect concurrent work.
+
 To enable **Include matches by meaning** in a development environment, configure the server-only `OPENAI_API_KEY` and apply the pgvector migration. Each opted-in search sends its query and up to 24 passages that still need embeddings to OpenAI. The project keeps those embeddings for later searches and deletes them with their passages. Keyword results remain available when meaning search fails or its allowance is reached. The current semantic search allowance is 60 attempts per account per UTC day, with 10 seconds between attempts.
 
 ## Verify

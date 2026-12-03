@@ -241,5 +241,5 @@ export const projectPath = (id: string, view?: "literature" | "write") =>
 export const sourcePath = (projectId: string, sourceId: string) =>
   `${projectPath(projectId, "literature")}&source=${sourceId}`;
 
-export const passagePath = (projectId: string, passage: EvidenceResult) =>
+export const passagePath = (projectId: string, passage: Pick<EvidenceResult, "source_id" | "text_id" | "passage_no">) =>
   `${sourcePath(projectId, passage.source_id)}&text=${passage.text_id}&passage=${passage.passage_no}`;
