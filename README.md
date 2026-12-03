@@ -22,6 +22,8 @@ Open a saved source and choose **Attach text** to paste an excerpt or full text,
 
 The **Evidence** tab ranks keyword matches in text attached to the current project. Results show the exact passage, its source, and its locator. Each result opens the same passage in source detail. Search runs inside Postgres, and removing an attachment removes its indexed passages.
 
+When an OpenAI key is configured, **Synthesis by theme** groups verbatim excerpts from up to 12 of the current search results. It samples across sources before using additional passages from a source. Each excerpt links back to its saved location. Follow-up questions describe areas to investigate within the reviewed evidence. Synthesis shares the model allowance with meaning searches and matrix suggestions.
+
 The **Matrix** tab compares aims, context, methods, sample, findings, limitations, and relevance across saved sources. Researchers can record a detail, mark it as not reported, or leave it as not reviewed. A detail can link to an exact passage from that source. The matrix keeps the detail if the attachment is removed and clears its evidence link. Edits use a version check to protect concurrent work.
 
 When `OPENAI_API_KEY` is configured, a matrix editor can ask Etta to suggest a verbatim excerpt from the selected source. Each request requires confirmation before sending up to 16 passages from that source to OpenAI. The server checks the returned quote against the actual passage. Researchers review and save the suggestion themselves. Suggestions and meaning searches share the per-account model allowance.

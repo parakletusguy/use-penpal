@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowRight, Search } from "lucide-react";
 import { requestJson } from "@/lib/api-client";
 import { evidenceQuery, passagePath, type EvidenceHit, type MeaningCoverage } from "@/lib/workflow";
+import { EvidenceSynthesis } from "@/components/evidence-synthesis";
 
 const coverageText: Record<MeaningCoverage, string> = {
   off: "",
@@ -84,6 +85,9 @@ export function EvidenceSearch({ projectId, meaningAvailable }: { projectId: str
           : "No matching passages"} for <strong>{result.query}</strong>
       </p>
       {!result.passages.length && <p>Try different keywords or attach text to a saved source.</p>}
+      {meaningAvailable && result.passages.length > 0 && <EvidenceSynthesis
+        key={JSON.stringify([result.query, result.passages.map(({ text_id, passage_no }) => [text_id, passage_no])])}
+        projectId={projectId} query={result.query} passages={result.passages} />}
       <ul className="evidence-results">
         {result.passages.map((passage) => <li className="panel detail-panel evidence-result" key={passage.text_id + ":" + passage.passage_no}>
           <h3>{passage.title}</h3>

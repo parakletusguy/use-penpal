@@ -3,7 +3,10 @@ import test from "node:test";
 import { embeddingDimensions, requestEmbeddings } from "../lib/embedding-provider.ts";
 import { rankEvidence } from "../lib/evidence-ranking.ts";
 import { matrixRequest } from "../lib/matrix-fields.ts";
-import { extractMatrixQuote, matrixExtractionModel } from "../lib/matrix-extraction-provider.ts";
+import { extractMatrixQuote } from "../lib/matrix-extraction-provider.ts";
+import { evidenceWritingModel } from "../lib/openai-structured.ts";
+import { extractSynthesis } from "../lib/synthesis-provider.ts";
+import { selectSynthesisPassages, synthesisInput } from "../lib/synthesis.ts";
 import { evidenceSearchInput, type EvidenceResult } from "../lib/workflow.ts";
 
 test("matrix edits distinguish recorded details from explicit unknowns", () => {
@@ -33,7 +36,7 @@ test("matrix extraction requires per-request consent and accepts only exact quot
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     const body = JSON.parse(String(init.body));
     assert.equal(url, "https://api.openai.com/v1/responses");
-    assert.equal(body.model, matrixExtractionModel);
+    assert.equal(body.model, evidenceWritingModel);
     assert.equal(body.store, false);
     assert.deepEqual(body.tools, []);
     assert.deepEqual(JSON.parse(body.input).passages.map(({ text }: { text: string }) => text), allowed);
@@ -48,6 +51,55 @@ test("matrix extraction requires per-request consent and accepts only exact quot
   await assert.rejects(extract, /not in the selected passage/);
   await assert.rejects(extract, /not in the selected passage/);
   await assert.rejects(extract, /not in the selected passage/);
+});
+
+test("synthesis samples distinct sources first and rejects invented quotes and passage IDs", async (t) => {
+  const first: EvidenceResult = {
+    source_id: "a588bf27-cab7-4d69-8fd9-9b641e12cc55", text_id: "ce72b3bc-1e95-4908-9742-b430d5c311d5",
+    passage_no: 2, title: "Rural finance", locator: "Results, page 6", kind: "excerpt",
+    body: "Credit was difficult to obtain for smallholder households.",
+  };
+  const second: EvidenceResult = {
+    ...first,
+    source_id: "fc4496e8-a5e0-4894-8af5-410289869d3e", text_id: "b394ee37-0381-49b3-bfd8-c4f12bded267",
+    title: "Household finance", body: "Applicants without collateral were less likely to receive a loan.",
+  };
+  const third = { ...first, passage_no: 3 };
+  assert.deepEqual(selectSynthesisPassages([first, third, second]), [first, second, third]);
+  const ref = { text_id: first.text_id, passage_no: first.passage_no };
+  const base = { action: "synthesise", query: "credit access", passages: [ref] };
+  assert.equal(synthesisInput.safeParse(base).success, false);
+  assert.equal(synthesisInput.safeParse({ ...base, consent: "evidence-synthesis-v1" }).success, true);
+  assert.equal(synthesisInput.safeParse({ ...base, consent: "evidence-synthesis-v1", passages: [ref, ref] }).success, false);
+  const theme = { theme: "barriers", followUp: "settings", excerpts: [
+    { passage: 1, quote: first.body }, { passage: 2, quote: second.body },
+  ] };
+  const cases = [
+    { themes: [theme] },
+    { themes: [{ ...theme, excerpts: [{ passage: 2, quote: first.body }] }] },
+    { themes: [{ ...theme, excerpts: [{ passage: 3, quote: first.body }] }] },
+    { themes: [{ ...theme, followUp: "No other studies found" }] },
+    { themes: [] },
+  ];
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    assert.equal(url, "https://api.openai.com/v1/responses");
+    const body = JSON.parse(String(init.body));
+    assert.equal(body.text.format.name, "thematic_synthesis");
+    assert.equal(body.store, false);
+    const { passages } = JSON.parse(body.input);
+    assert.deepEqual(passages.map(({ text }: { text: string }) => text), [first.body, second.body]);
+    return Response.json({ status: "completed",
+      output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(cases.shift()) }] }] });
+  });
+  const run = () => extractSynthesis("fixture-key", "credit access", [first, second], new AbortController().signal);
+  const result = await run();
+  assert.equal(result.groups[0].followUp, "settings");
+  assert.deepEqual(result.groups[0].excerpts.map(({ text_id, excerpt }) => [text_id, excerpt]),
+    [[first.text_id, first.body], [second.text_id, second.body]]);
+  await assert.rejects(run, /not in the selected passage/);
+  await assert.rejects(run, /not in the selected passage/);
+  await assert.rejects(run);
+  assert.deepEqual((await run()).groups, []);
 });
 
 test("semantic evidence search requires an explicit boolean and combines rankings without duplicating passages", () => {

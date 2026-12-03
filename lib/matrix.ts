@@ -1,6 +1,7 @@
 import "server-only";
 import { matrixExtractionLimit, type MatrixEdit, type MatrixEntry, type MatrixField, type MatrixSuggestionResponse } from "@/lib/matrix-fields";
-import { extractMatrixQuote, matrixExtractionModel } from "@/lib/matrix-extraction-provider";
+import { extractMatrixQuote } from "@/lib/matrix-extraction-provider";
+import { evidenceWritingModel } from "@/lib/openai-structured";
 import { readSourceTexts } from "@/lib/source-texts";
 import { writer, type getSession } from "@/lib/supabase";
 import type { EvidencePassage } from "@/lib/workflow";
@@ -91,7 +92,7 @@ export async function suggestMatrixField(session: Session, projectId: string, so
     return "unavailable";
   } finally {
     console.info({
-      event: "etta.matrix.extract", version: 1, model: matrixExtractionModel, outcome,
+      event: "etta.matrix.extract", version: 1, model: evidenceWritingModel, outcome,
       passages: passages.length, tokens, elapsedMs: Math.round(performance.now() - started),
     });
   }

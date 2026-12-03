@@ -206,6 +206,11 @@ p.search-permission { color: var(--muted); font-size: .9rem; }
 .evidence-result .inline-link { margin-top: .7rem; }
 .evidence-match { margin-top: .8rem; }
 .evidence-match h5 { font-size: .95rem; margin: 0; }
+.evidence-synthesis { margin: 1rem 0; overflow-wrap: anywhere; }
+.evidence-synthesis > .button { margin: .65rem 0; }
+.synthesis-theme { border-top: 1px solid var(--line); padding-top: .75rem; margin-top: .75rem; }
+.synthesis-theme h4 { margin: 0 0 .35rem; }
+.synthesis-excerpt .inline-link { margin-top: .5rem; }
 .matrix-scroll { overflow-x: auto; }
 .matrix-table { border-collapse: separate; border-spacing: 0; width: 100%; min-width: 65rem; overflow-wrap: anywhere; }
 .matrix-table th, .matrix-table td {
