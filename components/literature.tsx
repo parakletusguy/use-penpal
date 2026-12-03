@@ -1,12 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, Bookmark, BookOpen, ChevronDown, ExternalLink, Info, Search } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ArrowLeft, ArrowRight, Bookmark, BookOpen, ChevronDown, ExternalLink, Info, Plus, Search } from "lucide-react";
 import { projectRequest } from "@/lib/api-client";
 import { projectPath, type DiscoveryRecord, type SavedSource, type SearchInput } from "@/lib/workflow";
 import { AccessBadge, EttaAvatar, EttaHeading, Modal, VerificationBadge } from "@/components/primitives";
 import { useDiscovery } from "@/components/use-discovery";
+import { DoiSourceDialog } from "@/components/doi-source-dialog";
 
 const metadata = (source: DiscoveryRecord) => [
   source.authors.length > 3 ? source.authors[0] + " et al." : source.authors.join(", "),
@@ -36,10 +37,14 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
   const [selected, setSelected] = useState<DiscoveryRecord | null>(initialSource ?? null);
   const [tab, setTab] = useState<"find" | "saved">(initialSource ? "saved" : "find");
   const [ettaOpen, setEttaOpen] = useState(false);
+  const [doiOpen, setDoiOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [validation, setValidation] = useState("");
   const [sourceError, setSourceError] = useState("");
   const saveBusy = useRef(false);
+  const sourceHeading = useRef<HTMLHeadingElement>(null);
+
+  useEffect(() => { sourceHeading.current?.focus({ preventScroll: true }); }, [selected]);
 
   const starting = action?.kind === "start";
   const retrying = action?.kind === "retry";
@@ -47,7 +52,8 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
   const uncertainStart = failure?.recovery?.kind === "start";
   const canStart = !action && !pending && !uncertainStart;
 
-  const sameSource = (a: DiscoveryRecord, b: DiscoveryRecord) => a.workId === b.workId || Boolean(a.doi && a.doi === b.doi);
+  const sameSource = (a: DiscoveryRecord, b: DiscoveryRecord) =>
+    Boolean((a.workId && a.workId === b.workId) || (a.doi && a.doi === b.doi));
   const selectedSaved = selected ? saved.find((source) => sameSource(source, selected)) : undefined;
 
   function startSearch() {
@@ -75,17 +81,20 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
     window.scrollTo({ top: 0 });
   }
 
+  function showSaved(source: SavedSource) {
+    setSaved((previous) => [source, ...previous.filter((item) => item.id !== source.id)]);
+    review(source);
+  }
+
   async function save(record: DiscoveryRecord) {
     if (saveBusy.current) return;
     saveBusy.current = true;
     setSaving(true);
     setSourceError("");
     try {
-      const { source } = await projectRequest<{ source: SavedSource }>(projectId, "POST", {
-        action: "save", workId: record.workId,
-      });
-      setSaved((previous) => [source, ...previous.filter((item) => item.id !== source.id)]);
-      setSelected(source);
+      const input = record.workId ? { action: "save", workId: record.workId } : { action: "save-doi", doi: record.doi };
+      const { source } = await projectRequest<{ source: SavedSource }>(projectId, "POST", input);
+      showSaved(source);
     } catch (error) {
       setSourceError(error instanceof Error ? error.message : "Could not save this source.");
     } finally {
@@ -96,6 +105,7 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
 
   if (selected) {
     const entry = selectedSaved ?? selected;
+    const crossrefOnly = entry.provider === "crossref";
     const date = new Date(entry.retrievedAt).toLocaleDateString("en-GB", { dateStyle: "medium", timeZone: "UTC" });
     return (
       <section>
@@ -103,7 +113,7 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
           <ArrowLeft size={17} aria-hidden="true" />{tab === "find" ? "Search results" : "Saved sources"}
         </button>
         <header className="page-heading heading-actions source-heading">
-          <div><h1>{entry.title}</h1><p>{metadata(entry)}</p></div>
+          <div><h1 ref={sourceHeading} tabIndex={-1}>{entry.title}</h1><p>{metadata(entry)}</p></div>
           {selectedSaved
             ? <Link className="button primary" href={projectPath(projectId, "write")}>Open draft <ArrowRight size={18} aria-hidden="true" /></Link>
             : <button className="button primary" disabled={saving} onClick={() => void save(entry)}>
@@ -116,11 +126,12 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
             <h2>What you can read</h2>
             <AccessBadge abstract={entry.abstract} />
             {entry.abstract ? <><h3>Abstract preview</h3><p className="abstract">{entry.abstract}</p></>
-              : <p>A readable abstract was unavailable from OpenAlex. Open the source record to look for accessible text.</p>}
+              : <p>{crossrefOnly ? "PenPal retrieved metadata from Crossref. Open the DOI to look for readable text."
+                : "A readable abstract was unavailable from OpenAlex. Open the source record to look for accessible text."}</p>}
             <div className="source-location">
               <h3>Source location</h3>
-              <a className="inline-link" href={entry.url} target="_blank" rel="noreferrer"><ExternalLink size={16} aria-hidden="true" />OpenAlex record</a>
-              <p>Retrieved from OpenAlex · {date}</p>
+              <a className="inline-link" href={entry.url} target="_blank" rel="noreferrer"><ExternalLink size={16} aria-hidden="true" />{crossrefOnly ? "Open DOI" : "OpenAlex record"}</a>
+              <p>Retrieved from {crossrefOnly ? "Crossref" : "OpenAlex"} · {date}</p>
             </div>
           </article>
           <aside className="panel detail-panel checks">
@@ -129,8 +140,8 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
             {selectedSaved ? <VerificationBadge status={selectedSaved.verification} /> : <span className="badge neutral"><Info size={15} aria-hidden="true" />Check when saved</span>}
             {selectedSaved?.verification === "verified" && <p>The DOI, title, first author and publication year match Crossref.</p>}
             {selectedSaved?.verification === "conflict" && <p>The records disagree. Review the DOI and source before citing it.</p>}
-            {selectedSaved?.verification === "unresolved" && <p>There isn’t enough matching metadata to verify this reference.</p>}
-            {selectedSaved?.verification === "unavailable" && <p>Crossref didn’t respond. <button className="text-button inline-link" onClick={() => void save(entry)} disabled={saving}>{saving ? "Checking…" : "Retry verification"}</button></p>}
+            {selectedSaved?.verification === "unresolved" && <p>{crossrefOnly ? "Verification needs matching metadata from OpenAlex." : "There isn’t enough matching metadata to verify this reference."}</p>}
+            {selectedSaved?.verification === "unavailable" && <p>{crossrefOnly ? "OpenAlex couldn’t complete the check." : "Crossref didn’t respond."} <button className="text-button inline-link" onClick={() => void save(entry)} disabled={saving}>{saving ? "Checking…" : "Retry verification"}</button></p>}
             {entry.doi && <a className="inline-link doi" href={"https://doi.org/" + entry.doi.split("/").map(encodeURIComponent).join("/")} target="_blank" rel="noreferrer"><ExternalLink size={16} aria-hidden="true" />{entry.doi}</a>}
             <div className="status-divider">
               <h3>Claim support</h3><span className="badge neutral"><Info size={15} aria-hidden="true" />Unassessed</span>
@@ -161,9 +172,14 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
   return (
     <section>
       <header className="page-heading"><h1>Find literature</h1><p>Search scholarly records for this project.</p></header>
-      <div className="segmented" aria-label="Literature views">
-        <button type="button" aria-pressed={tab === "find"} onClick={() => setTab("find")}>Discover</button>
-        <button type="button" aria-pressed={tab === "saved"} onClick={() => setTab("saved")}>Saved sources{saved.length ? " (" + saved.length + ")" : ""}</button>
+      <div className="heading-actions literature-actions">
+        <div className="segmented" aria-label="Literature views">
+          <button type="button" aria-pressed={tab === "find"} onClick={() => setTab("find")}>Discover</button>
+          <button type="button" aria-pressed={tab === "saved"} onClick={() => setTab("saved")}>Saved sources{saved.length ? " (" + saved.length + ")" : ""}</button>
+        </div>
+        <button className="button secondary" type="button" onClick={() => setDoiOpen(true)}>
+          <Plus size={18} aria-hidden="true" />Add by DOI
+        </button>
       </div>
       {tab === "find" && (
         <form className="search-form" onSubmit={(event) => { event.preventDefault(); startSearch(); }}>
@@ -234,7 +250,7 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
               </p>
               <ul>
                 {sourceList.map((source) => (
-                  <li className="panel source-card" key={source.workId}>
+                  <li className="panel source-card" key={"id" in source ? String(source.id) : source.workId}>
                     <span className="tile-icon"><BookOpen aria-hidden="true" size={20} /></span>
                     <div><h2>{source.title}</h2><p>{metadata(source)}</p>
                       <div className="badges"><AccessBadge abstract={source.abstract} />
@@ -259,6 +275,8 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
         {tab === "find" && <aside className="panel etta-desktop"><EttaHeading />{ettaBody}</aside>}
       </div>
       {ettaOpen && <Modal title={<><EttaAvatar size={32} />Ask Etta</>} onClose={() => setEttaOpen(false)}>{ettaBody}</Modal>}
+      {doiOpen && <DoiSourceDialog projectId={projectId} onClose={() => setDoiOpen(false)}
+        onSaved={(source) => { setDoiOpen(false); setTab("saved"); showSaved(source); }} />}
     </section>
   );
 }

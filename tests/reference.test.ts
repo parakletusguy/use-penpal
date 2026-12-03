@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { formatCitations } from "../lib/citations.ts";
-import { assessMetadata, normalizeDoi, searchWorks, toDiscoveryRecord } from "../lib/providers.ts";
+import { assessMetadata, normalizeDoi, resolveDoi, searchWorks, toDiscoveryRecord } from "../lib/providers.ts";
 import { citedSourceIds, draftInput } from "../lib/workflow.ts";
 
 const RETRIEVED = "2026-11-27T00:00:00.000Z";
@@ -28,9 +28,52 @@ const record = toDiscoveryRecord(raw, RETRIEVED)!;
 
 test("normalizes DOI and reconstructs an abstract in its original order", () => {
   assert.equal(normalizeDoi(raw.doi), doi);
+  assert.equal(normalizeDoi("https://doi.org/10.1596%2F978-1-4648-1897-4?tracked=1"), doi);
+  assert.equal(normalizeDoi("https://doi.org/10.1596/%2e%2e/metadata"), null);
+  assert.equal(normalizeDoi("https://example.com/10.1596/978-1-4648-1897-4"), null);
   assert.equal(record.abstract, "Tracks financial access");
   assert.equal(toDiscoveryRecord({ ...raw, abstract_inverted_index: null }, RETRIEVED)?.abstract, null);
   assert.equal(toDiscoveryRecord({ ...raw, id: "https://example.com/W123" }, RETRIEVED), null);
+});
+
+test("DOI resolution requires corroboration and preserves partial provider coverage", async (t) => {
+  const missing = () => new Response(null, { status: 404 });
+  const unavailable = () => new Response(null, { status: 503 });
+  let openAlex = () => Response.json(raw);
+  let crossrefResponse = () => Response.json({ message: crossref });
+  t.mock.method(globalThis, "fetch", async (url: URL) => {
+    if (url.hostname === "api.openalex.org") {
+      assert.equal(url.pathname, "/works/doi:" + doi);
+      return openAlex();
+    }
+    assert.equal(url.hostname, "api.crossref.org");
+    assert.equal(url.pathname, "/works/" + doi);
+    return crossrefResponse();
+  });
+  const matching = await resolveDoi(doi);
+  assert.equal(matching?.record.workId, "W123");
+  assert.equal(matching?.verification.status, "verified");
+
+  crossrefResponse = () => Response.json({ message: { ...crossref, title: ["Different work"] } });
+  assert.equal((await resolveDoi(doi))?.verification.status, "conflict");
+  crossrefResponse = unavailable;
+  assert.equal((await resolveDoi(doi))?.verification.status, "unavailable");
+
+  crossrefResponse = () => Response.json({ message: crossref });
+  openAlex = missing;
+  const fallback = await resolveDoi(doi);
+  assert.equal(fallback?.record.provider, "crossref");
+  assert.equal(fallback?.record.workId, null);
+  assert.equal(fallback?.record.abstract, null);
+  assert.equal(fallback?.record.url, "https://doi.org/" + doi);
+  assert.deepEqual(fallback?.verification, { status: "unresolved", reference: null });
+  openAlex = unavailable;
+  assert.equal((await resolveDoi(doi))?.verification.status, "unavailable");
+
+  crossrefResponse = missing;
+  await assert.rejects(resolveDoi(doi), /could not resolve/i);
+  openAlex = missing;
+  assert.equal(await resolveDoi(doi), null);
 });
 
 test("discovery only reports an empty result for a valid empty provider response", async (t) => {

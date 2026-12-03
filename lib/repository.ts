@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import { getSession, writer } from "@/lib/supabase";
 import type { DiscoveryRecord, Draft, Project, ReferenceRecord, SavedSource, Verification } from "@/lib/workflow";
 import { citedSourceIds, consentVersion } from "@/lib/workflow";
-import { getWork, verifyWork } from "@/lib/providers";
+import { getWork, resolveDoi, verifyWork, type VerificationResult } from "@/lib/providers";
+import { reserveDiscoveryAttempt } from "@/lib/discovery-search";
 
 type Session = NonNullable<Awaited<ReturnType<typeof getSession>>>;
 const summaries = "id,title,pathway,mode,updated_at";
@@ -66,17 +67,13 @@ async function lookupSource(session: Session, projectId: string, field: "provide
   return data ? toSource(data as SourceRow) : null;
 }
 
-export async function saveSource(session: Session, projectId: string, workId: string, signal: AbortSignal) {
-  const existing = await lookupSource(session, projectId, "provider_work_id", workId);
-  if (existing && existing.verification !== "unavailable") return existing;
-  const record = existing ?? await getWork(workId, signal);
-  if (!record) return null;
+function sourceKey(record: Pick<DiscoveryRecord, "workId" | "doi">) {
+  return createHash("sha256").update(record.doi ? "doi:" + record.doi : "openalex:" + record.workId).digest("hex");
+}
 
-  const sourceKey = createHash("sha256").update(record.doi ? "doi:" + record.doi : "openalex:" + record.workId).digest("hex");
-  const duplicate = existing ?? await lookupSource(session, projectId, "source_key", sourceKey);
-  if (duplicate && duplicate.verification !== "unavailable") return duplicate;
-  const canonicalRecord = duplicate ?? record;
-  const result = await verifyWork(canonicalRecord, signal);
+async function storeSource(session: Session, projectId: string, record: DiscoveryRecord,
+  result: VerificationResult, duplicate: SavedSource | null) {
+  const key = sourceKey(record);
   const change = {
     verification: result.status,
     reference: result.reference,
@@ -84,23 +81,60 @@ export async function saveSource(session: Session, projectId: string, workId: st
   };
 
   if (duplicate) {
-    const { data, error } = await writer().from("research_sources").update(change)
+    const upgrade = (!duplicate.workId && record.workId !== null) || (!duplicate.doi && record.doi !== null);
+    const update = writer().from("research_sources").update(upgrade
+      ? { ...change, record, provider_work_id: record.workId, source_key: key }
+      : change)
       .eq("owner_id", session.id).eq("project_id", projectId).eq("id", duplicate.id)
-      .eq("verification", "unavailable").select(sourceColumns).maybeSingle();
+      .eq("source_key", sourceKey(duplicate)).eq("verification", duplicate.verification);
+    const { data, error } = await (duplicate.workId
+      ? update.eq("provider_work_id", duplicate.workId)
+      : update.is("provider_work_id", null)).select(sourceColumns).maybeSingle();
+    if (error?.code === "23505") return lookupSource(session, projectId, "source_key", key);
     if (error) throw error;
-    return data ? toSource(data as SourceRow) : await lookupSource(session, projectId, "source_key", sourceKey);
+    return data ? toSource(data as SourceRow) : lookupSource(session, projectId, "source_key", key);
   }
 
   const { data, error } = await writer().from("research_sources").insert({
     ...change, project_id: projectId, owner_id: session.id, provider_work_id: record.workId,
-    source_key: sourceKey, record,
+    source_key: key, record,
   }).select(sourceColumns).single();
   if (error?.code === "23505") {
-    return await lookupSource(session, projectId, "provider_work_id", workId) ??
-      await lookupSource(session, projectId, "source_key", sourceKey);
+    return await lookupSource(session, projectId, "source_key", key) ??
+      (record.workId && !record.doi ? lookupSource(session, projectId, "provider_work_id", record.workId) : null);
   }
   if (error) throw error;
   return toSource(data as SourceRow);
+}
+
+export async function saveSource(session: Session, projectId: string, workId: string, signal: AbortSignal) {
+  const existing = await lookupSource(session, projectId, "provider_work_id", workId);
+  if (existing && existing.verification !== "unavailable") return existing;
+  const record = existing ?? await getWork(workId, signal);
+  if (!record) return null;
+  const duplicate = existing ?? await lookupSource(session, projectId, "source_key", sourceKey(record));
+  if (duplicate?.workId && duplicate.verification !== "unavailable") return duplicate;
+  const canonical = duplicate?.workId ? duplicate : record;
+  return storeSource(session, projectId, canonical, await verifyWork(canonical, signal), duplicate);
+}
+
+export async function saveDoiSource(session: Session, projectId: string, doi: string, signal: AbortSignal) {
+  const existing = await lookupSource(session, projectId, "source_key", sourceKey({ doi, workId: null }));
+  if (existing?.workId && existing.verification !== "unavailable") return existing;
+  if (!await reserveDiscoveryAttempt(session.id)) return "quota" as const;
+  signal.throwIfAborted();
+  const resolved = await resolveDoi(doi, signal);
+  signal.throwIfAborted();
+  if (!resolved) return existing;
+  const { record, verification } = resolved;
+  if (existing?.workId && !record.workId) return existing;
+  const matchingWork = !existing && record.workId
+    ? await lookupSource(session, projectId, "provider_work_id", record.workId)
+    : null;
+  if (matchingWork?.doi && matchingWork.doi !== doi) return "conflict" as const;
+  // A previously saved OpenAlex record can be missing its DOI.
+  const duplicate = existing ?? matchingWork;
+  return storeSource(session, projectId, record, verification, duplicate);
 }
 
 export async function updateDraft(session: Session, projectId: string, document: Draft, version: number) {

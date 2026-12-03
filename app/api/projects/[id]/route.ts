@@ -1,16 +1,22 @@
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
-import { ownsProject, saveSource, updateDraft } from "@/lib/repository";
-import { dailyLimitMessage, discoveryAttemptLimit, discoveryRetryAfter, executeDiscoverySearch,
-  logDiscoveryQuota } from "@/lib/discovery-search";
-import { getSession, writer } from "@/lib/supabase";
-import { draftInput, projectIdSchema, searchInput, sourceInput } from "@/lib/workflow";
+import { ownsProject, saveDoiSource, saveSource, updateDraft } from "@/lib/repository";
+import { dailyLimitMessage, discoveryRetryAfter, executeDiscoverySearch,
+  logDiscoveryQuota, reserveDiscoveryAttempt } from "@/lib/discovery-search";
+import { normalizeDoi } from "@/lib/providers";
+import { getSession } from "@/lib/supabase";
+import { doiSourceInput, draftInput, projectIdSchema, searchInput, sourceInput } from "@/lib/workflow";
 
 export const runtime = "nodejs";
 type Context = { params: Promise<{ id: string }> };
 type Operation = "literature" | "draft";
 
 const fail = (error: string, status: number) => NextResponse.json({ error }, { status });
+function limitReached(traceId: string) {
+  logDiscoveryQuota({ traceId, attempt: 1 });
+  return NextResponse.json({ error: dailyLimitMessage, code: "discovery_quota_exhausted", retryable: false, traceId },
+    { status: 429, headers: { "Retry-After": String(discoveryRetryAfter()) } });
+}
 
 async function handle(request: Request, context: Context, operation: Operation) {
   if (request.headers.get("sec-fetch-site") === "cross-site") return fail("This request must come from PenPal.", 403);
@@ -44,21 +50,9 @@ async function handle(request: Request, context: Context, operation: Operation) 
     if (search.success) {
       const traceId = randomUUID();
       const trace = { traceId, attempt: 1 };
-      const { data: reserved, error } = await writer().rpc("reserve_discovery_attempt", {
-        p_owner_id: session.id,
-        p_limit: discoveryAttemptLimit(),
-      });
-      if (error) throw error;
+      const reserved = await reserveDiscoveryAttempt(session.id);
       if (request.signal.aborted) return new Response(null, { status: 499 });
-      if (!reserved) {
-        logDiscoveryQuota(trace);
-        return NextResponse.json({
-          error: dailyLimitMessage,
-          code: "discovery_quota_exhausted",
-          retryable: false,
-          traceId,
-        }, { status: 429, headers: { "Retry-After": String(discoveryRetryAfter()) } });
-      }
+      if (!reserved) return limitReached(traceId);
       try {
         return NextResponse.json({ results: await executeDiscoverySearch(search.data, trace, request.signal) });
       } catch {
@@ -71,6 +65,22 @@ async function handle(request: Request, context: Context, operation: Operation) 
           retryable: true,
           traceId,
         }, { status: 503 });
+      }
+    }
+
+    const doiRequest = doiSourceInput.safeParse(input);
+    if (doiRequest.success) {
+      const doi = normalizeDoi(doiRequest.data.doi);
+      if (!doi) return fail("Enter a DOI such as 10.1596/978-1-4648-1897-4 or a doi.org link.", 400);
+      try {
+        const source = await saveDoiSource(session, id, doi, request.signal);
+        if (source === "quota") return limitReached(randomUUID());
+        if (source === "conflict") return fail("An existing source has a different DOI for this record. Review it in Saved sources.", 409);
+        if (!source) return fail("Neither provider found this DOI. Check the identifier and try again.", 404);
+        return NextResponse.json({ source });
+      } catch {
+        if (request.signal.aborted) return new Response(null, { status: 499 });
+        return fail("PenPal couldn’t finish checking this DOI. Try again.", 503);
       }
     }
 

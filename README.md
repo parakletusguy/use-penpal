@@ -12,6 +12,8 @@ A private research workspace for creating a project, discovering real OpenAlex r
 
 Etta routes the researcher's submitted query to OpenAlex in this slice. Saving a result fetches the provider record on the server, checks DOI, title, first author, and publication year against Crossref, and records the outcome. A metadata match and source access are shown independently of claim support. The APA 7 picker inserts source IDs, and the bibliography and source links follow those IDs. Draft saves are version checked.
 
+**Add by DOI** accepts a DOI or a DOI.org link in Literature. It resolves the exact identifier through OpenAlex and Crossref and reuses the saved source ID when the DOI already exists in the project. Crossref-only records are saved as metadata and require corroboration before appearing in the verified citation picker.
+
 ## Verify
 
 `npm test` exercises provider metadata and citation formatting, tracking of citation IDs, and owner isolation using the migration in embedded Postgres. Run `npm run lint`, `npm run typecheck`, and `npm run build` for application checks.
@@ -24,4 +26,4 @@ Etta routes the researcher's submitted query to OpenAlex in this slice. Saving a
 
 The API records jobs as queued, running, succeeded, failed, or cancelled. Discover reopens the latest job when a researcher returns to a project and checks for progress while it runs. A route callback starts the bounded OpenAlex request after the response. An interrupted attempt expires after 30 seconds, and the next status read records the failure. Cancellation prevents the job from publishing a late result.
 
-Discover and the synchronous search route share one daily allowance per account across all projects. The default is 30 OpenAlex search attempts per UTC day. Set `ETTA_DISCOVERY_DAILY_ATTEMPTS` to change that limit. A claimed attempt may contact the provider once, including if the provider fails or the researcher stops the in-flight search. The `etta.discovery` log includes the trace ID, attempt, latency, response status, reported OpenAlex credits when available, and result count. It excludes the search terms and provider URL.
+Discover, the synchronous search route, and DOI resolution share one daily allowance per account across all projects. The default is 30 attempts per UTC day. Set `ETTA_DISCOVERY_DAILY_ATTEMPTS` to change that limit. A claimed search attempt may contact OpenAlex once, including if the provider fails or the researcher stops the in-flight search. The `etta.discovery` log includes the trace ID, attempt, latency, response status, reported OpenAlex credits when available, and result count. It excludes the search terms and provider URL.

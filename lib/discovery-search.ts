@@ -1,8 +1,9 @@
 import "server-only";
 import { searchWorks, type OpenAlexUsage } from "@/lib/providers";
+import { writer } from "@/lib/supabase";
 import type { SearchInput } from "@/lib/workflow";
 
-export const dailyLimitMessage = "You’ve reached your daily search limit. It resets at midnight UTC.";
+export const dailyLimitMessage = "You’ve reached your daily search and DOI lookup limit. It resets at midnight UTC.";
 
 export function discoveryAttemptLimit() {
   const limit = Number(process.env.ETTA_DISCOVERY_DAILY_ATTEMPTS ?? 30);
@@ -15,6 +16,15 @@ export function discoveryAttemptLimit() {
 export function discoveryRetryAfter(now = new Date()) {
   const nextDay = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
   return Math.max(1, Math.ceil((nextDay - now.getTime()) / 1000));
+}
+
+export async function reserveDiscoveryAttempt(ownerId: string) {
+  const { data, error } = await writer().rpc("reserve_discovery_attempt", {
+    p_owner_id: ownerId,
+    p_limit: discoveryAttemptLimit(),
+  });
+  if (error) throw error;
+  return data === true;
 }
 
 type Trace = { traceId: string; attempt: number };

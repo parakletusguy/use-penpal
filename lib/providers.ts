@@ -1,7 +1,7 @@
 import type { DiscoveryRecord, ReferenceRecord, SearchInput, Verification } from "./workflow.ts";
 
 type JsonObject = Record<string, unknown>;
-type VerificationResult = { status: Verification; reference: ReferenceRecord | null };
+export type VerificationResult = { status: Verification; reference: ReferenceRecord | null };
 const fields = "id,display_name,doi,publication_year,authorships,primary_location,abstract_inverted_index";
 const workPattern = /^https:\/\/openalex\.org\/(W[1-9]\d{0,18})$/;
 
@@ -22,9 +22,22 @@ function year(value: unknown) {
 }
 
 export function normalizeDoi(value: unknown) {
-  const input = text(value, 1000)?.replace(/^(?:https?:\/\/(?:dx\.)?doi\.org\/|doi:\s*)/i, "").toLowerCase();
-  if (!input || input.length > 400 || !/^10\.\d{4,9}\/[^\s]+$/.test(input)) return null;
+  if (typeof value !== "string" || value.length > 1000) return null;
+  const raw = value.trim();
+  const prefix = /^https?:\/\/(?:dx\.)?doi\.org\//i;
+  let input = raw.replace(/^(?:https?:\/\/(?:dx\.)?doi\.org\/|doi:\s*)/i, "");
+  if (prefix.test(raw)) {
+    try { input = decodeURIComponent(input.split(/[?#]/, 1)[0]); }
+    catch { return null; }
+  }
+  input = input.toLowerCase();
+  if (!input || input.length > 400 || !input.isWellFormed() ||
+    !/^10\.\d{4,9}\/[^\s]+$/.test(input) || /\p{Cc}/u.test(input)) return null;
   return input.split("/").some((segment) => segment === "." || segment === "..") ? null : input;
+}
+
+function doiPath(doi: string) {
+  return doi.split("/").map(encodeURIComponent).join("/");
 }
 
 function words(value: string) {
@@ -117,13 +130,7 @@ export async function getWork(id: string, signal?: AbortSignal) {
   return toDiscoveryRecord(result, new Date().toISOString());
 }
 
-function toReference(work: JsonObject, fallbackDoi: string): ReferenceRecord | null {
-  const title = text(list(work.title)[0]);
-  const subtitle = text(list(work.subtitle)[0], 260);
-  const completeTitle = title && subtitle && !words(title).endsWith(words(subtitle)) ? title + ": " + subtitle : title;
-  const issued = [work.published, work["published-print"], work["published-online"], work.issued]
-    .map((date) => year(list(list(object(date)["date-parts"])[0])[0]))
-    .find((date) => date !== null);
+function crossrefAuthors(work: JsonObject) {
   const names: ReferenceRecord["author"] = [];
   for (const raw of list(work.author).slice(0, 100)) {
     const name = object(raw);
@@ -133,13 +140,31 @@ function toReference(work: JsonObject, fallbackDoi: string): ReferenceRecord | n
     if (family) names.push(given ? { family, given } : { family });
     else if (literal) names.push({ literal });
   }
+  return names;
+}
 
-  if (!title || !completeTitle || !issued || !names.length) return null;
+function crossrefTitle(work: JsonObject) {
+  const title = text(list(work.title)[0]);
+  const subtitle = text(list(work.subtitle)[0], 260);
+  return title && subtitle && !words(title).endsWith(words(subtitle)) ? title + ": " + subtitle : title;
+}
+
+function crossrefYear(work: JsonObject) {
+  return [work.published, work["published-print"], work["published-online"], work.issued]
+    .map((date) => year(list(list(object(date)["date-parts"])[0])[0]))
+    .find((date) => date !== null) ?? null;
+}
+
+function toReference(work: JsonObject, fallbackDoi: string): ReferenceRecord | null {
+  const title = crossrefTitle(work);
+  const issued = crossrefYear(work);
+  const names = crossrefAuthors(work);
+  if (!title || !issued || !names.length) return null;
   const type = work.type === "monograph" || work.type === "book" || work.type === "edited-book"
     ? "book" : work.type === "report" ? "report" : work.type === "proceedings-article"
       ? "paper-conference" : work.type === "book-chapter" ? "chapter" : "article-journal";
   const reference: ReferenceRecord = {
-    DOI: fallbackDoi, type, title: completeTitle, author: names, issued: { "date-parts": [[issued]] },
+    DOI: fallbackDoi, type, title, author: names, issued: { "date-parts": [[issued]] },
   };
   const container = text(list(work["container-title"])[0], 350);
   if (container) reference["container-title"] = container;
@@ -172,24 +197,67 @@ export function assessMetadata(record: DiscoveryRecord, metadata: unknown): Veri
   return matches ? { status: "verified", reference } : { status: "conflict", reference: null };
 }
 
-export async function verifyWork(record: DiscoveryRecord, signal?: AbortSignal): Promise<VerificationResult> {
-  if (!record.doi) return { status: "unresolved", reference: null };
-  const doiPath = record.doi.split("/").map(encodeURIComponent).join("/");
-  const url = new URL("/works/" + doiPath, "https://api.crossref.org");
+async function crossrefWork(doi: string, signal?: AbortSignal) {
+  const url = new URL("/works/" + doiPath(doi), "https://api.crossref.org");
   const mailto = process.env.CROSSREF_MAILTO;
   if (mailto) url.searchParams.set("mailto", mailto);
 
+  const timeout = AbortSignal.timeout(9000);
+  const response = await fetch(url, {
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    cache: "no-store",
+    headers: { Accept: "application/json", "User-Agent": "PenPal research workspace" },
+  });
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error("Crossref request failed.");
+  const work = object(object(await response.json()).message);
+  if (!Object.keys(work).length) throw new Error("Crossref returned an invalid work.");
+  return work;
+}
+
+export async function verifyWork(record: DiscoveryRecord, signal?: AbortSignal): Promise<VerificationResult> {
+  if (!record.doi) return { status: "unresolved", reference: null };
   try {
-    const timeout = AbortSignal.timeout(9000);
-    const response = await fetch(url, {
-      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-      cache: "no-store",
-      headers: { Accept: "application/json", "User-Agent": "PenPal research workspace" },
-    });
-    if (response.status === 404) return { status: "unresolved", reference: null };
-    if (!response.ok) return { status: "unavailable", reference: null };
-    return assessMetadata(record, object(await response.json()).message);
+    return assessMetadata(record, await crossrefWork(record.doi, signal));
   } catch {
     return { status: "unavailable", reference: null };
   }
+}
+
+export async function resolveDoi(doi: string, signal?: AbortSignal): Promise<{
+  record: DiscoveryRecord;
+  verification: VerificationResult;
+} | null> {
+  const [openAlexWork, crossref] = await Promise.allSettled([
+    openAlex(openAlexUrl("/works/doi:" + doiPath(doi)), signal),
+    crossrefWork(doi, signal),
+  ]);
+  const retrievedAt = new Date().toISOString();
+  const openRecord = openAlexWork.status === "fulfilled" ? toDiscoveryRecord(openAlexWork.value, retrievedAt) : null;
+  const crossRecord = crossref.status === "fulfilled" ? crossref.value : null;
+
+  if (openRecord?.doi === doi) {
+    const verification = crossref.status === "rejected"
+      ? { status: "unavailable" as const, reference: null }
+      : assessMetadata(openRecord, crossRecord);
+    return { record: openRecord, verification };
+  }
+
+  const title = crossRecord && crossrefTitle(crossRecord);
+  if (crossRecord && title && normalizeDoi(crossRecord.DOI) === doi) {
+    const status = openRecord?.doi ? "conflict" : openAlexWork.status === "rejected" ? "unavailable" : "unresolved";
+    return {
+      record: {
+        workId: null, provider: "crossref", doi, title, abstract: null, retrievedAt,
+        authors: crossrefAuthors(crossRecord).map(({ literal, given, family }) => literal ?? [given, family].filter(Boolean).join(" ")),
+        year: crossrefYear(crossRecord), publication: text(list(crossRecord["container-title"])[0], 350),
+        url: "https://doi.org/" + doiPath(doi),
+      },
+      verification: { status, reference: null },
+    };
+  }
+
+  if (openAlexWork.status === "fulfilled" && openAlexWork.value === null &&
+    crossref.status === "fulfilled" && crossref.value === null) return null;
+  throw new Error("Could not resolve the requested DOI.");
 }

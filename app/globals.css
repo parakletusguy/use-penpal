@@ -89,6 +89,7 @@ p { overflow-wrap: anywhere; }
 .page-heading p { color: var(--muted); margin-top: .55rem; }
 .heading-actions { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
 .heading-actions > div { min-width: 0; }
+.literature-actions { align-items: flex-start; flex-wrap: wrap; row-gap: .25rem; margin-bottom: .65rem; }
 .tile-icon { display: inline-grid; place-items: center; width: 2.8rem; height: 2.8rem; flex: 0 0 auto; border-radius: .65rem; color: var(--action); background: var(--selected); }
 .notice { background: var(--selected); color: var(--ink); padding: .7rem .9rem; border-radius: .55rem; margin: 0 0 1rem; }
 .notice.warning, .badge.warning { background: var(--warning-surface); color: var(--warning); }

@@ -30,6 +30,7 @@ export const searchInput = z.object({
 });
 
 export const sourceInput = z.object({ action: z.literal("save"), workId: workIdSchema });
+export const doiSourceInput = z.object({ action: z.literal("save-doi"), doi: z.string().trim().min(1).max(430) });
 
 const marks = z.array(z.strictObject({ type: z.enum(["bold", "italic"]) })).max(2);
 const inlineNode = z.discriminatedUnion("type", [
@@ -67,7 +68,8 @@ export function citedSourceIds(document: Draft) {
 }
 
 export type DiscoveryRecord = {
-  workId: string;
+  workId: string | null;
+  provider?: "crossref";
   title: string;
   doi: string | null;
   authors: string[];
