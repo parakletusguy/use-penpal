@@ -197,22 +197,82 @@ export function assessMetadata(record: DiscoveryRecord, metadata: unknown): Veri
   return matches ? { status: "verified", reference } : { status: "conflict", reference: null };
 }
 
-async function crossrefWork(doi: string, signal?: AbortSignal) {
-  const url = new URL("/works/" + doiPath(doi), "https://api.crossref.org");
+function crossrefUrl(path: string) {
+  const url = new URL(path, "https://api.crossref.org");
   const mailto = process.env.CROSSREF_MAILTO;
   if (mailto) url.searchParams.set("mailto", mailto);
+  return url;
+}
 
+async function crossrefRequest(url: URL, signal?: AbortSignal, onStatus?: (status: number) => void) {
   const timeout = AbortSignal.timeout(9000);
   const response = await fetch(url, {
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     cache: "no-store",
     headers: { Accept: "application/json", "User-Agent": "PenPal research workspace" },
   });
+  onStatus?.(response.status);
   if (response.status === 404) return null;
   if (!response.ok) throw new Error("Crossref request failed.");
-  const work = object(object(await response.json()).message);
+  return object(object(await response.json()).message);
+}
+
+async function crossrefWork(doi: string, signal?: AbortSignal) {
+  const work = await crossrefRequest(crossrefUrl("/works/" + doiPath(doi)), signal);
+  if (!work) return null;
   if (!Object.keys(work).length) throw new Error("Crossref returned an invalid work.");
   return work;
+}
+
+function crossrefRecord(work: JsonObject, retrievedAt: string): DiscoveryRecord | null {
+  const doi = normalizeDoi(work.DOI);
+  const title = crossrefTitle(work);
+  if (!doi || !title) return null;
+  return {
+    workId: null, provider: "crossref", doi, title, abstract: null, retrievedAt,
+    authors: crossrefAuthors(work).map(({ literal, given, family }) => literal ?? [given, family].filter(Boolean).join(" ")),
+    year: crossrefYear(work),
+    publication: text(list(work["container-title"])[0], 350) ?? text(work.publisher, 350),
+    url: "https://doi.org/" + doiPath(doi),
+  };
+}
+
+const crossrefTypes = {
+  article: ["journal-article", "proceedings-article"],
+  book: ["book", "monograph", "edited-book", "reference-book"],
+  report: ["report"],
+};
+
+export async function searchCrossref(input: SearchInput, signal?: AbortSignal, onStatus?: (status: number) => void) {
+  const url = crossrefUrl("/works");
+  url.searchParams.set("query.bibliographic", input.query);
+  url.searchParams.set("rows", "15");
+  url.searchParams.set("select", "DOI,title,subtitle,author,published,published-print,published-online,issued,container-title,publisher");
+  const filters: string[] = [];
+  if (input.year !== "all") filters.push("from-pub-date:" + input.year + "-01-01");
+  if (input.publication !== "all") filters.push(...crossrefTypes[input.publication].map((type) => "type:" + type));
+  if (filters.length) url.searchParams.set("filter", filters.join(","));
+  const result = await crossrefRequest(url, signal, onStatus);
+  if (!Array.isArray(result?.items)) throw new Error("Crossref returned an invalid search response.");
+  const retrievedAt = new Date().toISOString();
+  const records = result.items.flatMap((item) => crossrefRecord(object(item), retrievedAt) ?? []);
+  if (result.items.length && !records.length) throw new Error("Crossref returned no readable search records.");
+  return records;
+}
+
+export function mergeDiscoveryRecords(openAlex: DiscoveryRecord[], crossref: DiscoveryRecord[]) {
+  const byIdentifier = new Map<string, DiscoveryRecord>();
+  for (const record of [...openAlex, ...crossref]) {
+    const key = record.doi ? "doi:" + record.doi : "openalex:" + record.workId;
+    const previous = byIdentifier.get(key);
+    if (!previous) {
+      byIdentifier.set(key, record);
+    } else if (record.provider === "crossref" && previous.provider !== "crossref" && !previous.crossrefMatch) {
+      const { title, authors, year, publication, url, retrievedAt } = record;
+      byIdentifier.set(key, { ...previous, crossrefMatch: { title, authors, year, publication, url, retrievedAt } });
+    }
+  }
+  return [...byIdentifier.values()];
 }
 
 export async function verifyWork(record: DiscoveryRecord, signal?: AbortSignal): Promise<VerificationResult> {
@@ -243,16 +303,11 @@ export async function resolveDoi(doi: string, signal?: AbortSignal): Promise<{
     return { record: openRecord, verification };
   }
 
-  const title = crossRecord && crossrefTitle(crossRecord);
-  if (crossRecord && title && normalizeDoi(crossRecord.DOI) === doi) {
+  const metadata = crossRecord && crossrefRecord(crossRecord, retrievedAt);
+  if (metadata?.doi === doi) {
     const status = openRecord?.doi ? "conflict" : openAlexWork.status === "rejected" ? "unavailable" : "unresolved";
     return {
-      record: {
-        workId: null, provider: "crossref", doi, title, abstract: null, retrievedAt,
-        authors: crossrefAuthors(crossRecord).map(({ literal, given, family }) => literal ?? [given, family].filter(Boolean).join(" ")),
-        year: crossrefYear(crossRecord), publication: text(list(crossRecord["container-title"])[0], 350),
-        url: "https://doi.org/" + doiPath(doi),
-      },
+      record: metadata,
       verification: { status, reference: null },
     };
   }

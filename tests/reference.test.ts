@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { formatCitationStyles, formatCitations } from "../lib/citations.ts";
-import { assessMetadata, normalizeDoi, resolveDoi, searchWorks, toDiscoveryRecord } from "../lib/providers.ts";
-import { citedSourceIds, draftInput, manualSourceInput, projectInput, type SavedSource } from "../lib/workflow.ts";
+import { assessMetadata, mergeDiscoveryRecords, normalizeDoi, resolveDoi, searchCrossref, searchWorks, toDiscoveryRecord } from "../lib/providers.ts";
+import { citedSourceIds, draftInput, manualSourceInput, projectInput, searchInput, type SavedSource } from "../lib/workflow.ts";
 
 const RETRIEVED = "2026-11-27T00:00:00.000Z";
 const SOURCE_ID = "75f0ad65-c695-42dd-b36a-7847c3da2e5e";
@@ -25,6 +25,45 @@ const crossref = {
   ],
 };
 const record = toDiscoveryRecord(raw, RETRIEVED)!;
+
+test("Crossref discovery preserves bibliographic provenance while merging exact DOI matches", async (t) => {
+  const input = { action: "search", query: "financial inclusion", year: "2020", access: "all", publication: "book" } as const;
+  assert.equal(searchInput.parse(input).includeCrossref, undefined);
+  assert.equal(searchInput.safeParse({ ...input, includeCrossref: "yes" }).success, false);
+  const crossrefOnly = "10.1234/crossref-only";
+  const replies = [
+    Response.json({ message: { items: [
+      { ...crossref, DOI: doi.toUpperCase(), title: ["Conflicting title from Crossref"], abstract: "Publisher abstract" },
+      { ...crossref, DOI: crossrefOnly, title: ["Crossref-only record"] },
+    ] } }),
+    Response.json({ message: { items: [] } }),
+    Response.json({ message: { items: [{}] } }),
+    new Response(null, { status: 429 }),
+  ];
+  t.mock.method(globalThis, "fetch", async (url: URL) => {
+    assert.equal(url.hostname, "api.crossref.org");
+    assert.equal(url.pathname, "/works");
+    assert.equal(url.searchParams.get("query.bibliographic"), input.query);
+    assert.equal(url.searchParams.get("filter"), "from-pub-date:2020-01-01,type:book,type:monograph,type:edited-book,type:reference-book");
+    assert.equal(url.searchParams.get("select")?.includes("abstract"), false);
+    return replies.shift();
+  });
+  const statuses: number[] = [];
+  const results = await searchCrossref(input, undefined, (status) => statuses.push(status));
+  const [merged, exclusive] = mergeDiscoveryRecords([record], results);
+  assert.equal(merged.title, record.title);
+  assert.equal(merged.abstract, record.abstract);
+  assert.equal(merged.crossrefMatch?.title, "Conflicting title from Crossref");
+  assert.equal(merged.crossrefMatch?.url, "https://doi.org/" + doi);
+  assert.equal(exclusive.provider, "crossref");
+  assert.equal(exclusive.doi, crossrefOnly);
+  assert.equal(exclusive.abstract, null);
+  assert.equal(exclusive.publication, "World Bank");
+  assert.deepEqual(await searchCrossref(input), []);
+  await assert.rejects(searchCrossref(input), /no readable search records/);
+  await assert.rejects(searchCrossref(input, undefined, (status) => statuses.push(status)), /request failed/);
+  assert.deepEqual(statuses, [200, 429]);
+});
 
 test("normalizes DOI and reconstructs an abstract in its original order", () => {
   assert.equal(normalizeDoi(raw.doi), doi);

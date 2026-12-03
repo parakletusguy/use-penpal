@@ -173,6 +173,8 @@ input[type="radio"], input[type="checkbox"] { accent-color: var(--action); width
 .search-field input:focus-visible { outline: 0; }
 .search-field:focus-within { outline: 2px solid var(--action); outline-offset: 2px; }
 .filters { grid-column: 1 / -1; display: flex; gap: .55rem; flex-wrap: wrap; }
+.search-permission { grid-column: 1 / -1; }
+p.search-permission { color: var(--muted); font-size: .9rem; }
 .select-wrap { display: block; position: relative; }
 .select-wrap > svg { pointer-events: none; position: absolute; color: var(--muted); top: 50%; right: .58rem; transform: translateY(-50%); }
 .filter select { appearance: none; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: .42rem; min-height: 2.75rem; padding: .28rem 1.9rem .28rem .66rem; font-size: .92rem; }

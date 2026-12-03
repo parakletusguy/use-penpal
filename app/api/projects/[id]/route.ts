@@ -53,19 +53,16 @@ async function handle(request: Request, context: Context, operation: Operation) 
       const reserved = await reserveDiscoveryAttempt(session.id);
       if (request.signal.aborted) return new Response(null, { status: 499 });
       if (!reserved) return limitReached(traceId);
-      try {
-        return NextResponse.json({ results: await executeDiscoverySearch(search.data, trace, request.signal) });
-      } catch {
-        if (request.signal.aborted) return new Response(null, { status: 499 });
-        const code = "discovery_provider_unavailable";
-        console.warn("Discovery search failed", { code, traceId });
-        return NextResponse.json({
-          error: "We couldn’t get results from OpenAlex. Your search terms are still here.",
-          code,
-          retryable: true,
-          traceId,
-        }, { status: 503 });
-      }
+      const result = await executeDiscoverySearch(search.data, trace, request.signal);
+      if (request.signal.aborted) return new Response(null, { status: 499 });
+      if (result.results) return NextResponse.json(result);
+      return NextResponse.json({
+        error: "We couldn’t get results from the selected providers. Your search terms are still here.",
+        code: "discovery_provider_unavailable",
+        coverage: result.coverage,
+        retryable: true,
+        traceId,
+      }, { status: 503 });
     }
 
     const doiRequest = doiSourceInput.safeParse(input);

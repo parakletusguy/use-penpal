@@ -2,7 +2,7 @@ import "server-only";
 import { after } from "next/server";
 import { discoveryAttemptLimit, executeDiscoverySearch, logDiscoveryQuota } from "@/lib/discovery-search";
 import { getSession, writer } from "@/lib/supabase";
-import { searchInput, type DiscoveryRecord, type SearchInput } from "@/lib/workflow";
+import { searchInput, type DiscoveryCoverage, type DiscoveryRecord, type SearchInput } from "@/lib/workflow";
 
 type Session = NonNullable<Awaited<ReturnType<typeof getSession>>>;
 type Status = "queued" | "running" | "succeeded" | "failed" | "cancelled";
@@ -15,6 +15,7 @@ type JobRow = {
   status: Status;
   attempt: number;
   results: DiscoveryRecord[] | null;
+  provider_coverage: DiscoveryCoverage | null;
   error_code: ErrorCode | null;
   expires_at: string;
   created_at: string;
@@ -32,7 +33,8 @@ function isActive(job: JobRow) {
 
 function sameInput(stored: SearchInput, input: SearchInput) {
   return stored.query === input.query && stored.year === input.year &&
-    stored.access === input.access && stored.publication === input.publication;
+    stored.access === input.access && stored.publication === input.publication &&
+    Boolean(stored.includeCrossref) === Boolean(input.includeCrossref);
 }
 
 function canRetry(job: JobRow) {
@@ -48,6 +50,7 @@ export function discoveryJobResponse(job: JobRow) {
     status: job.status,
     attempt: job.attempt,
     results: job.results,
+    coverage: job.provider_coverage ?? null,
     errorCode: job.error_code,
     retryable: canRetry(job),
     createdAt: job.created_at,
@@ -125,7 +128,8 @@ export async function updateDiscoveryJob(session: Session, id: string, action: "
   }
   if (action === "retry" && canRetry(job)) {
     const { data, error } = await target.update({
-      status: "queued", attempt: attempt + 1, error_code: null, expires_at: jobDeadline(), updated_at: now,
+      status: "queued", attempt: attempt + 1, error_code: null, provider_coverage: null,
+      expires_at: jobDeadline(), updated_at: now,
     }).eq("id", id).eq("owner_id", session.id).eq("attempt", attempt).eq("status", "failed")
       .select().maybeSingle<JobRow>();
     if (error) throw error;
@@ -152,8 +156,9 @@ async function runDiscovery(job: JobRow) {
   }
 
   let results: DiscoveryRecord[] | null = null;
+  let coverage: DiscoveryCoverage | null = null;
   try {
-    results = await executeDiscoverySearch(searchInput.parse(claimed.input), trace);
+    ({ results, coverage } = await executeDiscoverySearch(searchInput.parse(claimed.input), trace));
   } catch {
     console.warn("Discovery search failed", {
       code: "discovery_provider_unavailable", ...trace,
@@ -163,6 +168,7 @@ async function runDiscovery(job: JobRow) {
   const { error } = await admin.from(table).update({
     status: results ? "succeeded" : "failed",
     results,
+    provider_coverage: coverage,
     error_code: results ? null : "discovery_provider_unavailable",
     updated_at: finishedAt,
   }).eq("id", job.id).eq("owner_id", job.owner_id).eq("attempt", job.attempt)

@@ -37,6 +37,7 @@ export const searchInput = z.object({
   year: z.enum(["all", "2020", "2015", "2010"]),
   access: z.enum(["all", "abstract", "metadata"]),
   publication: z.enum(["all", "article", "book", "report"]),
+  includeCrossref: z.boolean().optional(),
 });
 
 export const sourceInput = z.object({ action: z.literal("save"), workId: workIdSchema });
@@ -91,6 +92,11 @@ export type StudyMode = (typeof modes)[number];
 export type Draft = z.infer<typeof draftSchema>;
 export type SearchInput = z.infer<typeof searchInput>;
 
+export type DiscoveryCoverage = {
+  openalex: "searched" | "unavailable";
+  crossref: "searched" | "unavailable" | "not-selected" | "abstract-filter";
+};
+
 export const blankDraft: Draft = { type: "doc", content: [{ type: "paragraph" }] };
 
 export function citedSourceIds(document: Draft) {
@@ -103,18 +109,22 @@ export function citedSourceIds(document: Draft) {
   return [...ids];
 }
 
-export type DiscoveryRecord = {
-  workId: string | null;
-  provider?: "crossref" | "manual";
-  manualType?: ManualSourceInput["manualType"];
+type BibliographicMetadata = {
   title: string;
-  doi: string | null;
   authors: string[];
   year: number | null;
   publication: string | null;
-  abstract: string | null;
   url: string | null;
   retrievedAt: string;
+};
+
+export type DiscoveryRecord = BibliographicMetadata & {
+  workId: string | null;
+  provider?: "crossref" | "manual";
+  manualType?: ManualSourceInput["manualType"];
+  doi: string | null;
+  abstract: string | null;
+  crossrefMatch?: BibliographicMetadata;
 };
 
 export type ReferenceRecord = {

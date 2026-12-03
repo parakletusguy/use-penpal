@@ -1,6 +1,6 @@
 # PenPal and Etta
 
-A private research workspace for creating a project, discovering real OpenAlex records, saving sources, and inserting a Crossref-verified reference into a literature-review draft. The workflow uses the approved PenPal mark, Lucide outline icons, a desktop Etta panel, and mobile bottom sheets.
+A private research workspace for creating a project, discovering records from OpenAlex and Crossref, saving sources, and inserting a verified reference into a literature-review draft. The workflow uses the approved PenPal mark, Lucide outline icons, a desktop Etta panel, and mobile bottom sheets.
 
 ## Run locally
 
@@ -10,7 +10,7 @@ A private research workspace for creating a project, discovering real OpenAlex r
 4. Set `OPENALEX_API_KEY` for sustained discovery traffic and `CROSSREF_MAILTO` for the Crossref polite pool.
 5. Run `npm run dev` and open http://localhost:3000.
 
-Etta routes the researcher's submitted query to OpenAlex in this slice. Saving a result fetches the provider record on the server, checks DOI, title, first author, and publication year against Crossref, and records the outcome. A metadata match and source access are shown independently of claim support. Projects can use APA 7 or Harvard (Cite Them Right, 12th ed.). The citation picker inserts source IDs, and changing style updates citation and bibliography text while preserving their links. Citation style and draft changes use the same version check.
+Discover sends search terms to OpenAlex and can also include Crossref with a per-query opt-in. It keeps results from the provider that responded if the other fails. Exact DOI matches appear as one result with both records available for review. Crossref search returns bibliographic metadata, and the abstract filter searches OpenAlex. Saving a result checks DOI, title, first author, and publication year using the provider records. A metadata match and source access are shown independently of claim support. Projects can use APA 7 or Harvard (Cite Them Right, 12th ed.). The citation picker inserts source IDs, and changing style updates citation and bibliography text while preserving their links. Citation style and draft changes use the same version check.
 
 **Add by DOI** accepts a DOI or a DOI.org link in Literature. It resolves the exact identifier through OpenAlex and Crossref and reuses the saved source ID when the DOI already exists in the project. Crossref-only records are saved as metadata and require corroboration before appearing in the verified citation picker.
 
@@ -23,9 +23,9 @@ Etta routes the researcher's submitted query to OpenAlex in this slice. Saving a
 ## Discovery jobs API
 
 - `POST /api/projects/{id}/discovery` accepts a client-generated job UUID and a `search` payload with the same fields as the existing Discover request. Repeating the UUID with the same project and search returns the existing job.
-- `GET /api/projects/{id}/discovery` returns the latest job for that project. `GET /api/jobs/{id}` returns the owner’s current status, attempt, and results. The job UUID can be used to find server logs.
+- `GET /api/projects/{id}/discovery` returns the latest job for that project. `GET /api/jobs/{id}` returns the owner’s current status, attempt, results, and provider coverage. The job UUID can be used to find server logs.
 - `POST /api/jobs/{id}/cancel` and `POST /api/jobs/{id}/retry` accept the displayed `attempt`. Repeating an action for an older attempt cannot modify a newer one. A search has up to three attempts, and retries reuse the stored query and filters.
 
-The API records jobs as queued, running, succeeded, failed, or cancelled. Discover reopens the latest job when a researcher returns to a project and checks for progress while it runs. A route callback starts the bounded OpenAlex request after the response. An interrupted attempt expires after 30 seconds, and the next status read records the failure. Cancellation prevents the job from publishing a late result.
+The API records jobs as queued, running, succeeded, failed, or cancelled. Discover reopens the latest job when a researcher returns to a project and checks for progress while it runs. A route callback starts the bounded provider requests after the response. An interrupted attempt expires after 30 seconds, and the next status read records the failure. Cancellation prevents the job from publishing a late result.
 
-Discover, the synchronous search route, and DOI resolution share one daily allowance per account across all projects. The default is 30 attempts per UTC day. Set `ETTA_DISCOVERY_DAILY_ATTEMPTS` to change that limit. A claimed search attempt may contact OpenAlex once, including if the provider fails or the researcher stops the in-flight search. The `etta.discovery` log includes the trace ID, attempt, latency, response status, reported OpenAlex credits when available, and result count. It excludes the search terms and provider URL.
+Discover, the synchronous search route, and DOI resolution share one daily allowance per account across all projects. The default is 30 attempts per UTC day. Set `ETTA_DISCOVERY_DAILY_ATTEMPTS` to change that limit. A claimed search attempt can query each selected provider once. The `etta.discovery` log records the provider, trace ID, attempt, latency, response status, reported OpenAlex credits when available, and result count. Search terms and provider URLs are excluded.

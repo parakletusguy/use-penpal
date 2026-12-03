@@ -15,6 +15,9 @@ const metadata = (source: DiscoveryRecord) => [
   source.publication,
 ].filter(Boolean).join(" · ");
 
+const retrievalDate = (value: string) =>
+  new Date(value).toLocaleDateString("en-GB", { dateStyle: "medium", timeZone: "UTC" });
+
 function selectOptions(label: string, options: [string, string][], value: string, onChange: (value: string) => void) {
   return <label className="filter">
     <span className="sr-only">{label}</span>
@@ -73,7 +76,7 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
 
   function editSearch(changes: Partial<SearchInput>) {
     setValidation("");
-    discovery.edit(changes);
+    discovery.edit(changes.query === undefined ? changes : { ...changes, includeCrossref: false });
   }
 
   function review(source: DiscoveryRecord) {
@@ -95,7 +98,8 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
     try {
       const input = record.workId ? { action: "save", workId: record.workId } : { action: "save-doi", doi: record.doi };
       const { source } = await projectRequest<{ source: SavedSource }>(projectId, "POST", input);
-      showSaved(source);
+      setSaved((previous) => [source, ...previous.filter((item) => item.id !== source.id)]);
+      review(record.crossrefMatch ? { ...source, crossrefMatch: record.crossrefMatch } : source);
     } catch (error) {
       setSourceError(error instanceof Error ? error.message : "Could not save this source.");
     } finally {
@@ -108,7 +112,7 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
     const entry = selectedSaved ?? selected;
     const crossrefOnly = entry.provider === "crossref";
     const isManual = entry.provider === "manual";
-    const date = new Date(entry.retrievedAt).toLocaleDateString("en-GB", { dateStyle: "medium", timeZone: "UTC" });
+    const date = retrievalDate(entry.retrievedAt);
     return (
       <section>
         <button className="text-button inline-link" onClick={() => setSelected(null)} disabled={saving}>
@@ -136,6 +140,18 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
               {entry.url && <a className="inline-link" href={entry.url} target="_blank" rel="noreferrer"><ExternalLink size={16} aria-hidden="true" />{isManual ? "Open supplied link" : crossrefOnly ? "Open DOI" : "OpenAlex record"}</a>}
               <p>{isManual ? "Entered manually" : "Retrieved from " + (crossrefOnly ? "Crossref" : "OpenAlex")} · {date}</p>
             </div>
+            {selected.crossrefMatch && (
+              <div className="source-location">
+                <h3>Crossref record for this DOI</h3>
+                <p>{selected.crossrefMatch.title}</p>
+                <p>{[selected.crossrefMatch.authors.join(", "), selected.crossrefMatch.year,
+                  selected.crossrefMatch.publication].filter(Boolean).join(" · ")}</p>
+                <p>Retrieved from Crossref · {retrievalDate(selected.crossrefMatch.retrievedAt)}</p>
+                {selected.crossrefMatch.url && <a className="inline-link" href={selected.crossrefMatch.url} target="_blank" rel="noreferrer">
+                  <ExternalLink size={16} aria-hidden="true" />Open DOI
+                </a>}
+              </div>
+            )}
           </article>
           <aside className="panel detail-panel checks">
             <h2>Citation checks</h2>
@@ -162,7 +178,7 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
     <>
       <p className="scope"><strong>Search scope</strong><span>{title}</span></p>
       <p className="etta-query">{query.trim() || "Enter your topic in the search field."}</p>
-      <p className="etta-note">Etta sends these search terms to OpenAlex and returns the matching records.</p>
+      <p className="etta-note">Etta sends these search terms to OpenAlex. You can also include Crossref in Discover.</p>
       <button className="button secondary" type="button" onClick={startSearch} disabled={!canStart}><Search size={17} aria-hidden="true" />Run search</button>
     </>
   );
@@ -172,6 +188,8 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
     (!job || job.status === "succeeded"));
   const searchInProgress = starting || retrying || pending;
   const quotaExhausted = job?.errorCode === "discovery_quota_exhausted";
+  const coverage = lastSuccess?.coverage;
+  const coverageLimited = coverage?.openalex === "unavailable" || coverage?.crossref === "unavailable";
 
   return (
     <section>
@@ -204,6 +222,13 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
             {selectOptions("Access level", [["all", "Any access level"], ["abstract", "Has abstract"], ["metadata", "Metadata only"]], access, (value) => editSearch({ access: value as SearchInput["access"] }))}
             {selectOptions("Publication type", [["all", "Any publication type"], ["article", "Article"], ["book", "Book"], ["report", "Report"]], publication, (value) => editSearch({ publication: value as SearchInput["publication"] }))}
           </div>
+          <label className="check search-permission">
+            <input type="checkbox" checked={Boolean(input.includeCrossref)}
+              onChange={(event) => editSearch({ includeCrossref: event.target.checked })} />
+            <span>Also send these search terms to Crossref.</span>
+          </label>
+          {input.includeCrossref && access === "abstract" &&
+            <p className="search-permission">Only OpenAlex is searched with the abstract filter.</p>}
         </form>
       )}
       {tab === "find" && (
@@ -213,7 +238,7 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
           {searchInProgress && !failure && (
             <p className="notice discovery-notice" role="status">
               {stopping ? "Stopping search for " : starting ? "Starting search for " : retrying ? "Retrying search for " :
-                job?.status === "queued" ? "Queued for OpenAlex · " : "Searching OpenAlex for "}
+                job?.status === "queued" ? "Search queued for " : "Searching for "}
               <strong>{starting ? action.input.query : job?.input.query}</strong>…
             </p>
           )}
@@ -234,7 +259,8 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
               {job?.status === "failed" && action?.kind !== "resume" && (
                 <div className="notice warning discovery-notice">
                   <p role="alert">{quotaExhausted ? "You’ve reached your daily search limit." : job.errorCode === "discovery_attempt_expired" ?
-                    "Search took too long to finish." : "OpenAlex couldn’t complete the search."}</p>
+                    "Search took too long to finish." : job.input.includeCrossref && job.input.access !== "abstract" ?
+                      "OpenAlex and Crossref couldn’t complete the search." : "OpenAlex couldn’t complete the search."}</p>
                   <p>Search for <strong>{job.input.query}</strong></p>
                   <p className="discovery-reference">Support reference {job.id}</p>
                   {quotaExhausted ? <p>The search limit resets at midnight UTC. You can still use your saved sources.</p> : job.retryable
@@ -248,6 +274,16 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
       )}
       <div className="split">
         <div className="source-list">
+          {tab === "find" && coverage && !previousResults && (
+            <div className={"notice" + (coverageLimited ? " warning" : "")} role="status">
+              <p>
+                {coverage.openalex === "searched" ? "OpenAlex searched" : "OpenAlex unavailable"}
+                {coverage.crossref === "searched" ? " · Crossref searched" : coverage.crossref === "unavailable" ?
+                  " · Crossref unavailable" : coverage.crossref === "abstract-filter" ? " · Crossref skipped for the abstract filter" : ""}
+              </p>
+              {coverageLimited && <p>Results from the provider that responded are shown. Search again to check both providers.</p>}
+            </div>
+          )}
           {sourceList?.length ? (
             <>
               <p className="result-count" aria-live="polite">
@@ -257,10 +293,13 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
               </p>
               <ul>
                 {sourceList.map((source) => (
-                  <li className="panel source-card" key={"id" in source ? String(source.id) : source.workId}>
+                  <li className="panel source-card" key={"id" in source ? String(source.id) : source.doi ?? source.workId}>
                     <span className="tile-icon"><BookOpen aria-hidden="true" size={20} /></span>
                     <div><h2>{source.title}</h2><p>{metadata(source)}</p>
                       <div className="badges"><AccessBadge abstract={source.abstract} />
+                        {source.provider !== "manual" && <span className="badge neutral">
+                          {source.crossrefMatch ? "OpenAlex and Crossref" : source.provider === "crossref" ? "Crossref" : "OpenAlex"}
+                        </span>}
                         {source.provider === "manual" ? <UserSuppliedBadge /> :
                           "verification" in source && <VerificationBadge status={(source as SavedSource).verification} />}
                       </div>
@@ -275,7 +314,8 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
           ) : showEmpty && (
             <div className="panel empty-panel">
               <span className="tile-icon"><BookOpen size={23} aria-hidden="true" /></span>
-              <h2>{tab === "saved" ? "No saved sources yet" : lastSuccess ? "No matching records" : "Search your research topic"}</h2>
+              <h2>{tab === "saved" ? "No saved sources yet" : lastSuccess ?
+                coverageLimited ? "No matches from the provider that responded" : "No matching records" : "Search your research topic"}</h2>
               <p>{tab === "saved" ? "Sources you save appear here." : lastSuccess ? <>Edit your search terms for <strong>{lastSuccess.input.query}</strong> or remove a filter.</> : "Use keywords and a place to explore the literature. Check what you can read before saving a source."}</p>
             </div>
           )}

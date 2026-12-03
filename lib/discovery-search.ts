@@ -1,7 +1,7 @@
 import "server-only";
-import { searchWorks, type OpenAlexUsage } from "@/lib/providers";
+import { mergeDiscoveryRecords, searchCrossref, searchWorks, type OpenAlexUsage } from "@/lib/providers";
 import { writer } from "@/lib/supabase";
-import type { SearchInput } from "@/lib/workflow";
+import type { DiscoveryCoverage, DiscoveryRecord, SearchInput } from "@/lib/workflow";
 
 export const dailyLimitMessage = "You’ve reached your daily search and DOI lookup limit. It resets at midnight UTC.";
 
@@ -33,22 +33,27 @@ export function logDiscoveryQuota(trace: Trace) {
   console.info({ event: "etta.discovery", version: 1, ...trace, outcome: "quota_exhausted" });
 }
 
-export async function executeDiscoverySearch(input: SearchInput, trace: Trace, signal?: AbortSignal) {
+async function searchProvider(
+  provider: keyof DiscoveryCoverage, trace: Trace, signal: AbortSignal | undefined,
+  search: (report: (usage: OpenAlexUsage) => void) => Promise<DiscoveryRecord[]>,
+) {
   const startedAt = performance.now();
   const usage: OpenAlexUsage = { httpStatus: 0, credits: null };
   let outcome = "failed";
   let resultCount: number | null = null;
   try {
-    const records = await searchWorks(input, signal, (reported) => Object.assign(usage, reported));
+    const records = await search((reported) => Object.assign(usage, reported));
     outcome = "succeeded";
     resultCount = records.length;
     return records;
+  } catch {
+    return null;
   } finally {
     console.info({
       event: "etta.discovery",
       version: 1,
       ...trace,
-      provider: "openalex",
+      provider,
       outcome: signal?.aborted ? "aborted" : outcome,
       elapsedMs: Math.round(performance.now() - startedAt),
       httpStatus: usage.httpStatus || null,
@@ -56,4 +61,24 @@ export async function executeDiscoverySearch(input: SearchInput, trace: Trace, s
       resultCount,
     });
   }
+}
+
+export async function executeDiscoverySearch(input: SearchInput, trace: Trace, signal?: AbortSignal) {
+  const queryCrossref = Boolean(input.includeCrossref) && input.access !== "abstract";
+  const [openAlex, crossref] = await Promise.all([
+    searchProvider("openalex", trace, signal, (report) => searchWorks(input, signal, report)),
+    queryCrossref
+      ? searchProvider("crossref", trace, signal, (report) =>
+        searchCrossref(input, signal, (httpStatus) => report({ httpStatus, credits: null })))
+      : null,
+  ]);
+  const coverage: DiscoveryCoverage = {
+    openalex: openAlex ? "searched" : "unavailable",
+    crossref: queryCrossref ? crossref ? "searched" : "unavailable" :
+      input.includeCrossref ? "abstract-filter" : "not-selected",
+  };
+  return {
+    results: openAlex || crossref ? mergeDiscoveryRecords(openAlex ?? [], crossref ?? []) : null,
+    coverage,
+  };
 }

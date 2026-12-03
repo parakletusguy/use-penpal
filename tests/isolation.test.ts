@@ -77,6 +77,12 @@ test("research rows are visible only to their owner and verification is a server
     values ($1, $2, $3, '{"query":"financial inclusion"}', now() + interval '30 seconds')`;
   await assert.rejects(pg.query(enqueue, [JOB, PROJECT, BOB]), /foreign key/);
   await pg.query(enqueue, [JOB, PROJECT, ALICE]);
+  await pg.exec("reset role");
+  const providerCoverage = new URL("../supabase/migrations/20261203020035_discovery_provider_coverage.sql", import.meta.url);
+  await pg.exec(await readFile(providerCoverage, "utf8"));
+  assert.deepEqual((await pg.query("select provider_coverage from public.research_discovery_jobs")).rows,
+    [{ provider_coverage: null }]);
+  await pg.exec("set role service_role");
   await assert.rejects(pg.query(enqueue, [JOB, PROJECT, ALICE]), /duplicate/);
   await assert.rejects(pg.query("update public.research_discovery_jobs set status = 'succeeded'"), /check constraint/);
   await assert.rejects(pg.query("update public.research_discovery_jobs set attempt = 4"), /check constraint/);
@@ -95,6 +101,11 @@ test("research rows are visible only to their owner and verification is a server
   const lateResult = "update public.research_discovery_jobs set status = 'succeeded', results = '[]' where id = $1 and attempt = 1 and status = 'running' returning status";
   assert.deepEqual((await pg.query(lateResult, [JOB])).rows, []);
   assert.deepEqual((await pg.query(claim, [JOB, ALICE])).rows, []);
+  const partialCoverage = { openalex: "searched", crossref: "unavailable" };
+  const finish = "update public.research_discovery_jobs set status = 'succeeded', results = '[]', error_code = null, provider_coverage = $2 where id = $1";
+  await assert.rejects(pg.query(finish, [QUOTA_JOB, { openalex: "unavailable", crossref: "unavailable" }]), /check constraint/);
+  await assert.rejects(pg.query(finish, [QUOTA_JOB, { openalex: "searched" }]), /check constraint/);
+  await pg.query(finish, [QUOTA_JOB, partialCoverage]);
   await pg.query("update public.research_discovery_usage set usage_day = usage_day - 1 where owner_id = $1", [ALICE]);
   assert.deepEqual((await pg.query(reserve, [ALICE])).rows, [{ reserved: true }]);
   assert.deepEqual((await pg.query("select attempts from public.research_discovery_usage where owner_id = $1", [ALICE])).rows,
@@ -108,6 +119,8 @@ test("research rows are visible only to their owner and verification is a server
   assert.equal((await pg.query("select id from public.research_sources")).rows.length, 3);
   assert.deepEqual((await pg.query("select status, results from public.research_discovery_jobs where id = $1", [JOB])).rows,
     [{ status: "cancelled", results: null }]);
+  assert.deepEqual((await pg.query("select provider_coverage from public.research_discovery_jobs where id = $1", [QUOTA_JOB])).rows,
+    [{ provider_coverage: partialCoverage }]);
   await assert.rejects(pg.query("update public.research_sources set verification = 'verified'"), /permission denied/);
   await assert.rejects(pg.query("update public.research_discovery_jobs set status = 'running'"), /permission denied/);
   await assert.rejects(pg.query("select * from public.research_discovery_usage"), /permission denied/);
