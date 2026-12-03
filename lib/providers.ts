@@ -72,18 +72,25 @@ function openAlexUrl(path: string) {
   return url;
 }
 
-async function openAlex(url: URL, signal?: AbortSignal) {
+export type OpenAlexUsage = { httpStatus: number; credits: number | null };
+
+async function openAlex(url: URL, signal?: AbortSignal, onUsage?: (usage: OpenAlexUsage) => void) {
   const timeout = AbortSignal.timeout(9000);
   const response = await fetch(url, {
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     cache: "no-store",
   });
+  if (onUsage) {
+    const raw = response.headers.get("X-RateLimit-Credits-Used");
+    const credits = raw && /^\d{1,16}(\.\d{1,8})?$/.test(raw) ? Number(raw) : null;
+    onUsage({ httpStatus: response.status, credits });
+  }
   if (response.status === 404) return null;
   if (!response.ok) throw new Error("OpenAlex request failed.");
   return response.json() as Promise<unknown>;
 }
 
-export async function searchWorks(input: SearchInput, signal?: AbortSignal) {
+export async function searchWorks(input: SearchInput, signal?: AbortSignal, onUsage?: (usage: OpenAlexUsage) => void) {
   const url = openAlexUrl("/works");
   const filters: string[] = [];
   if (input.year !== "all") filters.push("from_publication_date:" + input.year + "-01-01");
@@ -92,7 +99,7 @@ export async function searchWorks(input: SearchInput, signal?: AbortSignal) {
   if (filters.length) url.searchParams.set("filter", filters.join(","));
   url.searchParams.set("search", input.query);
   url.searchParams.set("per_page", "15");
-  const result = object(await openAlex(url, signal));
+  const result = object(await openAlex(url, signal, onUsage));
   if (!Array.isArray(result.results)) throw new Error("OpenAlex returned an invalid search response.");
   const time = new Date().toISOString();
   const records = result.results.flatMap((work) => {

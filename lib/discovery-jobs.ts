@@ -1,12 +1,12 @@
 import "server-only";
 import { after } from "next/server";
-import { searchWorks } from "@/lib/providers";
+import { discoveryAttemptLimit, executeDiscoverySearch, logDiscoveryQuota } from "@/lib/discovery-search";
 import { getSession, writer } from "@/lib/supabase";
 import { searchInput, type DiscoveryRecord, type SearchInput } from "@/lib/workflow";
 
 type Session = NonNullable<Awaited<ReturnType<typeof getSession>>>;
 type Status = "queued" | "running" | "succeeded" | "failed" | "cancelled";
-type ErrorCode = "discovery_provider_unavailable" | "discovery_attempt_expired";
+type ErrorCode = "discovery_provider_unavailable" | "discovery_attempt_expired" | "discovery_quota_exhausted";
 type JobRow = {
   id: string;
   owner_id: string;
@@ -35,6 +35,11 @@ function sameInput(stored: SearchInput, input: SearchInput) {
     stored.access === input.access && stored.publication === input.publication;
 }
 
+function canRetry(job: JobRow) {
+  return job.status === "failed" && job.attempt < maxDiscoveryAttempts &&
+    job.error_code !== "discovery_quota_exhausted";
+}
+
 export function discoveryJobResponse(job: JobRow) {
   return {
     id: job.id,
@@ -44,7 +49,7 @@ export function discoveryJobResponse(job: JobRow) {
     attempt: job.attempt,
     results: job.results,
     errorCode: job.error_code,
-    retryable: job.status === "failed" && job.attempt < maxDiscoveryAttempts,
+    retryable: canRetry(job),
     createdAt: job.created_at,
     updatedAt: job.updated_at,
   };
@@ -118,7 +123,7 @@ export async function updateDiscoveryJob(session: Session, id: string, action: "
     if (error) throw error;
     return data ?? getDiscoveryJob(session, id);
   }
-  if (action === "retry" && job.status === "failed" && attempt < maxDiscoveryAttempts) {
+  if (action === "retry" && canRetry(job)) {
     const { data, error } = await target.update({
       status: "queued", attempt: attempt + 1, error_code: null, expires_at: jobDeadline(), updated_at: now,
     }).eq("id", id).eq("owner_id", session.id).eq("attempt", attempt).eq("status", "failed")
@@ -131,21 +136,27 @@ export async function updateDiscoveryJob(session: Session, id: string, action: "
 }
 
 async function runDiscovery(job: JobRow) {
-  const now = new Date().toISOString();
   const admin = writer();
-  const { data: claimed, error: claimError } = await admin.from(table)
-    .update({ status: "running", updated_at: now })
-    .eq("id", job.id).eq("owner_id", job.owner_id).eq("attempt", job.attempt)
-    .eq("status", "queued").gt("expires_at", now).select().maybeSingle<JobRow>();
+  const trace = { traceId: job.id, attempt: job.attempt };
+  const { data: claimed, error: claimError } = await admin.rpc("claim_discovery_job_attempt", {
+    p_job_id: job.id,
+    p_owner_id: job.owner_id,
+    p_attempt: job.attempt,
+    p_limit: discoveryAttemptLimit(),
+  }).maybeSingle<JobRow>();
   if (claimError) throw claimError;
   if (!claimed) return;
+  if (claimed.status === "failed") {
+    logDiscoveryQuota(trace);
+    return;
+  }
 
   let results: DiscoveryRecord[] | null = null;
   try {
-    results = await searchWorks(searchInput.parse(claimed.input));
+    results = await executeDiscoverySearch(searchInput.parse(claimed.input), trace);
   } catch {
     console.warn("Discovery search failed", {
-      code: "discovery_provider_unavailable", traceId: job.id, attempt: job.attempt,
+      code: "discovery_provider_unavailable", ...trace,
     });
   }
   const finishedAt = new Date().toISOString();

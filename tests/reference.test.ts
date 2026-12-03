@@ -36,11 +36,11 @@ test("normalizes DOI and reconstructs an abstract in its original order", () => 
 test("discovery only reports an empty result for a valid empty provider response", async (t) => {
   const search = { action: "search", query: "financial inclusion", year: "2020", access: "abstract", publication: "book" } as const;
   const replies = [
-    Response.json({ results: [] }),
+    Response.json({ results: [] }, { headers: { "X-RateLimit-Credits-Used": "12" } }),
     Response.json({ results: [raw, { display_name: "Missing a work ID" }] }),
     Response.json({ results: [{ display_name: "Missing a work ID" }] }),
     Response.json({ error: "Unexpected shape" }),
-    new Response(null, { status: 404 }),
+    new Response(null, { status: 404, headers: { "X-RateLimit-Credits-Used": "invalid" } }),
   ];
   t.mock.method(globalThis, "fetch", async (url: URL) => {
     assert.equal(url.hostname, "api.openalex.org");
@@ -48,11 +48,13 @@ test("discovery only reports an empty result for a valid empty provider response
     assert.equal(url.searchParams.get("filter"), "from_publication_date:2020-01-01,has_abstract:true,type:book");
     return replies.shift();
   });
-  assert.deepEqual(await searchWorks(search), []);
+  const reported: unknown[] = [];
+  assert.deepEqual(await searchWorks(search, undefined, (usage) => reported.push(usage)), []);
   assert.equal((await searchWorks(search))[0]?.workId, "W123");
   await assert.rejects(searchWorks(search), /no readable search records/i);
   await assert.rejects(searchWorks(search), /invalid search response/i);
-  await assert.rejects(searchWorks(search), /invalid search response/i);
+  await assert.rejects(searchWorks(search, undefined, (usage) => reported.push(usage)), /invalid search response/i);
+  assert.deepEqual(reported, [{ httpStatus: 200, credits: 12 }, { httpStatus: 404, credits: null }]);
 });
 
 test("only matching provider-backed metadata produces a citation option", () => {

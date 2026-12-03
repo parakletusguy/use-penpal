@@ -156,6 +156,7 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
   const showEmpty = tab === "saved" || (!action && !pending && !validation && !failure &&
     (!job || job.status === "succeeded"));
   const searchInProgress = starting || retrying || pending;
+  const quotaExhausted = job?.errorCode === "discovery_quota_exhausted";
 
   return (
     <section>
@@ -209,11 +210,11 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
               {job?.status === "cancelled" && <p className="notice" role="status">Search stopped for <strong>{job.input.query}</strong>.</p>}
               {job?.status === "failed" && action?.kind !== "resume" && (
                 <div className="notice warning discovery-notice">
-                  <p role="alert">{job.errorCode === "discovery_attempt_expired" ?
+                  <p role="alert">{quotaExhausted ? "You’ve reached your daily search limit." : job.errorCode === "discovery_attempt_expired" ?
                     "Search took too long to finish." : "OpenAlex couldn’t complete the search."}</p>
                   <p>Search for <strong>{job.input.query}</strong></p>
                   <p className="discovery-reference">Support reference {job.id}</p>
-                  {job.retryable
+                  {quotaExhausted ? <p>The search limit resets at midnight UTC. You can still use your saved sources.</p> : job.retryable
                     ? <button className="button secondary" type="button" onClick={discovery.retry}>Retry search</button>
                     : <p>All three attempts were used. Start a new search when you’re ready.</p>}
                 </div>

@@ -6,7 +6,7 @@ A private research workspace for creating a project, discovering real OpenAlex r
 
 1. Use Node.js 22.13 or newer and run `npm ci`.
 2. Copy `.env.example` to `.env.local`. Set `APP_URL` to the app origin and configure `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, and `SUPABASE_SECRET_KEY` from a dedicated development project. The secret key is server-only.
-3. Apply the committed migration in `supabase/migrations` to that development project. Enable email sign-in in Supabase Auth. Include `{{ .Token }}` in the Magic Link and Confirm Signup email templates so both returning and new users receive a six-digit sign-in code. For code-only emails, omit the credential-bearing link. Keep the app's `/auth/callback` URL on the allowlist for existing sign-in links.
+3. Apply the committed migrations in `supabase/migrations` to that development project. Enable email sign-in in Supabase Auth. Include `{{ .Token }}` in the Magic Link and Confirm Signup email templates so both returning and new users receive a six-digit sign-in code. For code-only emails, omit the credential-bearing link. Keep the app's `/auth/callback` URL on the allowlist for existing sign-in links.
 4. Set `OPENALEX_API_KEY` for sustained discovery traffic and `CROSSREF_MAILTO` for the Crossref polite pool.
 5. Run `npm run dev` and open http://localhost:3000.
 
@@ -23,3 +23,5 @@ Etta routes the researcher's submitted query to OpenAlex in this slice. Saving a
 - `POST /api/jobs/{id}/cancel` and `POST /api/jobs/{id}/retry` accept the displayed `attempt`. Repeating an action for an older attempt cannot modify a newer one. A search has up to three attempts, and retries reuse the stored query and filters.
 
 The API records jobs as queued, running, succeeded, failed, or cancelled. Discover reopens the latest job when a researcher returns to a project and checks for progress while it runs. A route callback starts the bounded OpenAlex request after the response. An interrupted attempt expires after 30 seconds, and the next status read records the failure. Cancellation prevents the job from publishing a late result.
+
+Discover and the synchronous search route share one daily allowance per account across all projects. The default is 30 OpenAlex search attempts per UTC day. Set `ETTA_DISCOVERY_DAILY_ATTEMPTS` to change that limit. A claimed attempt may contact the provider once, including if the provider fails or the researcher stops the in-flight search. The `etta.discovery` log includes the trace ID, attempt, latency, response status, reported OpenAlex credits when available, and result count. It excludes the search terms and provider URL.

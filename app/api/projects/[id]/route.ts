@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { ownsProject, saveSource, updateDraft } from "@/lib/repository";
-import { searchWorks } from "@/lib/providers";
-import { getSession } from "@/lib/supabase";
+import { dailyLimitMessage, discoveryAttemptLimit, discoveryRetryAfter, executeDiscoverySearch,
+  logDiscoveryQuota } from "@/lib/discovery-search";
+import { getSession, writer } from "@/lib/supabase";
 import { draftInput, projectIdSchema, searchInput, sourceInput } from "@/lib/workflow";
 
 export const runtime = "nodejs";
@@ -41,11 +42,27 @@ async function handle(request: Request, context: Context, operation: Operation) 
 
     const search = searchInput.safeParse(input);
     if (search.success) {
+      const traceId = randomUUID();
+      const trace = { traceId, attempt: 1 };
+      const { data: reserved, error } = await writer().rpc("reserve_discovery_attempt", {
+        p_owner_id: session.id,
+        p_limit: discoveryAttemptLimit(),
+      });
+      if (error) throw error;
+      if (request.signal.aborted) return new Response(null, { status: 499 });
+      if (!reserved) {
+        logDiscoveryQuota(trace);
+        return NextResponse.json({
+          error: dailyLimitMessage,
+          code: "discovery_quota_exhausted",
+          retryable: false,
+          traceId,
+        }, { status: 429, headers: { "Retry-After": String(discoveryRetryAfter()) } });
+      }
       try {
-        return NextResponse.json({ results: await searchWorks(search.data, request.signal) });
+        return NextResponse.json({ results: await executeDiscoverySearch(search.data, trace, request.signal) });
       } catch {
         if (request.signal.aborted) return new Response(null, { status: 499 });
-        const traceId = randomUUID();
         const code = "discovery_provider_unavailable";
         console.warn("Discovery search failed", { code, traceId });
         return NextResponse.json({

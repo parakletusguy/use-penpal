@@ -7,6 +7,7 @@ const ALICE = "25396854-6d9e-4a98-8fba-4a706fbe4cbf";
 const BOB = "ff173eaa-4b83-48b8-9d68-53b02a27b02e";
 const PROJECT = "639dd174-2504-4473-8741-8aad43a930e3";
 const JOB = "b997c1a4-ae98-4a14-85f7-c00d14228de9";
+const QUOTA_JOB = "d3b35e71-c178-4398-8ad7-a3a2bc211449";
 
 test("research rows are visible only to their owner and verification is a server-only write", async (t) => {
   const pg = new PGlite();
@@ -30,6 +31,8 @@ test("research rows are visible only to their owner and verification is a server
   await pg.exec(await readFile(migration, "utf8"));
   const discoveryMigration = new URL("../supabase/migrations/20261202203142_research_discovery_jobs.sql", import.meta.url);
   await pg.exec(await readFile(discoveryMigration, "utf8"));
+  const discoveryBudget = new URL("../supabase/migrations/20261203004501_discovery_attempt_budget.sql", import.meta.url);
+  await pg.exec(await readFile(discoveryBudget, "utf8"));
   await pg.query("insert into auth.users values ($1), ($2)", [ALICE, BOB]);
   await pg.exec("set role service_role");
   await pg.query(`insert into public.research_projects (id,owner_id,title,pathway,mode,consent_version)
@@ -48,21 +51,37 @@ test("research rows are visible only to their owner and verification is a server
   await assert.rejects(pg.query(enqueue, [JOB, PROJECT, ALICE]), /duplicate/);
   await assert.rejects(pg.query("update public.research_discovery_jobs set status = 'succeeded'"), /check constraint/);
   await assert.rejects(pg.query("update public.research_discovery_jobs set attempt = 4"), /check constraint/);
-  const claim = "update public.research_discovery_jobs set status = 'running' where id = $1 and attempt = 1 and status = 'queued' returning status";
-  assert.deepEqual((await pg.query(claim, [JOB])).rows, [{ status: "running" }]);
-  assert.deepEqual((await pg.query(claim, [JOB])).rows, []);
+  const claim = "select status, error_code from public.claim_discovery_job_attempt($1, $2, 1, 2)";
+  const reserve = "select public.reserve_discovery_attempt($1, 2) as reserved";
+  assert.deepEqual((await pg.query(claim, [JOB, BOB])).rows, []);
+  assert.deepEqual((await pg.query(claim, [JOB, ALICE])).rows, [{ status: "running", error_code: null }]);
+  assert.deepEqual((await pg.query(claim, [JOB, ALICE])).rows, []);
+  assert.deepEqual((await pg.query(reserve, [ALICE])).rows, [{ reserved: true }]);
+  assert.deepEqual((await pg.query(reserve, [ALICE])).rows, [{ reserved: false }]);
+  assert.deepEqual((await pg.query(reserve, [BOB])).rows, [{ reserved: true }]);
+  await pg.query(enqueue, [QUOTA_JOB, PROJECT, ALICE]);
+  assert.deepEqual((await pg.query(claim, [QUOTA_JOB, ALICE])).rows,
+    [{ status: "failed", error_code: "discovery_quota_exhausted" }]);
   await pg.query("update public.research_discovery_jobs set status = 'cancelled' where id = $1", [JOB]);
   const lateResult = "update public.research_discovery_jobs set status = 'succeeded', results = '[]' where id = $1 and attempt = 1 and status = 'running' returning status";
   assert.deepEqual((await pg.query(lateResult, [JOB])).rows, []);
+  assert.deepEqual((await pg.query(claim, [JOB, ALICE])).rows, []);
+  await pg.query("update public.research_discovery_usage set usage_day = usage_day - 1 where owner_id = $1", [ALICE]);
+  assert.deepEqual((await pg.query(reserve, [ALICE])).rows, [{ reserved: true }]);
+  assert.deepEqual((await pg.query("select attempts from public.research_discovery_usage where owner_id = $1", [ALICE])).rows,
+    [{ attempts: 1 }]);
 
   await pg.exec("set role authenticated");
   await pg.query("select set_config('request.jwt.claim.sub', $1, false)", [ALICE]);
   assert.equal((await pg.query("select id from public.research_projects")).rows.length, 1);
   assert.equal((await pg.query("select id from public.research_sources")).rows.length, 1);
-  assert.deepEqual((await pg.query("select status, results from public.research_discovery_jobs")).rows,
+  assert.deepEqual((await pg.query("select status, results from public.research_discovery_jobs where id = $1", [JOB])).rows,
     [{ status: "cancelled", results: null }]);
   await assert.rejects(pg.query("update public.research_sources set verification = 'verified'"), /permission denied/);
   await assert.rejects(pg.query("update public.research_discovery_jobs set status = 'running'"), /permission denied/);
+  await assert.rejects(pg.query("select * from public.research_discovery_usage"), /permission denied/);
+  await assert.rejects(pg.query(reserve, [ALICE]), /permission denied/);
+  await assert.rejects(pg.query(claim, [JOB, ALICE]), /permission denied/);
 
   await pg.query("select set_config('request.jwt.claim.sub', $1, false)", [BOB]);
   assert.equal((await pg.query("select id from public.research_projects")).rows.length, 0);
@@ -76,4 +95,5 @@ test("research rows are visible only to their owner and verification is a server
   await pg.exec("set role anon");
   await assert.rejects(pg.query("select id from public.research_projects"), /permission denied/);
   await assert.rejects(pg.query("select id from public.research_discovery_jobs"), /permission denied/);
+  await assert.rejects(pg.query(reserve, [ALICE]), /permission denied/);
 });
