@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { findEvidence } from "@/lib/evidence";
-import { readMatrix, saveMatrixField } from "@/lib/matrix";
+import { readMatrix, saveMatrixField, suggestMatrixField } from "@/lib/matrix";
 import { matrixRequest } from "@/lib/matrix-fields";
 import { ownsProject } from "@/lib/repository";
 import { ownsSource } from "@/lib/source-texts";
@@ -8,6 +8,7 @@ import { getSession } from "@/lib/supabase";
 import { projectIdSchema } from "@/lib/workflow";
 
 type Context = { params: Promise<{ id: string }> };
+export const maxDuration = 25;
 const headers = { "Cache-Control": "private, no-store" };
 const fail = (error: string, status: number) => NextResponse.json({ error }, { status, headers });
 
@@ -35,6 +36,12 @@ async function handle(request: Request, context: Context) {
     if (!await ownsSource(session, id, action.sourceId)) return fail("Source not found.", 404);
     if (action.action === "find-passage") {
       return NextResponse.json({ passages: await findEvidence(session, id, action.query, action.sourceId) }, { headers });
+    }
+    if (action.action === "suggest-field") {
+      const suggestion = await suggestMatrixField(session, id, action.sourceId, action.field, request.signal);
+      if (suggestion === "limited") return fail("Etta has reached the current request limit. You can still edit the matrix.", 429);
+      if (suggestion === "unavailable") return fail("Etta couldn’t suggest an excerpt. You can still edit the field or try again.", 503);
+      return NextResponse.json(suggestion, { headers });
     }
     const field = await saveMatrixField(session, id, action);
     if (field === "changed") return fail("This field changed in another tab. Load the saved version before trying again.", 409);

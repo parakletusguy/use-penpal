@@ -10,9 +10,10 @@ import { MatrixFieldEditor } from "@/components/matrix-field-editor";
 
 const fieldKey = (sourceId: string, field: MatrixField) => sourceId + ":" + field;
 
-export function LiteratureMatrix({ projectId, sources, onOpenLibrary }: {
+export function LiteratureMatrix({ projectId, sources, suggestionsAvailable, onOpenLibrary }: {
   projectId: string;
   sources: SavedSource[];
+  suggestionsAvailable: boolean;
   onOpenLibrary: () => void;
 }) {
   const path = "/api/projects/" + projectId + "/matrix";
@@ -92,7 +93,7 @@ export function LiteratureMatrix({ projectId, sources, onOpenLibrary }: {
         </tr>)}</tbody>
       </table>
     </div>
-    {edit && <MatrixFieldEditor path={path} source={edit.source} field={edit.field}
+    {edit && <MatrixFieldEditor path={path} source={edit.source} field={edit.field} suggestionsAvailable={suggestionsAvailable}
       initial={byKey.get(fieldKey(edit.source.id, edit.field))} onClose={() => setEdit(null)}
       onSaved={save} onLoad={() => loadField(edit.source.id, edit.field)} />}
   </section>;

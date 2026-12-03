@@ -223,6 +223,9 @@ p.search-permission { color: var(--muted); font-size: .9rem; }
 .matrix-edit-form, .matrix-evidence-picker { margin-block: 1rem; }
 .matrix-evidence-picker .search-form > .button { align-self: end; }
 .matrix-evidence-picker blockquote + button { margin-top: .65rem; }
+.matrix-evidence-picker > p + button { margin-top: .6rem; }
+.matrix-suggestion { margin-top: .65rem; overflow-wrap: anywhere; }
+.matrix-suggestion h4 { margin: 0 0 .35rem; color: var(--ink); }
 
 @media (max-width: 760px) {
   .matrix-scroll { overflow-x: visible; }

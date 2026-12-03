@@ -12,6 +12,16 @@ export type MatrixStatus = (typeof matrixStatuses)[number];
 export const matrixStatusLabels: Record<MatrixStatus, string> = {
   "not-reviewed": "Not reviewed", "not-reported": "Not reported", recorded: "Record detail",
 };
+export const matrixExtractionConsent = "matrix-openai-v1";
+export const matrixExtractionLimit = 16;
+export type MatrixSuggestion = {
+  excerpt: string;
+  text_id: string;
+  passage_no: number;
+  locator: string;
+  kind: "excerpt" | "full-text";
+};
+export type MatrixSuggestionResponse = { suggestion: MatrixSuggestion | null; passagesReviewed: number };
 
 const passage = z.strictObject({ text_id: z.uuid(), passage_no: z.number().int().min(1).max(999999) });
 const fieldInput = z.strictObject({
@@ -37,5 +47,9 @@ export type MatrixEntry = {
 export const matrixRequest = z.discriminatedUnion("action", [
   fieldInput,
   z.strictObject({ action: z.literal("find-passage"), sourceId: projectIdSchema, query: evidenceQuery }),
+  z.strictObject({
+    action: z.literal("suggest-field"), sourceId: projectIdSchema, field: z.enum(matrixFields),
+    consent: z.literal(matrixExtractionConsent),
+  }),
 ]).refine((input) => input.action !== "save-field" ||
   (input.status === "recorded" ? input.detail !== null : input.detail === null && input.passage === null));

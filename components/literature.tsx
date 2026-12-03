@@ -301,7 +301,8 @@ export function Literature({ projectId, title, initialSources, initialSource, in
           )}
         </>
       )}
-      {tab === "matrix" ? <LiteratureMatrix projectId={projectId} sources={saved} onOpenLibrary={() => setTab("find")} />
+      {tab === "matrix" ? <LiteratureMatrix projectId={projectId} sources={saved}
+        suggestionsAvailable={meaningAvailable} onOpenLibrary={() => setTab("find")} />
         : tab === "evidence" ? <EvidenceSearch projectId={projectId} meaningAvailable={meaningAvailable} /> : <div className="split">
         <div className="source-list">
           {tab === "find" && coverage && !previousResults && (

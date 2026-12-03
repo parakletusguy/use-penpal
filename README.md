@@ -24,6 +24,8 @@ The **Evidence** tab ranks keyword matches in text attached to the current proje
 
 The **Matrix** tab compares aims, context, methods, sample, findings, limitations, and relevance across saved sources. Researchers can record a detail, mark it as not reported, or leave it as not reviewed. A detail can link to an exact passage from that source. The matrix keeps the detail if the attachment is removed and clears its evidence link. Edits use a version check to protect concurrent work.
 
+When `OPENAI_API_KEY` is configured, a matrix editor can ask Etta to suggest a verbatim excerpt from the selected source. Each request requires confirmation before sending up to 16 passages from that source to OpenAI. The server checks the returned quote against the actual passage. Researchers review and save the suggestion themselves. Suggestions and meaning searches share the per-account model allowance.
+
 To enable **Include matches by meaning** in a development environment, configure the server-only `OPENAI_API_KEY` and apply the pgvector migration. Each opted-in search sends its query and up to 24 passages that still need embeddings to OpenAI. The project keeps those embeddings for later searches and deletes them with their passages. Keyword results remain available when meaning search fails or its allowance is reached. The current semantic search allowance is 60 attempts per account per UTC day, with 10 seconds between attempts.
 
 ## Verify

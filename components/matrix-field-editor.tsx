@@ -1,17 +1,18 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ProjectRequestError, requestJson } from "@/lib/api-client";
-import { matrixLabels, matrixStatusLabels, matrixStatuses, type MatrixEdit, type MatrixEntry, type MatrixField,
-  type MatrixStatus } from "@/lib/matrix-fields";
+import { matrixExtractionConsent, matrixExtractionLimit, matrixLabels, matrixStatusLabels, matrixStatuses,
+  type MatrixEdit, type MatrixEntry, type MatrixField, type MatrixStatus, type MatrixSuggestionResponse } from "@/lib/matrix-fields";
 import type { EvidenceResult } from "@/lib/workflow";
 import { Modal } from "@/components/primitives";
 
-export function MatrixFieldEditor({ path, source, field, initial, onClose, onSaved, onLoad }: {
+export function MatrixFieldEditor({ path, source, field, initial, suggestionsAvailable, onClose, onSaved, onLoad }: {
   path: string;
   source: { id: string; title: string };
   field: MatrixField;
   initial?: MatrixEntry;
+  suggestionsAvailable: boolean;
   onClose: () => void;
   onSaved: (entry: MatrixEntry) => void;
   onLoad: () => Promise<MatrixEntry | undefined>;
@@ -30,31 +31,36 @@ export function MatrixFieldEditor({ path, source, field, initial, onClose, onSav
   const [lookupError, setLookupError] = useState("");
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<EvidenceResult[] | null>(null);
-  const [pending, setPending] = useState<"save" | "find" | "load" | null>(null);
+  const [pending, setPending] = useState<"save" | "find" | "suggest" | "load" | null>(null);
+  const [suggestion, setSuggestion] = useState<MatrixSuggestionResponse | null>(null);
+  const [suggestionError, setSuggestionError] = useState("");
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
 
-  async function submit(event: FormEvent<HTMLFormElement>, operation: "save" | "find") {
-    event.preventDefault();
+  async function submit(operation: "save" | "find" | "suggest") {
     if (active.current) return;
     const controller = new AbortController();
     active.current = controller;
     setPending(operation);
     if (operation === "save") setError("");
-    else setLookupError("");
+    else if (operation === "find") setLookupError("");
+    else { setSuggestionError(""); setSuggestion(null); }
     try {
-      const input = operation === "find" ? { action: "find-passage", query } : {
+      const input = operation === "find" ? { action: "find-passage", query }
+        : operation === "suggest" ? { action: "suggest-field", field, consent: matrixExtractionConsent }
+        : {
         action: "save-field", field, version, status,
         detail: status === "recorded" ? detail.trim() : null,
         passage: status === "recorded" ? passage : null,
       };
-      const result = await requestJson<{ field?: MatrixEntry; passages?: EvidenceResult[] }>(path, {
+      const result = await requestJson<{ field: MatrixEntry } | { passages: EvidenceResult[] } | MatrixSuggestionResponse>(path, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...input, sourceId: source.id }), signal: controller.signal,
       });
       if (controller.signal.aborted) return;
-      if (result.field) onSaved(result.field);
-      if (result.passages) setHits(result.passages);
+      if ("field" in result) onSaved(result.field);
+      else if ("passages" in result) setHits(result.passages);
+      else setSuggestion(result);
     } catch (failure) {
       if (controller.signal.aborted) return;
       const message = failure instanceof Error ? failure.message : "Try again.";
@@ -64,7 +70,8 @@ export function MatrixFieldEditor({ path, source, field, initial, onClose, onSav
           setLatest(undefined);
           setConflict(true);
         }
-      } else setLookupError(message);
+      } else if (operation === "find") setLookupError(message);
+      else setSuggestionError(message);
     } finally {
       active.current = null;
       if (!controller.signal.aborted) setPending(null);
@@ -81,7 +88,9 @@ export function MatrixFieldEditor({ path, source, field, initial, onClose, onSav
 
   return <Modal title={"Edit " + matrixLabels[field].toLowerCase()} onClose={onClose}>
     <p>{source.title}</p>
-    <form className="form-stack matrix-edit-form" id={formId} onSubmit={(event) => void submit(event, "save")}>
+    <form className="form-stack matrix-edit-form" id={formId} onSubmit={(event) => {
+      event.preventDefault(); void submit("save");
+    }}>
       <div className="field">
         <label htmlFor={formId + "-status"}>Status</label>
         <select id={formId + "-status"} value={status} onChange={(event) => setStatus(event.target.value as MatrixStatus)} disabled={Boolean(pending)}>
@@ -94,6 +103,30 @@ export function MatrixFieldEditor({ path, source, field, initial, onClose, onSav
           onChange={(event) => setDetail(event.target.value)} />
       </div>}
     </form>
+    {status === "recorded" && suggestionsAvailable && <section className="matrix-evidence-picker" aria-label="Etta excerpt suggestions">
+      <h3>Ask Etta for an excerpt</h3>
+      <p>Send up to {matrixExtractionLimit} passages from this saved source to OpenAI to find an excerpt for this field.</p>
+      <button type="button" className="button secondary" disabled={Boolean(pending)} onClick={() => void submit("suggest")}>
+        {pending === "suggest" ? "Finding an excerpt…" : "Send passages and suggest"}
+      </button>
+      {suggestionError && <p className="notice warning" role="alert">{suggestionError}</p>}
+      {suggestion?.suggestion ? <div className="panel detail-panel matrix-suggestion">
+        <h4>Suggested excerpt</h4>
+        <p>{suggestion.suggestion.locator} · Passage {suggestion.suggestion.passage_no} · {
+          suggestion.suggestion.kind === "full-text" ? "Full text supplied" : "Excerpt supplied"}</p>
+        <blockquote className="supplied-text-body">{suggestion.suggestion.excerpt}</blockquote>
+        <button className="button secondary" type="button" disabled={Boolean(pending)} onClick={() => {
+          const selected = suggestion.suggestion;
+          if (!selected) return;
+          setDetail(selected.excerpt);
+          setPassage({ text_id: selected.text_id, passage_no: selected.passage_no });
+          setLoc(selected.locator);
+          setSuggestion(null);
+        }}>{detail.trim() ? "Replace draft with excerpt" : "Use excerpt"}</button>
+      </div> : suggestion && <p className="notice" role="status">{suggestion.passagesReviewed
+        ? `Etta found no excerpt in the ${suggestion.passagesReviewed} passages reviewed. You can check the source or enter a detail yourself.`
+        : "Attach source text before asking Etta for an excerpt."}</p>}
+    </section>}
     {status === "recorded" && <section className="matrix-evidence-picker" aria-label="Link evidence">
       <h3>Link evidence</h3>
       {passage && <p className="notice">
@@ -101,7 +134,7 @@ export function MatrixFieldEditor({ path, source, field, initial, onClose, onSav
         <button type="button" className="text-button inline-link" disabled={Boolean(pending)}
           onClick={() => { setPassage(null); setLoc(""); }}>Remove link</button>
       </p>}
-      <form className="search-form" onSubmit={(event) => void submit(event, "find")}>
+      <form className="search-form" onSubmit={(event) => { event.preventDefault(); void submit("find"); }}>
         <label className="field"><span>Search text in this source</span>
           <input type="search" value={query} minLength={2} maxLength={220} required
             onChange={(event) => setQuery(event.target.value)} />
