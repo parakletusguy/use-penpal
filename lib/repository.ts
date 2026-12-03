@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import { getSession, writer } from "@/lib/supabase";
 import type { CitationStyle, DiscoveryRecord, Draft, DuplicateReview, ManualSourceInput, Project,
   ReferenceRecord, SavedSource, SourceSaveResponse, Verification } from "@/lib/workflow";
-import { citedSourceIds, consentVersion } from "@/lib/workflow";
+import { consentVersion } from "@/lib/workflow";
+import { canCiteSource, citationCounts } from "@/lib/citation-audit";
 import { getWork, resolveDoi, verifyWork, type VerificationResult } from "@/lib/providers";
 import { reserveDiscoveryAttempt } from "@/lib/discovery-search";
 
@@ -169,14 +170,21 @@ export async function saveManualSource(session: Session, projectId: string, inpu
 }
 
 export async function updateDraft(session: Session, projectId: string, document: Draft, version: number, citationStyle?: CitationStyle) {
-  const ids = citedSourceIds(document);
+  const requested = citationCounts(document);
+  const ids = [...requested.keys()];
   if (ids.length) {
     const { data, error } = await session.client.from("research_sources")
-      .select("verification,provider:record->>provider")
+      .select("id,verification,provider:record->>provider")
       .eq("owner_id", session.id).eq("project_id", projectId).in("id", ids);
     if (error) throw error;
-    if (data.length !== ids.length || data.some((source) => source.verification !== "verified" &&
-      !(source.verification === "unresolved" && source.provider === "manual"))) return "invalid-source";
+    const eligible = new Set(data.filter((source) => canCiteSource(source.verification, source.provider)).map(({ id }) => id));
+    const unresolved = ids.filter((id) => !eligible.has(id));
+    if (unresolved.length) {
+      const current = await getProject(session, projectId);
+      if (!current || current.draft_version !== version) return "conflict";
+      const saved = citationCounts(current.draft);
+      if (unresolved.some((id) => (requested.get(id) ?? 0) > (saved.get(id) ?? 0))) return "invalid-source";
+    }
   }
 
   const { data, error } = await writer().from("research_projects").update({

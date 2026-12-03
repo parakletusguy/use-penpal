@@ -5,6 +5,7 @@ import { AppHeader, WorkspaceNav, type WorkspaceView } from "@/components/shell"
 import { Literature } from "@/components/literature";
 import { Writing } from "@/components/writing";
 import { formatCitationStyles } from "@/lib/citations";
+import { toAuditSource } from "@/lib/citation-audit";
 import { readEvidencePassage } from "@/lib/evidence";
 import { getProject, listSources } from "@/lib/repository";
 import { requireSession } from "@/lib/supabase";
@@ -40,7 +41,7 @@ export default async function Workspace({ params, searchParams }: Props) {
             meaningAvailable={Boolean(process.env.OPENAI_API_KEY)} />
             : view === "write" ? <Writing key={id} id={id} title={project.title} heading={currentPathway.heading}
               document={project.draft} version={project.draft_version} initialCitationStyle={project.citation_style}
-              citationOptions={formatCitationStyles(sources)} />
+              citationOptions={formatCitationStyles(sources)} auditSources={sources.map(toAuditSource)} />
               : (
                 <>
                   <header className="page-heading">

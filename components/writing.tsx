@@ -8,11 +8,13 @@ import StarterKit from "@tiptap/starter-kit";
 import { Bold, BookOpen, Check, Italic, Quote, Save, SearchCheck } from "lucide-react";
 import type { CitationOption } from "@/lib/citations";
 import { projectRequest } from "@/lib/api-client";
+import type { AuditSource, CitationLocation } from "@/lib/citation-audit";
 import { readClaimSpan } from "@/lib/claims";
 import { citationStyleLabels, citedSourceIds, defaultCitationStyle, draftSchema,
   projectPath, sourcePath, type CitationStyle, type Draft } from "@/lib/workflow";
 import { CitationStyleSelect, EttaAvatar, EttaHeading, Modal, UserSuppliedBadge, VerificationBadge } from "@/components/primitives";
 import { ClaimCheck, type SelectedClaim } from "@/components/claim-check";
+import { CitationAudit } from "@/components/citation-audit";
 
 const format = StarterKit.configure({
   blockquote: false, bulletList: false, code: false, codeBlock: false,
@@ -93,14 +95,16 @@ function createCitationPresentation(options: Record<CitationStyle, Map<string, C
   };
 }
 
-export function Writing({ id, title, heading, document, version, initialCitationStyle = defaultCitationStyle, citationOptions }: {
+export function Writing({ id, title, heading, document, version, initialCitationStyle = defaultCitationStyle, citationOptions, auditSources }: {
   id: string; title: string; heading: string; document: Draft; version: number;
   initialCitationStyle?: CitationStyle;
   citationOptions: Record<CitationStyle, CitationOption[]>;
+  auditSources: AuditSource[];
 }) {
   const [status, setStatus] = useState<"saved" | "changed" | "saving" | "failed">("saved");
   const [message, setMessage] = useState("");
   const [picker, setPicker] = useState(false);
+  const [auditDraft, setAuditDraft] = useState<Draft | null>(null);
   const [claimCheck, setClaimCheck] = useState<{ selection: SelectedClaim | null } | null>(null);
   const [savedRevision, setSavedRevision] = useState(version);
   const [etta, setEtta] = useState(false);
@@ -200,6 +204,28 @@ export function Writing({ id, title, heading, document, version, initialCitation
     setClaimCheck({ selection: { text: selected.text, span, sourceIds, version: draftVersion.current } });
   }
 
+  function openCitationAudit() {
+    if (!editor) return;
+    const draft = draftSchema.safeParse(editor.getJSON());
+    if (!draft.success) {
+      setMessage("The citation audit needs a draft with supported formatting.");
+      return;
+    }
+    setAuditDraft(draft.data);
+  }
+
+  function jumpToCitation({ paragraph, offset }: CitationLocation) {
+    if (!editor) return;
+    let position = 0;
+    editor.state.doc.forEach((_node, start, index) => {
+      if (index === paragraph) position = start + 1 + offset;
+    });
+    setAuditDraft(null);
+    if (position > 0) requestAnimationFrame(() => {
+      editor.chain().setNodeSelection(position).focus().scrollIntoView().run();
+    });
+  }
+
   function insertCitation() {
     if (!editor || !options.has(chosen)) return;
     let position = cursor.current ?? editor.state.selection.to;
@@ -219,6 +245,7 @@ export function Writing({ id, title, heading, document, version, initialCitation
     const item = options.get(sourceId);
     return item ? [item] : [];
   }).sort((a, b) => a.bibliography.localeCompare(b.bibliography));
+  const unresolved = activeIds.length - used.length;
 
   const ettaBody = (
     <>
@@ -280,6 +307,10 @@ export function Writing({ id, title, heading, document, version, initialCitation
               {status === "saved" && <Check size={15} aria-hidden="true" />}
               {{ saved: "Saved", changed: "Unsaved changes", saving: "Saving…", failed: "Draft needs saving" }[status]}
             </span>
+            {unresolved > 0 && <span className="badge warning">
+              {unresolved === 1 ? "1 cited reference needs review" : unresolved + " cited references need review"}
+            </span>}
+            <button className="text-button inline-link" disabled={!editor} type="button" onClick={openCitationAudit}>Citation audit</button>
             <button className="text-button inline-link" type="button" onClick={() => setClaimCheck({ selection: null })}>Saved claim checks</button>
           </div>
         </div>
@@ -288,6 +319,8 @@ export function Writing({ id, title, heading, document, version, initialCitation
       {etta && <Modal title={<><EttaAvatar size={32} />Ask Etta</>} onClose={() => setEtta(false)}>{ettaBody}</Modal>}
       {claimCheck && <ClaimCheck projectId={id} selected={claimCheck.selection} citations={citations}
         currentVersion={savedRevision} onClose={() => setClaimCheck(null)} />}
+      {auditDraft && <CitationAudit projectId={id} draft={auditDraft} sources={auditSources} saved={status === "saved"}
+        onJump={jumpToCitation} onClose={() => setAuditDraft(null)} />}
       {picker && (
         <Modal title="Insert citation" onClose={() => setPicker(false)}>
           {citations.length ? (

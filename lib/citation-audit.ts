@@ -1,0 +1,124 @@
+import type { Draft, SavedSource } from "./workflow.ts";
+
+export type AuditSource = Pick<SavedSource, "id" | "title" | "authors" | "year" | "publication" |
+  "provider" | "manualType" | "doi" | "verification" | "reference">;
+export function toAuditSource(source: SavedSource): AuditSource {
+  const { id, title, authors, year, publication, provider, manualType, doi, verification, reference } = source;
+  return { id, title, authors, year, publication, provider, manualType, doi, verification, reference };
+}
+export type DoiCheck = { source_id: string; doi: string; status: "available" | "missing"; checked_at: string };
+export type CitationLocation = { paragraph: number; offset: number; ordinal: number };
+export type AuditIssue = {
+  key: string;
+  kind: "orphan" | "unverified" | "duplicate-citation" | "unused" | "duplicate-reference" | "missing-fields" | "stale-link";
+  title: string;
+  detail: string;
+  fix: string;
+  severity: "needs-source" | "review" | "info";
+  source: { id: string; title: string } | null;
+  location?: CitationLocation;
+  other?: { id: string; title: string };
+};
+
+export function canCiteSource(verification: SavedSource["verification"], provider?: string | null) {
+  return verification === "verified" || (verification === "unresolved" && provider === "manual");
+}
+
+export function citationCounts(document: Draft) {
+  const counts = new Map<string, number>();
+  for (const { content } of document.content) {
+    for (const node of content ?? []) {
+      if (node.type === "citation") counts.set(node.attrs.sourceId, (counts.get(node.attrs.sourceId) ?? 0) + 1);
+    }
+  }
+  return counts;
+}
+
+const words = (value: string) => value.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase()
+  .replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+export function auditCitations(draft: Draft, sources: AuditSource[], checked: DoiCheck[] = []): AuditIssue[] {
+  const byId = new Map(sources.map((source) => [source.id, source]));
+  const checkedById = new Map(checked.map((check) => [check.source_id, check]));
+  const used = new Set<string>();
+  const issues: AuditIssue[] = [];
+  for (const [paragraph, block] of draft.content.entries()) {
+    let offset = 0;
+    let ordinal = 0;
+    let previousCitation: string | null = null;
+    for (const node of block.content ?? []) {
+      if (node.type === "citation") {
+        const sourceId = node.attrs.sourceId;
+        const source = byId.get(sourceId);
+        const location = { paragraph, offset, ordinal: ++ordinal };
+        const key = paragraph + ":" + offset;
+        used.add(sourceId);
+        if (!source) issues.push({
+          key, kind: "orphan", title: "Source missing", detail: "This citation no longer points to a source saved in this project.",
+          fix: "Remove the citation or replace it with a saved reference.", severity: "needs-source", source: null, location,
+        });
+        else if (!canCiteSource(source.verification, source.provider) || (source.verification === "verified" && !source.reference)) {
+          issues.push({
+            key, kind: "unverified", title: "Reference needs verification", detail: "The saved source can’t currently format this citation.",
+            fix: "Review the source or replace the citation.", severity: "needs-source", source, location,
+          });
+        } else if (sourceId === previousCitation) issues.push({
+          key, kind: "duplicate-citation", title: "Repeated citation", detail: "The same source is cited twice together.",
+          fix: "Keep the citation that belongs with the claim and remove the repeat.", severity: "review", source, location,
+        });
+        previousCitation = sourceId;
+        offset++;
+      } else {
+        if (node.type === "hardBreak" || /[^\s,;]/u.test(node.text)) previousCitation = null;
+        offset += node.type === "text" ? node.text.length : 1;
+      }
+    }
+  }
+
+  const duplicates = new Map<string, AuditSource>();
+  for (const source of sources) {
+    const author = source.reference?.author?.[0]?.family ?? source.reference?.author?.[0]?.literal ??
+      source.authors[0]?.split(",")[0].trim().split(/\s+/).at(-1);
+    const year = source.reference?.issued?.["date-parts"]?.[0]?.[0] ?? source.year;
+    const identities = [
+      ...(source.doi ? ["doi:" + source.doi.trim().toLowerCase()] : []),
+      ...(author && year && source.title ? ["metadata:" + JSON.stringify([words(source.title), words(author), year])] : []),
+    ];
+    const duplicate = identities.map((identity) => duplicates.get(identity)).find(Boolean);
+    for (const identity of identities) if (!duplicates.has(identity)) duplicates.set(identity, source);
+    if (duplicate) issues.push({
+      key: source.id + ":duplicate", kind: "duplicate-reference", title: "Possible duplicate references",
+      detail: "These records share a DOI or matching title, first author, and publication year.",
+      fix: "Compare both records and use the appropriate reference in the draft.", severity: "review", source, other: duplicate,
+    });
+
+    if (!used.has(source.id)) {
+      if (canCiteSource(source.verification, source.provider)) issues.push({
+        key: source.id + ":unused", kind: "unused", title: "Unused saved reference", detail: "This saved reference is absent from the current draft.",
+        fix: "Use it only where it supports a statement in the draft.", severity: "info", source,
+      });
+      continue;
+    }
+    const type = source.reference?.type ?? source.manualType;
+    const fields = [
+      !(source.reference?.title ?? source.title).trim() && "title",
+      !author && "author",
+      !year && "publication year",
+      type === "article-journal" && !(source.reference?.["container-title"] ?? source.publication) && "journal",
+      (type === "book" || type === "report") && !(source.reference?.publisher ?? source.publication) && "publisher",
+    ].filter(Boolean);
+    if (fields.length) issues.push({
+      key: source.id + ":fields", kind: "missing-fields", title: "Reference details missing",
+      detail: "Missing " + fields.join(", ") + ".", fix: "Review the saved source and use a fuller reference where available.",
+      severity: "review", source,
+    });
+    const check = checkedById.get(source.id);
+    if (check?.doi === source.doi && check.status === "missing") issues.push({
+      key: source.id + ":link", kind: "stale-link", title: "DOI link did not resolve",
+      detail: "The DOI resolver reported this identifier missing on " +
+        new Date(check.checked_at).toLocaleDateString("en-GB", { dateStyle: "medium", timeZone: "UTC" }) + ".",
+      fix: "Verify the DOI with the publisher and use a corrected source if available.", severity: "review", source,
+    });
+  }
+  return issues;
+}

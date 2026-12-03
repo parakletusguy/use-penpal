@@ -110,6 +110,8 @@ test("research rows are visible only to their owner and verification is a server
   await pg.exec(await readFile(matrixMigration, "utf8"));
   const claimMigration = new URL("../supabase/migrations/20261203130720_claim_assessments.sql", import.meta.url);
   await pg.exec(await readFile(claimMigration, "utf8"));
+  const citationLinkMigration = new URL("../supabase/migrations/20261203132017_citation_link_checks.sql", import.meta.url);
+  await pg.exec(await readFile(citationLinkMigration, "utf8"));
   await pg.exec("set role service_role");
   const laterBody = "Prior methodology. ".repeat(75) + "\nRural borrowing increased in the second district.";
   const laterText = (await pg.query<{ id: string }>(attach, [first.source.id, PROJECT, ALICE, laterBody, "CC BY 4.0"])).rows[0];
@@ -122,6 +124,14 @@ test("research rows are visible only to their owner and verification is a server
     { text_id: laterText.id, passage_no: 2, embedding: unrelated },
   ];
   await pg.query(writeVectors, [ALICE, PROJECT, model, JSON.stringify(vectorBatch)]);
+  const recordLink = "select public.record_research_source_link_checks($1,$2,$3)";
+  const separateId = separate.source.id;
+  const batch = (status: string, checked_at: string) =>
+    JSON.stringify([{ source_id: separateId, doi: incoming.doi, status, checked_at }]);
+  await pg.query(recordLink, [PROJECT, BOB, batch("missing", "2026-12-04T00:00:00Z")]);
+  assert.equal((await pg.query("select * from public.research_source_link_checks")).rows.length, 0);
+  await pg.query(recordLink, [PROJECT, ALICE, batch("missing", "2026-12-03T00:00:00Z")]);
+  await pg.query(recordLink, [PROJECT, ALICE, batch("available", "2026-12-02T00:00:00Z")]);
   const writeField = `insert into public.research_matrix_fields
     (project_id, owner_id, source_id, field, status, detail, text_id, passage_no)
     values ($1,$2,$3,'findings','recorded','Evidence finding',$4,1)`;
@@ -194,6 +204,8 @@ test("research rows are visible only to their owner and verification is a server
 
   await pg.exec("set role authenticated");
   await pg.query("select set_config('request.jwt.claim.sub', $1, false)", [ALICE]);
+  assert.deepEqual((await pg.query("select status from public.research_source_link_checks")).rows, [{ status: "missing" }]);
+  await assert.rejects(pg.query(recordLink, [PROJECT, ALICE, "[]"]), /permission denied/);
   assert.deepEqual((await pg.query("select draft_version, evidence_access, status, reviewer_status from public.research_claim_assessments")).rows,
     [{ draft_version: 2, evidence_access: "excerpt", status: "partial", reviewer_status: "unsupported" }]);
   await assert.rejects(pg.query(reviewCheck, [check.id]), /permission denied/);
@@ -238,6 +250,7 @@ test("research rows are visible only to their owner and verification is a server
   await assert.rejects(pg.query(claim, [JOB, ALICE]), /permission denied/);
 
   await pg.query("select set_config('request.jwt.claim.sub', $1, false)", [BOB]);
+  assert.deepEqual((await pg.query("select status from public.research_source_link_checks")).rows, []);
   assert.deepEqual((await pg.query("select claim from public.research_claim_assessments")).rows, []);
   assert.deepEqual((await pg.query("select detail from public.research_matrix_fields")).rows, []);
   assert.deepEqual((await pg.query(meaning, [PROJECT, model, embedding])).rows, []);
