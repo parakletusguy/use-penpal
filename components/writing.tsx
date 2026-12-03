@@ -5,11 +5,11 @@ import { useMemo, useRef, useState } from "react";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import { Node, type JSONContent } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
-import { BadgeCheck, Bold, BookOpen, Check, Italic, Quote, Save, Sparkles } from "lucide-react";
+import { BadgeCheck, Bold, BookOpen, Check, Italic, Quote, Save } from "lucide-react";
 import type { CitationOption } from "@/lib/citations";
 import { projectRequest } from "@/lib/api-client";
 import { citedSourceIds, draftSchema, projectPath, sourcePath, type Draft } from "@/lib/workflow";
-import { EttaHeading, Modal } from "@/components/primitives";
+import { EttaAvatar, EttaHeading, Modal } from "@/components/primitives";
 
 const format = StarterKit.configure({
   blockquote: false, bulletList: false, code: false, codeBlock: false,
@@ -151,7 +151,7 @@ export function Writing({ id, title, heading, document, version, citations }: {
             <button className="button mint" type="button" disabled={!editor || status === "saving"} onClick={openPicker}>
               <Quote size={18} aria-hidden="true" />Insert citation
             </button>
-            <button className="icon-button etta-mobile" type="button" aria-label="Ask Etta" onClick={() => setEtta(true)}><Sparkles size={19} aria-hidden="true" /></button>
+            <button className="icon-button etta-mobile" type="button" aria-label="Ask Etta" onClick={() => setEtta(true)}><EttaAvatar /></button>
           </div>
           <article className="panel manuscript">
             <h2>{heading}</h2>
@@ -176,7 +176,7 @@ export function Writing({ id, title, heading, document, version, citations }: {
         </div>
         <aside className="panel etta-desktop"><EttaHeading />{ettaBody}</aside>
       </div>
-      {etta && <Modal title="Ask Etta" onClose={() => setEtta(false)}>{ettaBody}</Modal>}
+      {etta && <Modal title={<><EttaAvatar size={32} />Ask Etta</>} onClose={() => setEtta(false)}>{ettaBody}</Modal>}
       {picker && (
         <Modal title="Insert citation" onClose={() => setPicker(false)}>
           {citations.length ? (

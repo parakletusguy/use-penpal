@@ -183,6 +183,19 @@ input[type="radio"], input[type="checkbox"] { accent-color: var(--action); width
 .etta-heading { display: flex; gap: .65rem; align-items: center; border-bottom: 1px solid var(--line); padding-bottom: .92rem; }
 .etta-heading strong { color: var(--ink); font-size: 1.2rem; }
 .etta-heading p { color: var(--muted); font-size: .86rem; }
+.etta-avatar { display: block; flex: 0 0 auto; object-fit: contain; }
+@media (prefers-reduced-motion: no-preference) {
+  .etta-avatar { animation: etta-float 2s ease-in-out 2; }
+  .etta-mobile:is(:hover, :focus-visible) .etta-avatar { animation: etta-greet 1.25s ease-in-out; }
+}
+
+@keyframes etta-float {
+  50% { transform: translateY(-2px); }
+}
+
+@keyframes etta-greet {
+  50% { transform: translateY(-2px) rotate(-5deg); }
+}
 .etta-mobile { display: none; }
 .scope { display: grid; gap: .2rem; margin-top: 1rem; }
 .scope strong { color: var(--muted); font-size: .87rem; }
@@ -218,7 +231,7 @@ input[type="radio"], input[type="checkbox"] { accent-color: var(--action); width
 .dialog { color: var(--text); width: min(42rem, calc(100% - 2rem)); max-height: calc(100dvh - 2rem); overflow: auto; padding: clamp(1rem, 3.8vw, 1.65rem); box-shadow: 0 1.25rem 3rem #142d4030; }
 .dialog::backdrop { background: #142d4060; }
 .dialog-heading { display: flex; gap: 1rem; align-items: center; justify-content: space-between; margin-bottom: .45rem; }
-.dialog-heading h2 { font-size: clamp(1.4rem, 3vw, 1.85rem); }
+.dialog-heading h2 { display: flex; align-items: center; gap: .45rem; font-size: clamp(1.4rem, 3vw, 1.85rem); }
 .dialog p { color: var(--muted); }
 .dialog .etta-query { color: var(--ink); }
 .picker-filter { margin: 1rem 0; }

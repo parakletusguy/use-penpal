@@ -1,7 +1,8 @@
 "use client";
 
+import Image from "next/image";
 import { useEffect, useId, useRef, type ReactNode } from "react";
-import { BadgeCheck, BookOpen, Info, Sparkles, TriangleAlert, X } from "lucide-react";
+import { BadgeCheck, BookOpen, Info, TriangleAlert, X } from "lucide-react";
 import { verificationLabels, type Verification } from "@/lib/workflow";
 
 export function AccessBadge({ abstract }: { abstract: string | null }) {
@@ -14,16 +15,20 @@ export function VerificationBadge({ status }: { status: Verification }) {
   return <span className={"badge " + (status === "verified" ? "success" : "warning")}><Icon size={15} aria-hidden="true" />{verificationLabels[status]}</span>;
 }
 
+export function EttaAvatar({ size = 24 }: { size?: number }) {
+  return <Image className="etta-avatar" src="/brand/etta-avatar.png" width={size} height={size} alt="" unoptimized />;
+}
+
 export function EttaHeading() {
   return (
     <div className="etta-heading">
-      <span className="tile-icon"><Sparkles aria-hidden="true" size={21} /></span>
+      <span className="tile-icon"><EttaAvatar size={36} /></span>
       <div><strong>Etta</strong><p>Research assistant</p></div>
     </div>
   );
 }
 
-export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function Modal({ title, onClose, children }: { title: ReactNode; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
   const opener = useRef<HTMLElement | null>(null);
   const titleId = useId();

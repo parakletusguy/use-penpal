@@ -2,10 +2,10 @@
 
 import Link from "next/link";
 import { useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, Bookmark, BookOpen, ChevronDown, ExternalLink, Info, Search, Sparkles } from "lucide-react";
+import { ArrowLeft, ArrowRight, Bookmark, BookOpen, ChevronDown, ExternalLink, Info, Search } from "lucide-react";
 import { projectRequest } from "@/lib/api-client";
 import { projectPath, type DiscoveryRecord, type SavedSource, type SearchInput } from "@/lib/workflow";
-import { AccessBadge, EttaHeading, Modal, VerificationBadge } from "@/components/primitives";
+import { AccessBadge, EttaAvatar, EttaHeading, Modal, VerificationBadge } from "@/components/primitives";
 import { useDiscovery } from "@/components/use-discovery";
 
 const metadata = (source: DiscoveryRecord) => [
@@ -175,7 +175,7 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
           {pending
             ? <button key="cancel" className="button secondary" type="button" disabled={Boolean(action)} onClick={discovery.cancel}>{stopping ? "Stopping…" : "Stop search"}</button>
             : <button key="submit" className="button primary" disabled={!canStart} type="submit"><Search size={18} aria-hidden="true" />Search</button>}
-          <button className="button etta-mobile" type="button" onClick={() => setEttaOpen(true)}><Sparkles size={18} aria-hidden="true" />Ask Etta</button>
+          <button className="button etta-mobile" type="button" onClick={() => setEttaOpen(true)}><EttaAvatar />Ask Etta</button>
           <div className="filters">
             {selectOptions("Publication year", [["all", "Any year"], ["2020", "2020 onward"], ["2015", "2015 onward"], ["2010", "2010 onward"]], year, (value) => editSearch({ year: value as SearchInput["year"] }))}
             {selectOptions("Access level", [["all", "Any access level"], ["abstract", "Has abstract"], ["metadata", "Metadata only"]], access, (value) => editSearch({ access: value as SearchInput["access"] }))}
@@ -258,7 +258,7 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
         </div>
         {tab === "find" && <aside className="panel etta-desktop"><EttaHeading />{ettaBody}</aside>}
       </div>
-      {ettaOpen && <Modal title="Ask Etta" onClose={() => setEttaOpen(false)}>{ettaBody}</Modal>}
+      {ettaOpen && <Modal title={<><EttaAvatar size={32} />Ask Etta</>} onClose={() => setEttaOpen(false)}>{ettaBody}</Modal>}
     </section>
   );
 }
