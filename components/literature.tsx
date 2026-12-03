@@ -9,6 +9,7 @@ import { AccessBadge, EttaAvatar, EttaHeading, Modal, UserSuppliedBadge, Verific
 import { useDiscovery } from "@/components/use-discovery";
 import { AddSourceDialog } from "@/components/add-source-dialog";
 import { DuplicateReviewDetails } from "@/components/duplicate-review";
+import { SourceTextPanel } from "@/components/source-text-panel";
 
 const metadata = (source: DiscoveryRecord) => [
   source.authors.length > 3 ? source.authors[0] + " et al." : source.authors.join(", "),
@@ -160,6 +161,7 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
                 </a>}
               </div>
             )}
+            {selectedSaved && <SourceTextPanel key={selectedSaved.id} projectId={projectId} sourceId={selectedSaved.id} />}
           </article>
           <aside className="panel detail-panel checks">
             <h2>Citation checks</h2>

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { formatCitationStyles, formatCitations } from "../lib/citations.ts";
 import { assessMetadata, mergeDiscoveryRecords, normalizeDoi, resolveDoi, searchCrossref, searchWorks, toDiscoveryRecord } from "../lib/providers.ts";
-import { citedSourceIds, draftInput, manualSourceInput, projectInput, searchInput, type SavedSource } from "../lib/workflow.ts";
+import { citedSourceIds, draftInput, manualSourceInput, projectInput, searchInput, sourceTextInput, type SavedSource } from "../lib/workflow.ts";
 
 const RETRIEVED = "2026-11-27T00:00:00.000Z";
 const SOURCE_ID = "75f0ad65-c695-42dd-b36a-7847c3da2e5e";
@@ -25,6 +25,21 @@ const crossref = {
   ],
 };
 const record = toDiscoveryRecord(raw, RETRIEVED)!;
+
+test("source text requires provenance and an explicit rights attestation", () => {
+  const input = {
+    id: SOURCE_ID, kind: "full-text", locator: "Original document", body: "Summary\r\nSecond line.",
+    origin: { kind: "text-file", fileName: "source.TXT" }, originUrl: "https://example.org/report",
+    rightsBasis: "licence", rightsNote: "CC BY 4.0", attestation: "source-text-v1",
+  };
+  assert.equal(sourceTextInput.parse(input).body, "Summary\nSecond line.");
+  assert.equal(sourceTextInput.safeParse({ ...input, attestation: false }).success, false);
+  assert.equal(sourceTextInput.safeParse({ ...input, rightsNote: null }).success, false);
+  assert.equal(sourceTextInput.safeParse({ ...input, origin: { kind: "text-file", fileName: "../source.txt" } }).success, false);
+  assert.equal(sourceTextInput.safeParse({ ...input, originUrl: "javascript:alert(1)" }).success, false);
+  assert.equal(sourceTextInput.safeParse({ ...input, body: "invalid\0text" }).success, false);
+  assert.equal(sourceTextInput.safeParse({ ...input, body: "x".repeat(100_001) }).success, false);
+});
 
 test("Crossref discovery preserves bibliographic provenance while merging exact DOI matches", async (t) => {
   const input = { action: "search", query: "financial inclusion", year: "2020", access: "all", publication: "book" } as const;

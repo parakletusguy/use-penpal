@@ -52,6 +52,16 @@ export const manualSourceTypes = [
   { id: "document", label: "Other" },
 ] as const;
 
+const webLink = z.string().trim().max(2000).transform((value, context) => {
+  const link = /^https?:\/\//i.test(value) && URL.parse(value);
+  if (!link || !link.hostname || link.username || link.password || /\p{Cc}/u.test(value)
+    || link.href.length > 2000) {
+    context.addIssue({ code: "custom", message: "Enter a complete HTTP or HTTPS link without credentials." });
+    return z.NEVER;
+  }
+  return link.href;
+});
+
 export const manualSourceInput = z.strictObject({
   action: z.literal("save-manual"),
   title: z.string().trim().min(1).max(600),
@@ -60,17 +70,53 @@ export const manualSourceInput = z.strictObject({
   year: z.number().int().min(1000).max(2200).nullable(),
   publication: z.string().trim().min(1).max(300).nullable(),
   keepSeparateFrom: reviewedSourceIds,
-  url: z.string().trim().max(2000).transform((value, context) => {
-    const link = /^https?:\/\//i.test(value) && URL.parse(value);
-    if (!link || !link.hostname || link.username || link.password || /\p{Cc}/u.test(value)) {
-      context.addIssue({ code: "custom", message: "Enter a complete HTTP or HTTPS link without credentials." });
-      return z.NEVER;
-    }
-    return link.href;
-  }).nullable(),
+  url: webLink.nullable(),
 });
 
 export type ManualSourceInput = z.infer<typeof manualSourceInput>;
+
+export const sourceTextLimit = 100_000;
+export const sourceTextRights = {
+  owner: "I own the rights",
+  licence: "Open licence",
+  permission: "Permission from the rights holder",
+} as const;
+export const sourceTextAttestation = "source-text-v1";
+export const sourceTextInput = z.strictObject({
+  id: z.uuid(),
+  kind: z.enum(["excerpt", "full-text"]),
+  locator: z.string().trim().min(1).max(200),
+  body: z.string().transform((value) => value.replace(/\r\n?/g, "\n").trim()).pipe(
+    z.string().min(1, "Enter source text.").max(sourceTextLimit)
+      .refine((value) => value.isWellFormed() && !/\p{Cc}/u.test(value.replace(/[\n\t]/g, "")), "Use plain text."),
+  ),
+  origin: z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("pasted") }),
+    z.strictObject({
+      kind: z.literal("text-file"),
+      fileName: z.string().trim().min(5).max(255)
+        .refine((value) => /^[^/\\]+\.txt$/i.test(value) && !/\p{Cc}/u.test(value), "Choose a plain-text .txt file."),
+    }),
+  ]),
+  originUrl: webLink.nullable(),
+  rightsBasis: z.enum(["owner", "licence", "permission"]),
+  rightsNote: z.string().trim().min(1).max(400).nullable(),
+  attestation: z.literal(sourceTextAttestation, "Confirm that you have permission to store this text."),
+}).refine((value) => value.rightsBasis === "owner" || value.rightsNote !== null, {
+  path: ["rightsNote"], message: "Record the licence or permission.",
+});
+export type SourceTextInput = z.infer<typeof sourceTextInput>;
+export type SourceTextSummary = {
+  id: string;
+  kind: SourceTextInput["kind"];
+  locator: string;
+  origin: SourceTextInput["origin"]["kind"];
+  file_name: string | null;
+  origin_url: string | null;
+  rights_basis: SourceTextInput["rightsBasis"];
+  rights_note: string | null;
+  created_at: string;
+};
 
 const marks = z.array(z.strictObject({ type: z.enum(["bold", "italic"]) })).max(2);
 const inlineNode = z.discriminatedUnion("type", [

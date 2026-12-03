@@ -47,6 +47,8 @@ test("research rows are visible only to their owner and verification is a server
   await pg.exec(await readFile(citationStyleMigration, "utf8"));
   const duplicateMigration = new URL("../supabase/migrations/20261203065345_source_duplicate_review.sql", import.meta.url);
   await pg.exec(await readFile(duplicateMigration, "utf8"));
+  const sourceTexts = new URL("../supabase/migrations/20261203070413_project_source_texts.sql", import.meta.url);
+  await pg.exec(await readFile(sourceTexts, "utf8"));
   assert.deepEqual((await pg.query("select citation_style from public.research_projects")).rows, [{ citation_style: "apa" }]);
   await pg.exec("set role service_role");
   await assert.rejects(pg.query("update public.research_projects set citation_style = 'invented'"), /check constraint/);
@@ -92,6 +94,15 @@ test("research rows are visible only to their owner and verification is a server
   assert.notEqual(separate.source.id, first.source.id);
   const repeat = (await pg.query<Result>(saveSource, [ALICE, PROJECT, "0", incoming, []])).rows[0].result;
   assert.equal(repeat?.source?.id, separate.source.id);
+  const attach = `insert into public.research_source_texts (
+      id, source_id, project_id, owner_id, kind, locator, body, origin, rights_basis, rights_note, attestation)
+    values (gen_random_uuid(), $1, $2, $3, 'excerpt', 'Results, page 6', $4, 'pasted', 'licence', $5, 'source-text-v1')
+    returning id`;
+  const body = "Project evidence\nThe attachment preserves paragraph boundaries.";
+  const text = (await pg.query<{ id: string }>(attach, [first.source.id, PROJECT, ALICE, body, "CC BY 4.0"])).rows[0];
+  await assert.rejects(pg.query(attach, [first.source.id, PROJECT, BOB, body, "CC BY 4.0"]), /foreign key/);
+  await assert.rejects(pg.query(attach, [first.source.id, PROJECT, ALICE, body, null]), /check constraint/);
+  await assert.rejects(pg.query(attach, [first.source.id, PROJECT, ALICE, "x".repeat(100_001), "CC BY 4.0"]), /check constraint/);
 
   const enqueue = `insert into public.research_discovery_jobs (id, project_id, owner_id, input, expires_at)
     values ($1, $2, $3, '{"query":"financial inclusion"}', now() + interval '30 seconds')`;
@@ -136,6 +147,9 @@ test("research rows are visible only to their owner and verification is a server
   assert.equal((await pg.query("select id from public.research_projects")).rows.length, 1);
   assert.deepEqual((await pg.query("select citation_style from public.research_projects")).rows, [{ citation_style: "harvard1" }]);
   await assert.rejects(pg.query("update public.research_projects set citation_style = 'apa'"), /permission denied/);
+  assert.deepEqual((await pg.query("select body from public.research_source_texts where id = $1", [text.id])).rows, [{ body }]);
+  await assert.rejects(pg.query("delete from public.research_source_texts where id = $1", [text.id]), /permission denied/);
+  await assert.rejects(pg.query(attach, [first.source.id, PROJECT, ALICE, body, "CC BY 4.0"]), /permission denied/);
   assert.equal((await pg.query("select id from public.research_sources")).rows.length, 5);
   assert.deepEqual((await pg.query("select status, results from public.research_discovery_jobs where id = $1", [JOB])).rows,
     [{ status: "cancelled", results: null }]);
@@ -151,14 +165,20 @@ test("research rows are visible only to their owner and verification is a server
   await pg.query("select set_config('request.jwt.claim.sub', $1, false)", [BOB]);
   assert.equal((await pg.query("select id from public.research_projects")).rows.length, 0);
   assert.equal((await pg.query("select id from public.research_sources")).rows.length, 0);
+  assert.equal((await pg.query("select body from public.research_source_texts")).rows.length, 0);
   assert.equal((await pg.query("select id from public.research_discovery_jobs")).rows.length, 0);
   await pg.query("select set_config('request.jwt.claim.sub', $1, false)", [ALICE]);
   await pg.query("select set_config('request.jwt.claims', $1, false)", ['{"is_anonymous":true}']);
   assert.equal((await pg.query("select id from public.research_sources")).rows.length, 0);
+  assert.equal((await pg.query("select body from public.research_source_texts")).rows.length, 0);
   assert.equal((await pg.query("select id from public.research_discovery_jobs")).rows.length, 0);
 
   await pg.exec("set role anon");
   await assert.rejects(pg.query("select id from public.research_projects"), /permission denied/);
   await assert.rejects(pg.query("select id from public.research_discovery_jobs"), /permission denied/);
+  await assert.rejects(pg.query("select body from public.research_source_texts"), /permission denied/);
   await assert.rejects(pg.query(reserve, [ALICE]), /permission denied/);
+  await pg.exec("set role service_role");
+  await pg.query("delete from public.research_source_texts where id = $1", [text.id]);
+  assert.equal((await pg.query("select id from public.research_sources where id = $1", [first.source.id])).rows.length, 1);
 });

@@ -18,6 +18,8 @@ Discover sends search terms to OpenAlex and can also include Crossref with a per
 
 Saving a new source checks its title, first author's surname, and year against saved sources in that project. Possible duplicates open a comparison. Open the existing source to leave the library as it is, or choose **Keep separate** to save the incoming record with its own ID. The database rechecks candidates before writing so concurrent saves can trigger another comparison.
 
+Open a saved source and choose **Attach text** to paste an excerpt or full text, or upload a UTF-8 `.txt` file. Each entry records its locator, origin, and the researcher's rights attestation. The text is private to the project and can be removed from the source detail. Bibliographic verification and claim support are tracked independently.
+
 ## Verify
 
 `npm test` exercises provider metadata and citation formatting, tracking of citation IDs, and owner isolation using the migration in embedded Postgres. Run `npm run lint`, `npm run typecheck`, and `npm run build` for application checks.
