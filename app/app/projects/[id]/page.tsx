@@ -4,7 +4,7 @@ import { ArrowRight, Bookmark, FileText, Search } from "lucide-react";
 import { AppHeader, WorkspaceNav, type WorkspaceView } from "@/components/shell";
 import { Literature } from "@/components/literature";
 import { Writing } from "@/components/writing";
-import { formatCitations } from "@/lib/citations";
+import { formatCitationStyles } from "@/lib/citations";
 import { getProject, listSources } from "@/lib/repository";
 import { requireSession } from "@/lib/supabase";
 import { pathways, projectIdSchema, projectPath, sourcePath } from "@/lib/workflow";
@@ -28,8 +28,9 @@ export default async function Workspace({ params, searchParams }: Props) {
         <main className="workspace-main">
           {view === "literature" ? <Literature key={id + (selected?.id ?? "")} projectId={id}
             title={project.title} initialSources={sources} initialSource={selected} />
-            : view === "write" ? <Writing id={id} title={project.title} heading={currentPathway.heading}
-              document={project.draft} version={project.draft_version} citations={formatCitations(sources)} />
+            : view === "write" ? <Writing key={id} id={id} title={project.title} heading={currentPathway.heading}
+              document={project.draft} version={project.draft_version} initialCitationStyle={project.citation_style}
+              citationOptions={formatCitationStyles(sources)} />
               : (
                 <>
                   <header className="page-heading">

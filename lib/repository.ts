@@ -1,20 +1,20 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import { getSession, writer } from "@/lib/supabase";
-import type { DiscoveryRecord, Draft, ManualSourceInput, Project, ReferenceRecord, SavedSource, Verification } from "@/lib/workflow";
+import type { CitationStyle, DiscoveryRecord, Draft, ManualSourceInput, Project, ReferenceRecord, SavedSource, Verification } from "@/lib/workflow";
 import { citedSourceIds, consentVersion } from "@/lib/workflow";
 import { getWork, resolveDoi, verifyWork, type VerificationResult } from "@/lib/providers";
 import { reserveDiscoveryAttempt } from "@/lib/discovery-search";
 
 type Session = NonNullable<Awaited<ReturnType<typeof getSession>>>;
 const summaries = "id,title,pathway,mode,updated_at";
-const columns = summaries + ",draft,draft_version";
+const columns = summaries + ",draft,draft_version,citation_style";
 
 export async function listProjects(session: Session) {
   const { data, error } = await session.client.from("research_projects")
     .select(summaries).eq("owner_id", session.id).order("updated_at", { ascending: false });
   if (error) throw error;
-  return data as Omit<Project, "draft" | "draft_version">[];
+  return data as Omit<Project, "draft" | "draft_version" | "citation_style">[];
 }
 
 export async function getProject(session: Session, id: string) {
@@ -31,7 +31,7 @@ export async function ownsProject(session: Session, id: string) {
   return Boolean(data);
 }
 
-export async function createProject(session: Session, input: Pick<Project, "id" | "title" | "pathway" | "mode">) {
+export async function createProject(session: Session, input: Pick<Project, "id" | "title" | "pathway" | "mode" | "citation_style">) {
   const { error } = await writer().from("research_projects")
     .insert({ ...input, owner_id: session.id, consent_version: consentVersion });
   if (error?.code === "23505" && await ownsProject(session, input.id)) return;
@@ -153,7 +153,7 @@ export async function saveManualSource(session: Session, projectId: string, inpu
   }, { status: "unresolved", reference: null }, null);
 }
 
-export async function updateDraft(session: Session, projectId: string, document: Draft, version: number) {
+export async function updateDraft(session: Session, projectId: string, document: Draft, version: number, citationStyle?: CitationStyle) {
   const ids = citedSourceIds(document);
   if (ids.length) {
     const { data, error } = await session.client.from("research_sources")
@@ -166,6 +166,7 @@ export async function updateDraft(session: Session, projectId: string, document:
 
   const { data, error } = await writer().from("research_projects").update({
     draft: document, draft_version: version + 1, updated_at: new Date().toISOString(),
+    ...(citationStyle ? { citation_style: citationStyle } : {}),
   }).eq("owner_id", session.id).eq("id", projectId).eq("draft_version", version)
     .select("draft_version").maybeSingle();
   if (error) throw error;

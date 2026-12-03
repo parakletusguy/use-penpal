@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { formatCitations } from "../lib/citations.ts";
+import { formatCitationStyles, formatCitations } from "../lib/citations.ts";
 import { assessMetadata, normalizeDoi, resolveDoi, searchWorks, toDiscoveryRecord } from "../lib/providers.ts";
-import { citedSourceIds, draftInput, manualSourceInput, type SavedSource } from "../lib/workflow.ts";
+import { citedSourceIds, draftInput, manualSourceInput, projectInput, type SavedSource } from "../lib/workflow.ts";
 
 const RETRIEVED = "2026-11-27T00:00:00.000Z";
 const SOURCE_ID = "75f0ad65-c695-42dd-b36a-7847c3da2e5e";
@@ -138,6 +138,24 @@ test("manual references keep their provenance and format with or without optiona
   const [partial] = formatCitations([{ ...manual, authors: [], year: null, publication: null, url: null }]);
   assert.match(partial.inline, /Community finance survey.*n\.d\./i);
   assert.equal(formatCitations([{ ...manual, provider: "crossref" }]).length, 0);
+});
+
+test("the two named citation styles format the same stable source ID", () => {
+  const verified = assessMetadata(record, { ...crossref, author: crossref.author.slice(0, 2) });
+  const saved: SavedSource = { ...record, id: SOURCE_ID, verification: "verified",
+    reference: verified.reference, verifiedAt: RETRIEVED };
+  const { apa: [apa], harvard1: [harvard] } = formatCitationStyles([saved]);
+  assert.equal(apa.id, SOURCE_ID);
+  assert.equal(harvard.id, SOURCE_ID);
+  assert.match(apa.inline, /Demirgüç-Kunt & Klapper, 2022/);
+  assert.match(harvard.inline, /Demirgüç-Kunt and Klapper, 2022/);
+  assert.match(apa.bibliography, /https:\/\/doi\.org\//);
+  assert.match(harvard.bibliography, /Available at: https:\/\/doi\.org\//);
+
+  const project = { id: SOURCE_ID, title: "Research", pathway: "paper", mode: "proposal", consent: "on" };
+  assert.equal(projectInput.parse(project).citation_style, "apa");
+  assert.equal(projectInput.parse({ ...project, citation_style: "harvard1" }).citation_style, "harvard1");
+  assert.equal(projectInput.safeParse({ ...project, citation_style: "invented" }).success, false);
 });
 
 test("drafts retain a unique list of stable citation IDs and reject arbitrary nodes", () => {

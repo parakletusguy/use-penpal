@@ -41,6 +41,13 @@ test("research rows are visible only to their owner and verification is a server
   await pg.exec("set role service_role");
   await pg.query(`insert into public.research_projects (id,owner_id,title,pathway,mode,consent_version)
       values ($1,$2,'Example project','undergraduate','proposal','research-discovery-v1')`, [PROJECT, ALICE]);
+  await pg.exec("reset role");
+  const citationStyleMigration = new URL("../supabase/migrations/20261203014111_project_citation_style.sql", import.meta.url);
+  await pg.exec(await readFile(citationStyleMigration, "utf8"));
+  assert.deepEqual((await pg.query("select citation_style from public.research_projects")).rows, [{ citation_style: "apa" }]);
+  await pg.exec("set role service_role");
+  await assert.rejects(pg.query("update public.research_projects set citation_style = 'invented'"), /check constraint/);
+  await pg.query("update public.research_projects set citation_style = 'harvard1' where id = $1", [PROJECT]);
   const insert = `insert into public.research_sources
     (project_id,owner_id,provider_work_id,source_key,record,verification)
     values ($1,$2,'W123',repeat('a',64),'{}','unresolved')`;
@@ -96,6 +103,8 @@ test("research rows are visible only to their owner and verification is a server
   await pg.exec("set role authenticated");
   await pg.query("select set_config('request.jwt.claim.sub', $1, false)", [ALICE]);
   assert.equal((await pg.query("select id from public.research_projects")).rows.length, 1);
+  assert.deepEqual((await pg.query("select citation_style from public.research_projects")).rows, [{ citation_style: "harvard1" }]);
+  await assert.rejects(pg.query("update public.research_projects set citation_style = 'apa'"), /permission denied/);
   assert.equal((await pg.query("select id from public.research_sources")).rows.length, 3);
   assert.deepEqual((await pg.query("select status, results from public.research_discovery_jobs where id = $1", [JOB])).rows,
     [{ status: "cancelled", results: null }]);

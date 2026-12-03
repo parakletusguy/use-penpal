@@ -116,6 +116,8 @@ p { overflow-wrap: anywhere; }
 .field textarea { resize: vertical; }
 .add-source-fields { border: 0; margin: 0; padding: 0; }
 .form-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+.draft-actions { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .65rem; }
+.draft-actions .field { min-width: 0; }
 .pathways, .picker-options { border: 0; padding: 0; margin: 0; min-width: 0; }
 .pathways legend { padding: 0; margin-bottom: .5rem; }
 .pathway-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .7rem; }
@@ -282,6 +284,8 @@ input[type="radio"], input[type="checkbox"] { accent-color: var(--action); width
 }
 
 @media (max-width: 32rem) {
+  .project-options { grid-template-columns: minmax(0, 1fr); }
+  .draft-actions { width: 100%; }
   .add-source-fields { gap: .85rem; }
   .manual-source-fields { gap: .7rem; align-items: end; }
   .brand { font-size: 1.35rem; gap: .37rem; }

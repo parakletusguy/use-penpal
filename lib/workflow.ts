@@ -13,11 +13,21 @@ export const consentVersion = "research-discovery-v1";
 export const workIdSchema = z.string().regex(/^W[1-9]\d{0,18}$/);
 export const projectIdSchema = z.uuid();
 
+export const citationStyles = ["apa", "harvard1"] as const;
+export const citationStyleSchema = z.enum(citationStyles);
+export type CitationStyle = z.infer<typeof citationStyleSchema>;
+export const defaultCitationStyle: CitationStyle = "apa";
+export const citationStyleLabels: Record<CitationStyle, string> = {
+  apa: "APA 7",
+  harvard1: "Harvard (Cite Them Right, 12th ed.)",
+};
+
 export const projectInput = z.object({
   id: projectIdSchema,
   title: z.string().trim().min(3).max(140),
   pathway: z.enum(pathwayIds),
   mode: z.enum(modes),
+  citation_style: citationStyleSchema.default(defaultCitationStyle),
   consent: z.literal("on"),
 });
 
@@ -73,6 +83,7 @@ export const draftSchema = z.strictObject({
 export const draftInput = z.object({
   version: z.number().int().nonnegative().max(2_000_000_000),
   document: draftSchema,
+  citationStyle: citationStyleSchema.optional(),
 });
 
 export type StudyPathway = (typeof pathwayIds)[number];
@@ -134,6 +145,7 @@ export type Project = {
   title: string;
   pathway: StudyPathway;
   mode: StudyMode;
+  citation_style: CitationStyle;
   draft: Draft;
   draft_version: number;
   updated_at: string;

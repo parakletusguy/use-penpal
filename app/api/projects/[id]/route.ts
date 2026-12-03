@@ -40,7 +40,7 @@ async function handle(request: Request, context: Context, operation: Operation) 
     if (operation === "draft") {
       const draft = draftInput.safeParse(input);
       if (!draft.success) return fail("Use supported formatting and citations from this project.", 400);
-      const version = await updateDraft(session, id, draft.data.document, draft.data.version);
+      const version = await updateDraft(session, id, draft.data.document, draft.data.version, draft.data.citationStyle);
       if (version === "invalid-source") return fail("One or more citations require a verified or user-supplied source from this project.", 422);
       if (version === "conflict") return fail("This draft changed in another tab. Copy your edits before reloading.", 409);
       return NextResponse.json({ version });

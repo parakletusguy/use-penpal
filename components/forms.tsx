@@ -3,7 +3,8 @@
 import { useActionState, useState } from "react";
 import { ArrowRight, BookOpen, ChevronDown, FileText, FolderOpen, GraduationCap, LockKeyhole, ScrollText } from "lucide-react";
 import { signIn, submitProject } from "@/app/actions";
-import { pathways, type StudyPathway } from "@/lib/workflow";
+import { defaultCitationStyle, pathways, type CitationStyle, type StudyPathway } from "@/lib/workflow";
+import { CitationStyleSelect } from "@/components/primitives";
 
 export function SignInForm() {
   const [state, submit, pending] = useActionState(signIn, null);
@@ -60,6 +61,7 @@ export function ProjectForm({ id }: { id: string }) {
   const [pathway, setPathway] = useState<StudyPathway>("undergraduate");
   const [title, setTitle] = useState("");
   const [mode, setMode] = useState("proposal");
+  const [citationStyle, setCitationStyle] = useState<CitationStyle>(defaultCitationStyle);
   const [consent, setConsent] = useState(false);
   const [state, submit, pending] = useActionState(submitProject, null);
 
@@ -92,7 +94,7 @@ export function ProjectForm({ id }: { id: string }) {
             <input name="title" value={title} onChange={(event) => setTitle(event.target.value)}
               required minLength={3} maxLength={140} placeholder="Financial inclusion in Nigeria" />
           </label>
-          <div className="form-row">
+          <div className="form-row project-options">
             <label className="field">Study mode
               <span className="select-wrap">
                 <select name="mode" value={mode} onChange={(event) => setMode(event.target.value)}>
@@ -102,7 +104,7 @@ export function ProjectForm({ id }: { id: string }) {
                 <ChevronDown size={17} aria-hidden="true" />
               </span>
             </label>
-            <div className="field">Citation style <span className="read-only">APA 7</span></div>
+            <CitationStyleSelect name="citation_style" value={citationStyle} onChange={setCitationStyle} />
           </div>
         </div>
         <aside className="outline" aria-label="Project outline preview">

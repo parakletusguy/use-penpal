@@ -2,8 +2,32 @@
 
 import Image from "next/image";
 import { useEffect, useId, useRef, type ReactNode } from "react";
-import { BadgeCheck, BookOpen, Info, TriangleAlert, X } from "lucide-react";
-import { verificationLabels, type Verification } from "@/lib/workflow";
+import { BadgeCheck, BookOpen, ChevronDown, Info, TriangleAlert, X } from "lucide-react";
+import { citationStyleLabels, citationStyleSchema, citationStyles, verificationLabels,
+  type CitationStyle, type Verification } from "@/lib/workflow";
+
+export function CitationStyleSelect({ value, onChange, name, disabled }: {
+  value: CitationStyle;
+  onChange: (style: CitationStyle) => void;
+  name?: string;
+  disabled?: boolean;
+}) {
+  const id = useId();
+  return (
+    <div className="field">
+      <label htmlFor={id}>Citation style</label>
+      <span className="select-wrap">
+        <select id={id} name={name} value={value} disabled={disabled} onChange={(event) => {
+          const style = citationStyleSchema.safeParse(event.target.value);
+          if (style.success) onChange(style.data);
+        }}>
+          {citationStyles.map((style) => <option key={style} value={style}>{citationStyleLabels[style]}</option>)}
+        </select>
+        <ChevronDown size={17} aria-hidden="true" />
+      </span>
+    </div>
+  );
+}
 
 export function AccessBadge({ abstract }: { abstract: string | null }) {
   const Icon = abstract ? BookOpen : Info;

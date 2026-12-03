@@ -1,5 +1,5 @@
 import Cite from "citation-js";
-import type { SavedSource } from "./workflow.ts";
+import { defaultCitationStyle, type CitationStyle, type SavedSource } from "./workflow.ts";
 
 export type CitationOption = {
   id: string;
@@ -27,17 +27,21 @@ function manualReference(source: SavedSource) {
   };
 }
 
-export function formatCitations(sources: SavedSource[]): CitationOption[] {
+export function formatCitations(sources: SavedSource[], citationStyle = defaultCitationStyle): CitationOption[] {
   return sources.flatMap((source) => {
     const manual = source.provider === "manual" && source.verification === "unresolved";
     const reference = manual ? manualReference(source) : source.verification === "verified" ? source.reference : null;
     if (!reference) return [];
     const cite = new Cite({ id: source.id, ...reference });
-    const style = { format: "text", template: "apa", lang: "en-US" } as const;
+    const style = { format: "text", template: citationStyle, lang: "en-US" } as const;
     return [{
       id: source.id, title: reference.title, status: manual ? "user-supplied" : "verified",
       inline: cite.format("citation", style).trim(),
       bibliography: cite.format("bibliography", style).trim(),
     }];
   });
+}
+
+export function formatCitationStyles(sources: SavedSource[]): Record<CitationStyle, CitationOption[]> {
+  return { apa: formatCitations(sources, "apa"), harvard1: formatCitations(sources, "harvard1") };
 }

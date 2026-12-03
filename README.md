@@ -10,7 +10,7 @@ A private research workspace for creating a project, discovering real OpenAlex r
 4. Set `OPENALEX_API_KEY` for sustained discovery traffic and `CROSSREF_MAILTO` for the Crossref polite pool.
 5. Run `npm run dev` and open http://localhost:3000.
 
-Etta routes the researcher's submitted query to OpenAlex in this slice. Saving a result fetches the provider record on the server, checks DOI, title, first author, and publication year against Crossref, and records the outcome. A metadata match and source access are shown independently of claim support. The APA 7 picker inserts source IDs, and the bibliography and source links follow those IDs. Draft saves are version checked.
+Etta routes the researcher's submitted query to OpenAlex in this slice. Saving a result fetches the provider record on the server, checks DOI, title, first author, and publication year against Crossref, and records the outcome. A metadata match and source access are shown independently of claim support. Projects can use APA 7 or Harvard (Cite Them Right, 12th ed.). The citation picker inserts source IDs, and changing style updates citation and bibliography text while preserving their links. Citation style and draft changes use the same version check.
 
 **Add by DOI** accepts a DOI or a DOI.org link in Literature. It resolves the exact identifier through OpenAlex and Crossref and reuses the saved source ID when the DOI already exists in the project. Crossref-only records are saved as metadata and require corroboration before appearing in the verified citation picker.
 
