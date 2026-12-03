@@ -50,6 +50,8 @@ export function discoveryJobResponse(job: JobRow) {
   };
 }
 
+export type DiscoveryJob = ReturnType<typeof discoveryJobResponse>;
+
 async function readJob(session: Session, id: string) {
   const { data, error } = await session.client.from(table).select("*")
     .eq("id", id).eq("owner_id", session.id).maybeSingle<JobRow>();
