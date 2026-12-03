@@ -48,7 +48,8 @@ p { overflow-wrap: anywhere; }
   border-bottom: 1px solid var(--line);
 }
 .brand { display: inline-flex; align-items: center; color: var(--ink); font-size: 1.55rem; font-weight: 750; letter-spacing: -.045em; gap: .58rem; text-decoration: none; flex-shrink: 0; }
-.brand img { object-fit: contain; }
+.brand img { display: block; width: 2rem; height: auto; }
+.brand--stacked img { width: 3.5rem; }
 .crumbs { border-left: 1px solid var(--line); padding-left: clamp(.75rem, 2vw, 1.45rem); display: flex; align-items: center; gap: .85rem; font-size: .91rem; font-weight: 600; min-width: 0; }
 .crumbs span { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .crumbs .crumb-section { color: var(--muted); flex-shrink: 0; font-weight: 500; }
@@ -266,6 +267,7 @@ input[type="radio"], input[type="checkbox"] { accent-color: var(--action); width
 @media (max-width: 32rem) {
   .brand { font-size: 1.35rem; gap: .37rem; }
   .brand img { width: 1.68rem; height: auto; }
+  .brand--stacked img { width: 3rem; }
   .topbar .crumbs { padding-left: .52rem; font-size: .8rem; }
   .account .text-button { font-size: .84rem; padding: .2rem .25rem; }
   .heading-actions { flex-wrap: wrap; }

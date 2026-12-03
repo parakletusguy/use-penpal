@@ -6,11 +6,17 @@ import { projectPath } from "@/lib/workflow";
 
 export type WorkspaceView = "overview" | "literature" | "write";
 
-export function Brand() {
+function Brand({ stacked }: { stacked: boolean }) {
   return (
-    <Link className="brand" href="/app" aria-label="PenPal projects">
-      <Image src="/penpal-mark.png" width={33} height={27} alt="" priority />
-      <span>PenPal</span>
+    <Link className={stacked ? "brand brand--stacked" : "brand"} href="/app" aria-label="PenPal projects">
+      {stacked ? (
+        <Image src="/brand/penpal-lockup.jpeg" width={229} height={223} alt="" loading="eager" unoptimized />
+      ) : (
+        <>
+          <Image src="/brand/penpal-mark.jpeg" width={149} height={153} alt="" loading="eager" unoptimized />
+          <span>PenPal</span>
+        </>
+      )}
     </Link>
   );
 }
@@ -18,7 +24,7 @@ export function Brand() {
 export function AppHeader({ email, title, section }: { email?: string; title?: string; section?: string }) {
   return (
     <header className="topbar">
-      <Brand />
+      <Brand stacked={email === undefined} />
       <nav className="crumbs" aria-label="Current location">
         {title ? <><span>{title}</span><span className="crumb-section" aria-current="page">{section}</span></>
           : <span aria-current="page">Projects</span>}
