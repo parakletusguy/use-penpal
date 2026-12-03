@@ -15,6 +15,10 @@ export function VerificationBadge({ status }: { status: Verification }) {
   return <span className={"badge " + (status === "verified" ? "success" : "warning")}><Icon size={15} aria-hidden="true" />{verificationLabels[status]}</span>;
 }
 
+export function UserSuppliedBadge() {
+  return <span className="badge neutral"><Info size={15} aria-hidden="true" />User supplied</span>;
+}
+
 export function EttaAvatar({ size = 24 }: { size?: number }) {
   return <Image className="etta-avatar" src="/brand/etta-avatar.png" width={size} height={size} alt="" unoptimized />;
 }

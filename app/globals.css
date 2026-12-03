@@ -23,7 +23,7 @@
 
 *, *::before, *::after { box-sizing: border-box; }
 body { margin: 0; min-width: 0; background: var(--canvas); color: var(--text); font: 1rem/1.5 var(--app-font); }
-button, input, select { font: inherit; }
+button, input, select, textarea { font: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: default; opacity: .65; }
 a { color: var(--action); text-underline-offset: .16em; }
@@ -90,6 +90,7 @@ p { overflow-wrap: anywhere; }
 .heading-actions { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
 .heading-actions > div { min-width: 0; }
 .literature-actions { align-items: flex-start; flex-wrap: wrap; row-gap: .25rem; margin-bottom: .65rem; }
+.literature-source-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
 .tile-icon { display: inline-grid; place-items: center; width: 2.8rem; height: 2.8rem; flex: 0 0 auto; border-radius: .65rem; color: var(--action); background: var(--selected); }
 .notice { background: var(--selected); color: var(--ink); padding: .7rem .9rem; border-radius: .55rem; margin: 0 0 1rem; }
 .notice.warning, .badge.warning { background: var(--warning-surface); color: var(--warning); }
@@ -105,13 +106,15 @@ p { overflow-wrap: anywhere; }
 .setup-grid { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, .85fr); gap: clamp(1.5rem, 5vw, 4rem); align-items: start; }
 .form-stack { display: grid; gap: 1.25rem; min-width: 0; }
 .field, .pathways legend { display: grid; gap: .4rem; color: var(--ink); font-size: .94rem; font-weight: 650; }
-.field input, .field select, .read-only, .search-field {
+.field input, .field select, .field textarea, .read-only, .search-field {
   min-height: 2.75rem; min-width: 0; width: 100%; color: var(--ink); background: var(--surface);
   border: 1px solid var(--control); border-radius: .47rem; padding: .56rem .75rem; font-size: 1rem; font-weight: 400;
 }
 .read-only { display: block; border-color: var(--line); }
 .field input::placeholder, .search-field input::placeholder { color: var(--muted); opacity: 1; }
 .field select { appearance: none; padding-right: 2.1rem; }
+.field textarea { resize: vertical; }
+.add-source-fields { border: 0; margin: 0; padding: 0; }
 .form-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
 .pathways, .picker-options { border: 0; padding: 0; margin: 0; min-width: 0; }
 .pathways legend { padding: 0; margin-bottom: .5rem; }
@@ -279,6 +282,8 @@ input[type="radio"], input[type="checkbox"] { accent-color: var(--action); width
 }
 
 @media (max-width: 32rem) {
+  .add-source-fields { gap: .85rem; }
+  .manual-source-fields { gap: .7rem; align-items: end; }
   .brand { font-size: 1.35rem; gap: .37rem; }
   .brand img { width: 1.68rem; height: auto; }
   .brand--stacked img { width: 3rem; }

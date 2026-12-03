@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { formatCitations } from "../lib/citations.ts";
 import { assessMetadata, normalizeDoi, resolveDoi, searchWorks, toDiscoveryRecord } from "../lib/providers.ts";
-import { citedSourceIds, draftInput } from "../lib/workflow.ts";
+import { citedSourceIds, draftInput, manualSourceInput, type SavedSource } from "../lib/workflow.ts";
 
 const RETRIEVED = "2026-11-27T00:00:00.000Z";
 const SOURCE_ID = "75f0ad65-c695-42dd-b36a-7847c3da2e5e";
@@ -113,6 +113,31 @@ test("only matching provider-backed metadata produces a citation option", () => 
   assert.match(option.bibliography, /10\.1596\/978-1-4648-1897-4/);
   assert.deepEqual(formatCitations([{ ...record, id: SOURCE_ID, verification: "conflict",
     reference: null, verifiedAt: null }]), []);
+});
+
+test("manual references keep their provenance and format with or without optional metadata", () => {
+  const form = {
+    action: "save-manual", title: "  Community finance survey  ", authors: ["Example, Ada", "Research Council"],
+    manualType: "report", year: 2024, publication: "Research Institute", url: "https://example.org/report",
+  };
+  const input = manualSourceInput.parse(form);
+  assert.equal(input.title, "Community finance survey");
+  assert.equal(manualSourceInput.safeParse({ ...form, url: "javascript:alert(1)" }).success, false);
+  assert.equal(manualSourceInput.safeParse({ ...form, url: "https://user:password@example.org/" }).success, false);
+  assert.equal(manualSourceInput.safeParse({ ...form, verification: "verified" }).success, false);
+  const manual: SavedSource = {
+    ...input, provider: "manual", id: SOURCE_ID, workId: null, doi: null, abstract: null,
+    retrievedAt: RETRIEVED, verification: "unresolved", reference: null, verifiedAt: null,
+  };
+  const [complete] = formatCitations([manual]);
+  assert.equal(complete.id, SOURCE_ID);
+  assert.equal(complete.status, "user-supplied");
+  assert.match(complete.inline, /Example & Research Council, 2024/);
+  assert.match(complete.bibliography, /Research Institute/);
+  assert.match(complete.bibliography, /https:\/\/example\.org\/report/);
+  const [partial] = formatCitations([{ ...manual, authors: [], year: null, publication: null, url: null }]);
+  assert.match(partial.inline, /Community finance survey.*n\.d\./i);
+  assert.equal(formatCitations([{ ...manual, provider: "crossref" }]).length, 0);
 });
 
 test("drafts retain a unique list of stable citation IDs and reject arbitrary nodes", () => {

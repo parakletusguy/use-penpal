@@ -35,6 +35,8 @@ test("research rows are visible only to their owner and verification is a server
   await pg.exec(await readFile(discoveryBudget, "utf8"));
   const doiMigration = new URL("../supabase/migrations/20261203012045_doi_source_identity.sql", import.meta.url);
   await pg.exec(await readFile(doiMigration, "utf8"));
+  const manualMigration = new URL("../supabase/migrations/20261203013046_manual_source_provenance.sql", import.meta.url);
+  await pg.exec(await readFile(manualMigration, "utf8"));
   await pg.query("insert into auth.users values ($1), ($2)", [ALICE, BOB]);
   await pg.exec("set role service_role");
   await pg.query(`insert into public.research_projects (id,owner_id,title,pathway,mode,consent_version)
@@ -56,6 +58,13 @@ test("research rows are visible only to their owner and verification is a server
   const upgrade = await pg.query("update public.research_sources set provider_work_id='W456', record=$2 where id=$1 returning id",
     [fallback.rows[0].id, { workId: "W456", doi: crossref.doi }]);
   assert.deepEqual(upgrade.rows, fallback.rows);
+  const manual = { provider: "manual", title: "Community finance survey", workId: null, doi: null, manualType: "report" };
+  const addedManual = await pg.query<{ id: string }>(metadataInsert, [PROJECT, ALICE, "e", manual]);
+  await assert.rejects(pg.query(metadataInsert, [PROJECT, BOB, "f", manual]), /foreign key/);
+  await assert.rejects(pg.query(metadataInsert, [PROJECT, ALICE, "e", manual]), /duplicate/);
+  await assert.rejects(pg.query(metadataInsert, [PROJECT, ALICE, "f", { ...manual, manualType: "unknown" }]), /check constraint/);
+  await assert.rejects(pg.query("update public.research_sources set verification='verified', reference='{}', verified_at=now() where id=$1",
+    [addedManual.rows[0].id]), /check constraint/);
 
   const enqueue = `insert into public.research_discovery_jobs (id, project_id, owner_id, input, expires_at)
     values ($1, $2, $3, '{"query":"financial inclusion"}', now() + interval '30 seconds')`;
@@ -87,7 +96,7 @@ test("research rows are visible only to their owner and verification is a server
   await pg.exec("set role authenticated");
   await pg.query("select set_config('request.jwt.claim.sub', $1, false)", [ALICE]);
   assert.equal((await pg.query("select id from public.research_projects")).rows.length, 1);
-  assert.equal((await pg.query("select id from public.research_sources")).rows.length, 2);
+  assert.equal((await pg.query("select id from public.research_sources")).rows.length, 3);
   assert.deepEqual((await pg.query("select status, results from public.research_discovery_jobs where id = $1", [JOB])).rows,
     [{ status: "cancelled", results: null }]);
   await assert.rejects(pg.query("update public.research_sources set verification = 'verified'"), /permission denied/);

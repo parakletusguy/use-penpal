@@ -5,9 +5,9 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Bookmark, BookOpen, ChevronDown, ExternalLink, Info, Plus, Search } from "lucide-react";
 import { projectRequest } from "@/lib/api-client";
 import { projectPath, type DiscoveryRecord, type SavedSource, type SearchInput } from "@/lib/workflow";
-import { AccessBadge, EttaAvatar, EttaHeading, Modal, VerificationBadge } from "@/components/primitives";
+import { AccessBadge, EttaAvatar, EttaHeading, Modal, UserSuppliedBadge, VerificationBadge } from "@/components/primitives";
 import { useDiscovery } from "@/components/use-discovery";
-import { DoiSourceDialog } from "@/components/doi-source-dialog";
+import { AddSourceDialog } from "@/components/add-source-dialog";
 
 const metadata = (source: DiscoveryRecord) => [
   source.authors.length > 3 ? source.authors[0] + " et al." : source.authors.join(", "),
@@ -37,7 +37,7 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
   const [selected, setSelected] = useState<DiscoveryRecord | null>(initialSource ?? null);
   const [tab, setTab] = useState<"find" | "saved">(initialSource ? "saved" : "find");
   const [ettaOpen, setEttaOpen] = useState(false);
-  const [doiOpen, setDoiOpen] = useState(false);
+  const [addSource, setAddSource] = useState<"doi" | "manual" | null>(null);
   const [saving, setSaving] = useState(false);
   const [validation, setValidation] = useState("");
   const [sourceError, setSourceError] = useState("");
@@ -54,7 +54,8 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
 
   const sameSource = (a: DiscoveryRecord, b: DiscoveryRecord) =>
     Boolean((a.workId && a.workId === b.workId) || (a.doi && a.doi === b.doi));
-  const selectedSaved = selected ? saved.find((source) => sameSource(source, selected)) : undefined;
+  const selectedSaved = selected ? saved.find((source) =>
+    ("id" in selected && selected.id === source.id) || sameSource(source, selected)) : undefined;
 
   function startSearch() {
     if (!canStart) return;
@@ -106,6 +107,7 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
   if (selected) {
     const entry = selectedSaved ?? selected;
     const crossrefOnly = entry.provider === "crossref";
+    const isManual = entry.provider === "manual";
     const date = new Date(entry.retrievedAt).toLocaleDateString("en-GB", { dateStyle: "medium", timeZone: "UTC" });
     return (
       <section>
@@ -126,21 +128,23 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
             <h2>What you can read</h2>
             <AccessBadge abstract={entry.abstract} />
             {entry.abstract ? <><h3>Abstract preview</h3><p className="abstract">{entry.abstract}</p></>
-              : <p>{crossrefOnly ? "PenPal retrieved metadata from Crossref. Open the DOI to look for readable text."
+              : <p>{isManual ? "This entry contains the bibliographic details you supplied."
+                : crossrefOnly ? "PenPal retrieved metadata from Crossref. Open the DOI to look for readable text."
                 : "A readable abstract was unavailable from OpenAlex. Open the source record to look for accessible text."}</p>}
             <div className="source-location">
               <h3>Source location</h3>
-              <a className="inline-link" href={entry.url} target="_blank" rel="noreferrer"><ExternalLink size={16} aria-hidden="true" />{crossrefOnly ? "Open DOI" : "OpenAlex record"}</a>
-              <p>Retrieved from {crossrefOnly ? "Crossref" : "OpenAlex"} · {date}</p>
+              {entry.url && <a className="inline-link" href={entry.url} target="_blank" rel="noreferrer"><ExternalLink size={16} aria-hidden="true" />{isManual ? "Open supplied link" : crossrefOnly ? "Open DOI" : "OpenAlex record"}</a>}
+              <p>{isManual ? "Entered manually" : "Retrieved from " + (crossrefOnly ? "Crossref" : "OpenAlex")} · {date}</p>
             </div>
           </article>
           <aside className="panel detail-panel checks">
             <h2>Citation checks</h2>
             <h3>Bibliographic metadata</h3>
-            {selectedSaved ? <VerificationBadge status={selectedSaved.verification} /> : <span className="badge neutral"><Info size={15} aria-hidden="true" />Check when saved</span>}
+            {isManual ? <UserSuppliedBadge /> : selectedSaved ? <VerificationBadge status={selectedSaved.verification} /> : <span className="badge neutral"><Info size={15} aria-hidden="true" />Check when saved</span>}
             {selectedSaved?.verification === "verified" && <p>The DOI, title, first author and publication year match Crossref.</p>}
             {selectedSaved?.verification === "conflict" && <p>The records disagree. Review the DOI and source before citing it.</p>}
-            {selectedSaved?.verification === "unresolved" && <p>{crossrefOnly ? "Verification needs matching metadata from OpenAlex." : "There isn’t enough matching metadata to verify this reference."}</p>}
+            {selectedSaved?.verification === "unresolved" && <p>{isManual ? "The draft labels this citation as user supplied."
+              : crossrefOnly ? "Verification needs matching metadata from OpenAlex." : "There isn’t enough matching metadata to verify this reference."}</p>}
             {selectedSaved?.verification === "unavailable" && <p>{crossrefOnly ? "OpenAlex couldn’t complete the check." : "Crossref didn’t respond."} <button className="text-button inline-link" onClick={() => void save(entry)} disabled={saving}>{saving ? "Checking…" : "Retry verification"}</button></p>}
             {entry.doi && <a className="inline-link doi" href={"https://doi.org/" + entry.doi.split("/").map(encodeURIComponent).join("/")} target="_blank" rel="noreferrer"><ExternalLink size={16} aria-hidden="true" />{entry.doi}</a>}
             <div className="status-divider">
@@ -177,9 +181,12 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
           <button type="button" aria-pressed={tab === "find"} onClick={() => setTab("find")}>Discover</button>
           <button type="button" aria-pressed={tab === "saved"} onClick={() => setTab("saved")}>Saved sources{saved.length ? " (" + saved.length + ")" : ""}</button>
         </div>
-        <button className="button secondary" type="button" onClick={() => setDoiOpen(true)}>
-          <Plus size={18} aria-hidden="true" />Add by DOI
-        </button>
+        <div className="literature-source-actions">
+          <button className="button secondary" type="button" onClick={() => setAddSource("doi")}>
+            <Plus size={18} aria-hidden="true" />Add by DOI
+          </button>
+          <button className="button secondary" type="button" onClick={() => setAddSource("manual")}>Add manually</button>
+        </div>
       </div>
       {tab === "find" && (
         <form className="search-form" onSubmit={(event) => { event.preventDefault(); startSearch(); }}>
@@ -254,7 +261,8 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
                     <span className="tile-icon"><BookOpen aria-hidden="true" size={20} /></span>
                     <div><h2>{source.title}</h2><p>{metadata(source)}</p>
                       <div className="badges"><AccessBadge abstract={source.abstract} />
-                        {"verification" in source && <VerificationBadge status={(source as SavedSource).verification} />}
+                        {source.provider === "manual" ? <UserSuppliedBadge /> :
+                          "verification" in source && <VerificationBadge status={(source as SavedSource).verification} />}
                       </div>
                     </div>
                     <button className="button secondary" type="button" onClick={() => review(source)}>
@@ -275,8 +283,8 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
         {tab === "find" && <aside className="panel etta-desktop"><EttaHeading />{ettaBody}</aside>}
       </div>
       {ettaOpen && <Modal title={<><EttaAvatar size={32} />Ask Etta</>} onClose={() => setEttaOpen(false)}>{ettaBody}</Modal>}
-      {doiOpen && <DoiSourceDialog projectId={projectId} onClose={() => setDoiOpen(false)}
-        onSaved={(source) => { setDoiOpen(false); setTab("saved"); showSaved(source); }} />}
+      {addSource && <AddSourceDialog mode={addSource} projectId={projectId} onClose={() => setAddSource(null)}
+        onSaved={(source) => { setAddSource(null); setTab("saved"); showSaved(source); }} />}
     </section>
   );
 }

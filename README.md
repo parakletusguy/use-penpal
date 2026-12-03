@@ -14,6 +14,8 @@ Etta routes the researcher's submitted query to OpenAlex in this slice. Saving a
 
 **Add by DOI** accepts a DOI or a DOI.org link in Literature. It resolves the exact identifier through OpenAlex and Crossref and reuses the saved source ID when the DOI already exists in the project. Crossref-only records are saved as metadata and require corroboration before appearing in the verified citation picker.
 
+**Add manually** saves bibliographic details for a work without a DOI. The title is required. Identical entries in the same project reuse the same source ID. Manual entries appear in the source library, citation picker, and draft references with a **User supplied** label.
+
 ## Verify
 
 `npm test` exercises provider metadata and citation formatting, tracking of citation IDs, and owner isolation using the migration in embedded Postgres. Run `npm run lint`, `npm run typecheck`, and `npm run build` for application checks.

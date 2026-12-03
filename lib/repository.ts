@@ -1,7 +1,7 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import { getSession, writer } from "@/lib/supabase";
-import type { DiscoveryRecord, Draft, Project, ReferenceRecord, SavedSource, Verification } from "@/lib/workflow";
+import type { DiscoveryRecord, Draft, ManualSourceInput, Project, ReferenceRecord, SavedSource, Verification } from "@/lib/workflow";
 import { citedSourceIds, consentVersion } from "@/lib/workflow";
 import { getWork, resolveDoi, verifyWork, type VerificationResult } from "@/lib/providers";
 import { reserveDiscoveryAttempt } from "@/lib/discovery-search";
@@ -67,8 +67,16 @@ async function lookupSource(session: Session, projectId: string, field: "provide
   return data ? toSource(data as SourceRow) : null;
 }
 
-function sourceKey(record: Pick<DiscoveryRecord, "workId" | "doi">) {
-  return createHash("sha256").update(record.doi ? "doi:" + record.doi : "openalex:" + record.workId).digest("hex");
+function hashSourceKey(value: string) {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function sourceKey(record: DiscoveryRecord) {
+  if (record.provider === "manual") {
+    const entry = [record.title, record.authors, record.manualType, record.year, record.publication, record.url];
+    return hashSourceKey("manual:" + JSON.stringify(entry));
+  }
+  return hashSourceKey(record.doi ? "doi:" + record.doi : "openalex:" + record.workId);
 }
 
 async function storeSource(session: Session, projectId: string, record: DiscoveryRecord,
@@ -119,7 +127,7 @@ export async function saveSource(session: Session, projectId: string, workId: st
 }
 
 export async function saveDoiSource(session: Session, projectId: string, doi: string, signal: AbortSignal) {
-  const existing = await lookupSource(session, projectId, "source_key", sourceKey({ doi, workId: null }));
+  const existing = await lookupSource(session, projectId, "source_key", hashSourceKey("doi:" + doi));
   if (existing?.workId && existing.verification !== "unavailable") return existing;
   if (!await reserveDiscoveryAttempt(session.id)) return "quota" as const;
   signal.throwIfAborted();
@@ -137,13 +145,23 @@ export async function saveDoiSource(session: Session, projectId: string, doi: st
   return storeSource(session, projectId, record, verification, duplicate);
 }
 
+export async function saveManualSource(session: Session, projectId: string, input: ManualSourceInput) {
+  const { title, authors, manualType, year, publication, url } = input;
+  return storeSource(session, projectId, {
+    title, authors, manualType, year, publication, url,
+    provider: "manual", workId: null, doi: null, abstract: null, retrievedAt: new Date().toISOString(),
+  }, { status: "unresolved", reference: null }, null);
+}
+
 export async function updateDraft(session: Session, projectId: string, document: Draft, version: number) {
   const ids = citedSourceIds(document);
   if (ids.length) {
-    const { data, error } = await session.client.from("research_sources").select("id")
-      .eq("owner_id", session.id).eq("project_id", projectId).eq("verification", "verified").in("id", ids);
+    const { data, error } = await session.client.from("research_sources")
+      .select("verification,provider:record->>provider")
+      .eq("owner_id", session.id).eq("project_id", projectId).in("id", ids);
     if (error) throw error;
-    if (data.length !== ids.length) return "invalid-source";
+    if (data.length !== ids.length || data.some((source) => source.verification !== "verified" &&
+      !(source.verification === "unresolved" && source.provider === "manual"))) return "invalid-source";
   }
 
   const { data, error } = await writer().from("research_projects").update({

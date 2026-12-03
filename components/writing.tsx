@@ -5,11 +5,11 @@ import { useMemo, useRef, useState } from "react";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import { Node, type JSONContent } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
-import { BadgeCheck, Bold, BookOpen, Check, Italic, Quote, Save } from "lucide-react";
+import { Bold, BookOpen, Check, Italic, Quote, Save } from "lucide-react";
 import type { CitationOption } from "@/lib/citations";
 import { projectRequest } from "@/lib/api-client";
 import { citedSourceIds, draftSchema, projectPath, sourcePath, type Draft } from "@/lib/workflow";
-import { EttaAvatar, EttaHeading, Modal } from "@/components/primitives";
+import { EttaAvatar, EttaHeading, Modal, UserSuppliedBadge, VerificationBadge } from "@/components/primitives";
 
 const format = StarterKit.configure({
   blockquote: false, bulletList: false, code: false, codeBlock: false,
@@ -30,7 +30,10 @@ function citationExtension(options: Map<string, CitationOption>, projectId: stri
       const id = String(node.attrs.sourceId);
       const source = options.get(id);
       if (!source) return ["span", { class: "inline-citation", contenteditable: "false" }, "Unresolved citation"];
-      return ["a", { class: "inline-citation", href: sourcePath(projectId, id), contenteditable: "false" }, source.inline];
+      return ["a", {
+        class: "inline-citation", href: sourcePath(projectId, id), contenteditable: "false",
+        ...(source.status === "user-supplied" ? { title: "User-supplied citation", "aria-label": source.inline + " · User supplied" } : {}),
+      }, source.inline];
     },
   });
 }
@@ -127,7 +130,7 @@ export function Writing({ id, title, heading, document, version, citations }: {
     <>
       <p className="scope"><strong>Project</strong><span>{title}</span></p>
       <p className="scope"><strong>Current section</strong><span>Literature review</span></p>
-      <p className="etta-note">Use a verified reference from this project. Ask whether the available text supports the sentence you are citing.</p>
+      <p className="etta-note">Use a saved reference from this project. Check the metadata and whether the available text supports the sentence you are citing.</p>
       <Link className="inline-link" href={projectPath(id, "literature")}><BookOpen size={17} aria-hidden="true" />Review sources</Link>
     </>
   );
@@ -161,7 +164,11 @@ export function Writing({ id, title, heading, document, version, citations }: {
               <section className="references">
                 <h3>References</h3>
                 <ol>{used.map((item) => (
-                  <li key={item.id}>{item.bibliography}<Link href={sourcePath(id, item.id)} className="inline-link">View saved source<span className="sr-only"> {item.title}</span></Link></li>
+                  <li key={item.id}>
+                    {item.bibliography}
+                    {item.status === "user-supplied" && <> <UserSuppliedBadge /></>}
+                    <Link href={sourcePath(id, item.id)} className="inline-link">View saved source<span className="sr-only"> {item.title}</span></Link>
+                  </li>
                 ))}</ol>
               </section>
             )}
@@ -181,17 +188,17 @@ export function Writing({ id, title, heading, document, version, citations }: {
         <Modal title="Insert citation" onClose={() => setPicker(false)}>
           {citations.length ? (
             <>
-              <p>Choose a verified reference saved to this project.</p>
+              <p>Choose a verified or user-supplied reference saved to this project.</p>
               <label className="field picker-filter">Search saved references
                 <input type="search" value={filter} onChange={(event) => setFilter(event.target.value)} />
               </label>
               <fieldset className="picker-options">
-                <legend className="sr-only">Verified references</legend>
+                <legend className="sr-only">Saved references</legend>
                 {filtered.map((item) => (
                   <label className="reference-option" key={item.id}>
                     <input type="radio" name="citation" checked={item.id === chosen} onChange={() => setChosen(item.id)} />
                     <span>{item.title}<small>{item.inline}</small></span>
-                    <span className="badge success"><BadgeCheck size={15} aria-hidden="true" />Metadata verified</span>
+                    {item.status === "user-supplied" ? <UserSuppliedBadge /> : <VerificationBadge status="verified" />}
                   </label>
                 ))}
                 {!filtered.length && <p>No saved references match your search.</p>}
@@ -204,7 +211,7 @@ export function Writing({ id, title, heading, document, version, citations }: {
                 </button>
               </div>
             </>
-          ) : <div className="no-citations"><p>Save a source and verify its metadata to enable insertion.</p>
+          ) : <div className="no-citations"><p>Save a verified or user-supplied source to enable insertion.</p>
             <Link href={projectPath(id, "literature")} className="button primary">Find sources</Link></div>}
         </Modal>
       )}

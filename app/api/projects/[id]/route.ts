@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
-import { ownsProject, saveDoiSource, saveSource, updateDraft } from "@/lib/repository";
+import { ownsProject, saveDoiSource, saveManualSource, saveSource, updateDraft } from "@/lib/repository";
 import { dailyLimitMessage, discoveryRetryAfter, executeDiscoverySearch,
   logDiscoveryQuota, reserveDiscoveryAttempt } from "@/lib/discovery-search";
 import { normalizeDoi } from "@/lib/providers";
 import { getSession } from "@/lib/supabase";
-import { doiSourceInput, draftInput, projectIdSchema, searchInput, sourceInput } from "@/lib/workflow";
+import { doiSourceInput, draftInput, manualSourceInput, projectIdSchema, searchInput, sourceInput } from "@/lib/workflow";
 
 export const runtime = "nodejs";
 type Context = { params: Promise<{ id: string }> };
@@ -41,7 +41,7 @@ async function handle(request: Request, context: Context, operation: Operation) 
       const draft = draftInput.safeParse(input);
       if (!draft.success) return fail("Use supported formatting and citations from this project.", 400);
       const version = await updateDraft(session, id, draft.data.document, draft.data.version);
-      if (version === "invalid-source") return fail("One or more citations require a verified source from this project.", 422);
+      if (version === "invalid-source") return fail("One or more citations require a verified or user-supplied source from this project.", 422);
       if (version === "conflict") return fail("This draft changed in another tab. Copy your edits before reloading.", 409);
       return NextResponse.json({ version });
     }
@@ -82,6 +82,17 @@ async function handle(request: Request, context: Context, operation: Operation) 
         if (request.signal.aborted) return new Response(null, { status: 499 });
         return fail("PenPal couldn’t finish checking this DOI. Try again.", 503);
       }
+    }
+
+    if (input && typeof input === "object" && "action" in input && input.action === "save-manual") {
+      const manual = manualSourceInput.safeParse(input);
+      if (!manual.success) {
+        return fail(manual.error.issues.some((issue) => issue.path[0] === "url")
+          ? "Enter a complete HTTP or HTTPS link without credentials."
+          : "Review the title, authors, publication year and source details.", 400);
+      }
+      const source = await saveManualSource(session, id, manual.data);
+      return source ? NextResponse.json({ source }) : fail("Could not save this source. Try again.", 503);
     }
 
     const source = sourceInput.safeParse(input);

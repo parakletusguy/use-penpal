@@ -31,6 +31,31 @@ export const searchInput = z.object({
 
 export const sourceInput = z.object({ action: z.literal("save"), workId: workIdSchema });
 export const doiSourceInput = z.object({ action: z.literal("save-doi"), doi: z.string().trim().min(1).max(430) });
+export const manualSourceTypes = [
+  { id: "article-journal", label: "Journal article" },
+  { id: "book", label: "Book" },
+  { id: "report", label: "Report" },
+  { id: "document", label: "Other" },
+] as const;
+
+export const manualSourceInput = z.strictObject({
+  action: z.literal("save-manual"),
+  title: z.string().trim().min(1).max(600),
+  authors: z.array(z.string().trim().min(1).max(200)).max(50),
+  manualType: z.enum(manualSourceTypes.map((type) => type.id)),
+  year: z.number().int().min(1000).max(2200).nullable(),
+  publication: z.string().trim().min(1).max(300).nullable(),
+  url: z.string().trim().max(2000).transform((value, context) => {
+    const link = /^https?:\/\//i.test(value) && URL.parse(value);
+    if (!link || !link.hostname || link.username || link.password || /\p{Cc}/u.test(value)) {
+      context.addIssue({ code: "custom", message: "Enter a complete HTTP or HTTPS link without credentials." });
+      return z.NEVER;
+    }
+    return link.href;
+  }).nullable(),
+});
+
+export type ManualSourceInput = z.infer<typeof manualSourceInput>;
 
 const marks = z.array(z.strictObject({ type: z.enum(["bold", "italic"]) })).max(2);
 const inlineNode = z.discriminatedUnion("type", [
@@ -69,14 +94,15 @@ export function citedSourceIds(document: Draft) {
 
 export type DiscoveryRecord = {
   workId: string | null;
-  provider?: "crossref";
+  provider?: "crossref" | "manual";
+  manualType?: ManualSourceInput["manualType"];
   title: string;
   doi: string | null;
   authors: string[];
   year: number | null;
   publication: string | null;
   abstract: string | null;
-  url: string;
+  url: string | null;
   retrievedAt: string;
 };
 
