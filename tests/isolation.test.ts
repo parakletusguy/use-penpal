@@ -100,6 +100,12 @@ test("research rows are visible only to their owner and verification is a server
     returning id`;
   const body = "Project evidence\nThe attachment preserves paragraph boundaries.";
   const text = (await pg.query<{ id: string }>(attach, [first.source.id, PROJECT, ALICE, body, "CC BY 4.0"])).rows[0];
+  await pg.exec("reset role");
+  const evidenceMigration = new URL("../supabase/migrations/20261203071429_research_evidence_search.sql", import.meta.url);
+  await pg.exec(await readFile(evidenceMigration, "utf8"));
+  await pg.exec("set role service_role");
+  const laterBody = "Prior methodology. ".repeat(75) + "\nRural borrowing increased in the second district.";
+  const laterText = (await pg.query<{ id: string }>(attach, [first.source.id, PROJECT, ALICE, laterBody, "CC BY 4.0"])).rows[0];
   await assert.rejects(pg.query(attach, [first.source.id, PROJECT, BOB, body, "CC BY 4.0"]), /foreign key/);
   await assert.rejects(pg.query(attach, [first.source.id, PROJECT, ALICE, body, null]), /check constraint/);
   await assert.rejects(pg.query(attach, [first.source.id, PROJECT, ALICE, "x".repeat(100_001), "CC BY 4.0"]), /check constraint/);
@@ -144,6 +150,17 @@ test("research rows are visible only to their owner and verification is a server
 
   await pg.exec("set role authenticated");
   await pg.query("select set_config('request.jwt.claim.sub', $1, false)", [ALICE]);
+  const evidence = "select source_id, text_id, passage_no, locator, kind, body from public.find_research_evidence($1, $2)";
+  assert.deepEqual((await pg.query(evidence, [PROJECT, "attachment boundaries"])).rows, [{
+    source_id: first.source.id, text_id: text.id, passage_no: 1, locator: "Results, page 6", kind: "excerpt", body,
+  }]);
+  const laterPassages = await pg.query<{ text_id: string; passage_no: number; body: string }>(evidence, [PROJECT, "rural borrowed"]);
+  assert.equal(laterPassages.rows.length, 1);
+  assert.equal(laterPassages.rows[0].text_id, laterText.id);
+  assert.ok(laterPassages.rows[0].passage_no > 1);
+  assert.ok(laterBody.includes(laterPassages.rows[0].body));
+  assert.deepEqual((await pg.query(evidence, [QUOTA_JOB, "attachment"])).rows, []);
+  assert.deepEqual((await pg.query(evidence, [PROJECT, "unmatched topic"])).rows, []);
   assert.equal((await pg.query("select id from public.research_projects")).rows.length, 1);
   assert.deepEqual((await pg.query("select citation_style from public.research_projects")).rows, [{ citation_style: "harvard1" }]);
   await assert.rejects(pg.query("update public.research_projects set citation_style = 'apa'"), /permission denied/);
@@ -163,6 +180,8 @@ test("research rows are visible only to their owner and verification is a server
   await assert.rejects(pg.query(claim, [JOB, ALICE]), /permission denied/);
 
   await pg.query("select set_config('request.jwt.claim.sub', $1, false)", [BOB]);
+  assert.deepEqual((await pg.query(evidence, [PROJECT, "attachment"])).rows, []);
+  assert.deepEqual((await pg.query("select body from public.research_evidence_passages where text_id = $1", [text.id])).rows, []);
   assert.equal((await pg.query("select id from public.research_projects")).rows.length, 0);
   assert.equal((await pg.query("select id from public.research_sources")).rows.length, 0);
   assert.equal((await pg.query("select body from public.research_source_texts")).rows.length, 0);
@@ -174,6 +193,7 @@ test("research rows are visible only to their owner and verification is a server
   assert.equal((await pg.query("select id from public.research_discovery_jobs")).rows.length, 0);
 
   await pg.exec("set role anon");
+  await assert.rejects(pg.query(evidence, [PROJECT, "attachment"]), /permission denied/);
   await assert.rejects(pg.query("select id from public.research_projects"), /permission denied/);
   await assert.rejects(pg.query("select id from public.research_discovery_jobs"), /permission denied/);
   await assert.rejects(pg.query("select body from public.research_source_texts"), /permission denied/);
@@ -181,4 +201,5 @@ test("research rows are visible only to their owner and verification is a server
   await pg.exec("set role service_role");
   await pg.query("delete from public.research_source_texts where id = $1", [text.id]);
   assert.equal((await pg.query("select id from public.research_sources where id = $1", [first.source.id])).rows.length, 1);
+  assert.deepEqual((await pg.query("select passage_no from public.research_evidence_passages where text_id = $1", [text.id])).rows, []);
 });

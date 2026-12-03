@@ -4,12 +4,14 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Bookmark, BookOpen, ChevronDown, ExternalLink, Info, Plus, Search } from "lucide-react";
 import { projectRequest } from "@/lib/api-client";
-import { projectPath, type DiscoveryRecord, type DuplicateReview, type SavedSource, type SearchInput, type SourceSaveResponse } from "@/lib/workflow";
+import { projectPath, type DiscoveryRecord, type DuplicateReview, type EvidencePassage,
+  type SavedSource, type SearchInput, type SourceSaveResponse } from "@/lib/workflow";
 import { AccessBadge, EttaAvatar, EttaHeading, Modal, UserSuppliedBadge, VerificationBadge } from "@/components/primitives";
 import { useDiscovery } from "@/components/use-discovery";
 import { AddSourceDialog } from "@/components/add-source-dialog";
 import { DuplicateReviewDetails } from "@/components/duplicate-review";
 import { SourceTextPanel } from "@/components/source-text-panel";
+import { EvidenceSearch } from "@/components/evidence-search";
 
 const metadata = (source: DiscoveryRecord) => [
   source.authors.length > 3 ? source.authors[0] + " et al." : source.authors.join(", "),
@@ -32,15 +34,19 @@ function selectOptions(label: string, options: [string, string][], value: string
   </label>;
 }
 
-export function Literature({ projectId, title, initialSources, initialSource }: {
+export function Literature({ projectId, title, initialSources, initialSource, initialPassage }: {
   projectId: string; title: string; initialSources: SavedSource[]; initialSource?: SavedSource;
+  initialPassage?: EvidencePassage | null;
 }) {
   const discovery = useDiscovery(projectId, title);
   const { input, job, lastSuccess, action, failure, pending } = discovery;
   const { query, year, access, publication } = input;
   const [saved, setSaved] = useState(initialSources);
   const [selected, setSelected] = useState<DiscoveryRecord | null>(initialSource ?? null);
-  const [tab, setTab] = useState<"find" | "saved">(initialSource ? "saved" : "find");
+  const [linkedPassage, setLinkedPassage] = useState(initialPassage);
+  const [tab, setTab] = useState<"find" | "saved" | "evidence">(
+    initialPassage !== undefined ? "evidence" : initialSource ? "saved" : "find",
+  );
   const [ettaOpen, setEttaOpen] = useState(false);
   const [addSource, setAddSource] = useState<"doi" | "manual" | null>(null);
   const [duplicates, setDuplicates] = useState<{ details: DuplicateReview; reviewed: string[] } | null>(null);
@@ -124,8 +130,8 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
     const date = retrievalDate(entry.retrievedAt);
     return (
       <section>
-        <button className="text-button inline-link" onClick={() => setSelected(null)} disabled={saving}>
-          <ArrowLeft size={17} aria-hidden="true" />{tab === "find" ? "Search results" : "Saved sources"}
+        <button className="text-button inline-link" onClick={() => { setSelected(null); setLinkedPassage(undefined); }} disabled={saving}>
+          <ArrowLeft size={17} aria-hidden="true" />{tab === "find" ? "Search results" : tab === "evidence" ? "Find evidence" : "Saved sources"}
         </button>
         <header className="page-heading heading-actions source-heading">
           <div><h1 ref={sourceHeading} tabIndex={-1}>{entry.title}</h1><p>{metadata(entry)}</p></div>
@@ -161,7 +167,8 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
                 </a>}
               </div>
             )}
-            {selectedSaved && <SourceTextPanel key={selectedSaved.id} projectId={projectId} sourceId={selectedSaved.id} />}
+            {selectedSaved && <SourceTextPanel key={selectedSaved.id} projectId={projectId} sourceId={selectedSaved.id}
+              linkedPassage={linkedPassage} />}
           </article>
           <aside className="panel detail-panel checks">
             <h2>Citation checks</h2>
@@ -208,18 +215,22 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
 
   return (
     <section>
-      <header className="page-heading"><h1>Find literature</h1><p>Search scholarly records for this project.</p></header>
+      <header className="page-heading">
+        <h1>{tab === "evidence" ? "Find evidence" : "Find literature"}</h1>
+        <p>{tab === "evidence" ? "Search the text attached to this project’s saved sources." : "Search scholarly records for this project."}</p>
+      </header>
       <div className="heading-actions literature-actions">
         <div className="segmented" aria-label="Literature views">
           <button type="button" aria-pressed={tab === "find"} onClick={() => setTab("find")}>Discover</button>
           <button type="button" aria-pressed={tab === "saved"} onClick={() => setTab("saved")}>Saved sources{saved.length ? " (" + saved.length + ")" : ""}</button>
+          <button type="button" aria-pressed={tab === "evidence"} onClick={() => setTab("evidence")}>Evidence</button>
         </div>
-        <div className="literature-source-actions">
+        {tab !== "evidence" && <div className="literature-source-actions">
           <button className="button secondary" type="button" onClick={() => setAddSource("doi")}>
             <Plus size={18} aria-hidden="true" />Add by DOI
           </button>
           <button className="button secondary" type="button" onClick={() => setAddSource("manual")}>Add manually</button>
-        </div>
+        </div>}
       </div>
       {tab === "find" && (
         <form className="search-form" onSubmit={(event) => { event.preventDefault(); startSearch(); }}>
@@ -287,7 +298,7 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
           )}
         </>
       )}
-      <div className="split">
+      {tab === "evidence" ? <EvidenceSearch projectId={projectId} /> : <div className="split">
         <div className="source-list">
           {tab === "find" && coverage && !previousResults && (
             <div className={"notice" + (coverageLimited ? " warning" : "")} role="status">
@@ -336,7 +347,7 @@ export function Literature({ projectId, title, initialSources, initialSource }: 
           )}
         </div>
         {tab === "find" && <aside className="panel etta-desktop"><EttaHeading />{ettaBody}</aside>}
-      </div>
+      </div>}
       {ettaOpen && <Modal title={<><EttaAvatar size={32} />Ask Etta</>} onClose={() => setEttaOpen(false)}>{ettaBody}</Modal>}
       {addSource && <AddSourceDialog mode={addSource} projectId={projectId} onClose={() => setAddSource(null)}
         onSaved={(source) => { setAddSource(null); setTab("saved"); showSaved(source); }} />}

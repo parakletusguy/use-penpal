@@ -118,6 +118,16 @@ export type SourceTextSummary = {
   created_at: string;
 };
 
+export const evidenceQuery = z.string().trim().min(2).max(220);
+export const evidencePassageNumber = z.string().regex(/^[1-9]\d{0,5}$/).transform(Number);
+export type EvidencePassage = { text_id: string; passage_no: number; body: string };
+export type EvidenceResult = EvidencePassage & {
+  source_id: string;
+  title: string;
+  locator: string;
+  kind: SourceTextSummary["kind"];
+};
+
 const marks = z.array(z.strictObject({ type: z.enum(["bold", "italic"]) })).max(2);
 const inlineNode = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("text"), text: z.string().min(1).max(25_000), marks: marks.optional() }),
@@ -227,3 +237,6 @@ export const projectPath = (id: string, view?: "literature" | "write") =>
 
 export const sourcePath = (projectId: string, sourceId: string) =>
   `${projectPath(projectId, "literature")}&source=${sourceId}`;
+
+export const passagePath = (projectId: string, passage: EvidenceResult) =>
+  `${sourcePath(projectId, passage.source_id)}&text=${passage.text_id}&passage=${passage.passage_no}`;

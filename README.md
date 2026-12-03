@@ -20,6 +20,8 @@ Saving a new source checks its title, first author's surname, and year against s
 
 Open a saved source and choose **Attach text** to paste an excerpt or full text, or upload a UTF-8 `.txt` file. Each entry records its locator, origin, and the researcher's rights attestation. The text is private to the project and can be removed from the source detail. Bibliographic verification and claim support are tracked independently.
 
+The **Evidence** tab ranks keyword matches in text attached to the current project. Results show the exact passage, its source, and its locator. Each result opens the same passage in source detail. Search runs inside Postgres, and removing an attachment removes its indexed passages.
+
 ## Verify
 
 `npm test` exercises provider metadata and citation formatting, tracking of citation IDs, and owner isolation using the migration in embedded Postgres. Run `npm run lint`, `npm run typecheck`, and `npm run build` for application checks.

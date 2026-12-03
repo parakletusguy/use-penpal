@@ -5,11 +5,15 @@ import { AppHeader, WorkspaceNav, type WorkspaceView } from "@/components/shell"
 import { Literature } from "@/components/literature";
 import { Writing } from "@/components/writing";
 import { formatCitationStyles } from "@/lib/citations";
+import { readEvidencePassage } from "@/lib/evidence";
 import { getProject, listSources } from "@/lib/repository";
 import { requireSession } from "@/lib/supabase";
-import { pathways, projectIdSchema, projectPath, sourcePath } from "@/lib/workflow";
+import { evidencePassageNumber, pathways, projectIdSchema, projectPath, sourcePath } from "@/lib/workflow";
 
-type Props = { params: Promise<{ id: string }>; searchParams: Promise<{ view?: string; source?: string }> };
+type Props = {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ view?: string; source?: string; text?: string; passage?: string }>;
+};
 
 export default async function Workspace({ params, searchParams }: Props) {
   const [{ id }, search, session] = await Promise.all([params, searchParams, requireSession()]);
@@ -19,6 +23,11 @@ export default async function Workspace({ params, searchParams }: Props) {
   const view: WorkspaceView = search.view === "literature" || search.view === "write" ? search.view : "overview";
   const currentPathway = pathways.find((item) => item.id === project.pathway) ?? pathways[0];
   const selected = sources.find((item) => item.id === search.source);
+  const text = projectIdSchema.safeParse(search.text);
+  const passage = evidencePassageNumber.safeParse(search.passage);
+  const initialPassage = view === "literature" && selected && search.passage !== undefined
+    ? text.success && passage.success ? await readEvidencePassage(session, id, selected.id, text.data, passage.data) : null
+    : undefined;
 
   return (
     <>
@@ -26,8 +35,8 @@ export default async function Workspace({ params, searchParams }: Props) {
       <div className="workspace">
         <WorkspaceNav projectId={id} view={view} />
         <main className="workspace-main">
-          {view === "literature" ? <Literature key={id + (selected?.id ?? "")} projectId={id}
-            title={project.title} initialSources={sources} initialSource={selected} />
+          {view === "literature" ? <Literature key={[id, selected?.id, search.text, search.passage].join(":")} projectId={id}
+            title={project.title} initialSources={sources} initialSource={selected} initialPassage={initialPassage} />
             : view === "write" ? <Writing key={id} id={id} title={project.title} heading={currentPathway.heading}
               document={project.draft} version={project.draft_version} initialCitationStyle={project.citation_style}
               citationOptions={formatCitationStyles(sources)} />

@@ -3,13 +3,14 @@
 import { useEffect, useRef, useState } from "react";
 import { ExternalLink, Plus } from "lucide-react";
 import { requestJson } from "@/lib/api-client";
-import { sourceTextRights, type SourceTextSummary } from "@/lib/workflow";
+import { sourceTextRights, type EvidencePassage, type SourceTextSummary } from "@/lib/workflow";
 import { Modal } from "@/components/primitives";
 import { SourceTextForm } from "@/components/source-text-form";
 
-function SourceTextEntry({ path, entry, onRemove }: {
+function SourceTextEntry({ path, entry, passage, onRemove }: {
   path: string;
   entry: SourceTextSummary;
+  passage?: EvidencePassage;
   onRemove: () => void;
 }) {
   const [body, setBody] = useState<string | null>(null);
@@ -17,7 +18,11 @@ function SourceTextEntry({ path, entry, onRemove }: {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const active = useRef<AbortController | null>(null);
+  const passageHeading = useRef<HTMLHeadingElement>(null);
   useEffect(() => () => active.current?.abort(), []);
+  useEffect(() => {
+    if (passage) passageHeading.current?.focus();
+  }, [passage]);
 
   async function toggle() {
     if (open || body !== null) {
@@ -44,7 +49,7 @@ function SourceTextEntry({ path, entry, onRemove }: {
 
   const date = new Date(entry.created_at).toLocaleDateString("en-GB", { dateStyle: "medium", timeZone: "UTC" });
   return <li className="supplied-text-entry" id={"text-" + entry.id}>
-    <h4>{entry.locator}</h4>
+    <h4 ref={passageHeading} tabIndex={passage ? -1 : undefined}>{entry.locator}</h4>
     <p className="badge teal">{entry.kind === "full-text" ? "Full text supplied" : "Excerpt supplied"}</p>
     <dl className="supplied-text-details">
       <div><dt>Origin</dt><dd>{entry.file_name ?? "Pasted text"} · {date}</dd></div>
@@ -53,6 +58,10 @@ function SourceTextEntry({ path, entry, onRemove }: {
     {entry.origin_url && <a className="inline-link" href={entry.origin_url} target="_blank" rel="noreferrer">
       <ExternalLink size={16} aria-hidden="true" />Open original
     </a>}
+    {passage && <div className="evidence-match">
+      <h5>Passage {passage.passage_no}</h5>
+      <blockquote className="supplied-text-body">{passage.body}</blockquote>
+    </div>}
     <div className="supplied-text-actions">
       <button type="button" className="button secondary" onClick={() => void toggle()} disabled={loading}
         aria-controls={"body-" + entry.id} aria-expanded={open}>
@@ -67,7 +76,9 @@ function SourceTextEntry({ path, entry, onRemove }: {
   </li>;
 }
 
-export function SourceTextPanel({ projectId, sourceId }: { projectId: string; sourceId: string }) {
+export function SourceTextPanel({ projectId, sourceId, linkedPassage }: {
+  projectId: string; sourceId: string; linkedPassage?: EvidencePassage | null;
+}) {
   const path = "/api/projects/" + projectId + "/sources/" + sourceId + "/text";
   const [texts, setTexts] = useState<SourceTextSummary[] | null>(null);
   const [notice, setNotice] = useState("");
@@ -107,6 +118,8 @@ export function SourceTextPanel({ projectId, sourceId }: { projectId: string; so
   return <section className="source-location">
     <h3>Supplied text</h3>
     {notice && <p role="status">{notice}</p>}
+    {(linkedPassage === null || (linkedPassage && texts && !texts.some((entry) => entry.id === linkedPassage.text_id))) &&
+      <p className="notice">This passage is no longer available in the saved source.</p>}
     {loadError ? <>
       <p className="notice warning" role="alert">{loadError}</p>
       <button className="button secondary" type="button" onClick={() => {
@@ -114,7 +127,9 @@ export function SourceTextPanel({ projectId, sourceId }: { projectId: string; so
       }}>Retry loading text</button>
     </> : texts === null ? <p role="status">Loading supplied text…</p> : <>
       {texts.length ? <ul className="supplied-text-list">{texts.map((entry) =>
-        <SourceTextEntry key={entry.id} path={path} entry={entry} onRemove={() => { setRemoveError(""); setRemove(entry); }} />,
+        <SourceTextEntry key={entry.id} path={path} entry={entry}
+          passage={linkedPassage?.text_id === entry.id ? linkedPassage : undefined}
+          onRemove={() => { setRemoveError(""); setRemove(entry); }} />,
       )}</ul> : <p>Attach text you have permission to store in this project.</p>}
       <button type="button" className="button secondary" onClick={() => setAttach(true)}>
         <Plus size={18} aria-hidden="true" />Attach text
