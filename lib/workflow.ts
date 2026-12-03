@@ -188,6 +188,7 @@ export type DiscoveryRecord = BibliographicMetadata & {
   doi: string | null;
   abstract: string | null;
   crossrefMatch?: BibliographicMetadata;
+  publicationStatus?: import("./publication-status.ts").PublicationStatus;
 };
 
 export type ReferenceRecord = {

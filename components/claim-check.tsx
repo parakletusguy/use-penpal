@@ -7,6 +7,8 @@ import { claimAccessLabels, claimConsent, claimLabels, claimStatuses, type Claim
   type ClaimStatus } from "@/lib/claims";
 import { passagePath, sourcePath, type EvidenceResult } from "@/lib/workflow";
 import { Modal } from "@/components/primitives";
+import { ClaimPublicationStatus } from "@/components/publication-status";
+import type { PublicationStatus } from "@/lib/publication-status";
 
 export type SelectedClaim = { text: string; span: ClaimSpan; sourceIds: string[]; version: number };
 type Citation = { id: string; title: string; status: "verified" | "user-supplied" };
@@ -17,8 +19,9 @@ function post<T>(path: string, input: object, signal: AbortSignal) {
   });
 }
 
-function AssessmentDetails({ path, projectId, assessment, title, currentVersion, onReviewed }: {
+function AssessmentDetails({ path, projectId, assessment, title, currentVersion, status, onReviewed }: {
   path: string; projectId: string; assessment: ClaimAssessment; title: string; currentVersion: number;
+  status?: PublicationStatus;
   onReviewed: (entry: ClaimAssessment) => void;
 }) {
   const id = useId();
@@ -69,6 +72,7 @@ function AssessmentDetails({ path, projectId, assessment, title, currentVersion,
       <span className="badge neutral">{claimAccessLabels[assessment.evidence_access]}</span>
     </div>
     <p>{assessment.rationale}</p>
+    <ClaimPublicationStatus projectId={projectId} sourceId={assessment.source_id} status={status} />
     {assessment.excerpt && <blockquote className="supplied-text-body">{assessment.excerpt}</blockquote>}
     <Link className="inline-link" href={source}>{assessment.text_id ? "Open passage in source" : "Open saved source"}</Link>
     {assessment.reviewer_status && <div className="notice">
@@ -95,8 +99,9 @@ function AssessmentDetails({ path, projectId, assessment, title, currentVersion,
   </article>;
 }
 
-export function ClaimCheck({ projectId, selected, citations, currentVersion, onClose }: {
+export function ClaimCheck({ projectId, selected, citations, sources, currentVersion, onClose }: {
   projectId: string; selected: SelectedClaim | null; citations: Citation[]; currentVersion: number; onClose: () => void;
+  sources: Array<{ id: string; publicationStatus?: PublicationStatus }>;
 }) {
   const path = "/api/projects/" + projectId + "/claims";
   const sourceInput = useId();
@@ -164,6 +169,8 @@ export function ClaimCheck({ projectId, selected, citations, currentVersion, onC
         </select>
       </div>
       {source && <p className="badge neutral">{source.status === "verified" ? "Metadata verified" : "User-supplied reference"}</p>}
+      {source && <ClaimPublicationStatus projectId={projectId} sourceId={source.id}
+        status={sources.find(({ id }) => id === source.id)?.publicationStatus} />}
       <form className="search-form claim-passage-search" onSubmit={(event) => { event.preventDefault(); void run("find"); }}>
         <label className="field">Find a passage in this source
           <input type="search" required minLength={2} maxLength={220} value={query} onChange={(event) => setQuery(event.target.value)} />
@@ -195,6 +202,7 @@ export function ClaimCheck({ projectId, selected, citations, currentVersion, onC
       : <p role="status">Loading saved claim checks…</p>)}
     {!selected && assessments?.length === 0 && <p>No saved claim checks yet.</p>}
     {assessments?.map((entry) => <AssessmentDetails key={entry.id} projectId={projectId} path={path} assessment={entry}
+        status={sources.find(({ id }) => id === entry.source_id)?.publicationStatus}
       currentVersion={currentVersion} title={citations.find(({ id }) => id === entry.source_id)?.title ?? "Saved source"}
       onReviewed={(reviewed) => setAssessments((previous) => previous?.map((item) => item.id === reviewed.id ? reviewed : item) ?? [reviewed])} />)}
     {selected && assessments && <div className="dialog-actions">

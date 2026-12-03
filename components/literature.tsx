@@ -13,6 +13,7 @@ import { DuplicateReviewDetails } from "@/components/duplicate-review";
 import { SourceTextPanel } from "@/components/source-text-panel";
 import { EvidenceSearch } from "@/components/evidence-search";
 import { LiteratureMatrix } from "@/components/literature-matrix";
+import { PublicationStatusPanel } from "@/components/publication-status";
 
 const metadata = (source: DiscoveryRecord) => [
   source.authors.length > 3 ? source.authors[0] + " et al." : source.authors.join(", "),
@@ -180,6 +181,9 @@ export function Literature({ projectId, title, initialSources, initialSource, in
             {selectedSaved?.verification === "unresolved" && <p>{isManual ? "The draft labels this citation as user supplied."
               : crossrefOnly ? "Verification needs matching metadata from OpenAlex." : "There isn’t enough matching metadata to verify this reference."}</p>}
             {selectedSaved?.verification === "unavailable" && <p>{crossrefOnly ? "OpenAlex couldn’t complete the check." : "Crossref didn’t respond."} <button className="text-button inline-link" onClick={() => void save(entry)} disabled={saving}>{saving ? "Checking…" : "Retry verification"}</button></p>}
+            {selectedSaved && <PublicationStatusPanel key={selectedSaved.id} projectId={projectId} source={selectedSaved}
+              onChecked={(id, status) => setSaved((previous) =>
+                previous.map((item) => item.id === id ? { ...item, publicationStatus: status } : item))} />}
             {entry.doi && <a className="inline-link doi" href={"https://doi.org/" + entry.doi.split("/").map(encodeURIComponent).join("/")} target="_blank" rel="noreferrer"><ExternalLink size={16} aria-hidden="true" />{entry.doi}</a>}
             <div className="status-divider">
               <h3>Claim support</h3><span className="badge neutral"><Info size={15} aria-hidden="true" />Unassessed</span>

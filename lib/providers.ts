@@ -1,8 +1,10 @@
 import type { DiscoveryRecord, ReferenceRecord, SearchInput, Verification } from "./workflow.ts";
+import type { PublicationNotice, PublicationStatus } from "./publication-status.ts";
 
 type JsonObject = Record<string, unknown>;
-export type VerificationResult = { status: Verification; reference: ReferenceRecord | null };
-const fields = "id,display_name,doi,publication_year,authorships,primary_location,abstract_inverted_index";
+
+export type VerificationResult = { status: Verification; reference: ReferenceRecord | null; publicationStatus?: PublicationStatus };
+const fields = "id,display_name,doi,publication_year,authorships,primary_location,abstract_inverted_index,is_retracted";
 const workPattern = /^https:\/\/openalex\.org\/(W[1-9]\d{0,18})$/;
 
 function object(value: unknown): JsonObject {
@@ -74,6 +76,9 @@ export function toDiscoveryRecord(input: unknown, retrievedAt: string): Discover
     abstract: reconstructAbstract(work.abstract_inverted_index),
     url: id[0],
     retrievedAt,
+    ...(typeof work.is_retracted === "boolean" && {
+      publicationStatus: { openAlex: { checkedAt: retrievedAt, retracted: work.is_retracted } },
+    }),
   };
 }
 
@@ -224,6 +229,55 @@ async function crossrefWork(doi: string, signal?: AbortSignal) {
   return work;
 }
 
+const updateTypes: Readonly<Record<string, PublicationNotice["kind"] | undefined>> = {
+  correction: "correction", corrigendum: "correction", erratum: "correction",
+  retraction: "retraction", partial_retraction: "partial-retraction", "partial-retraction": "partial-retraction",
+  expression_of_concern: "expression-of-concern", "expression-of-concern": "expression-of-concern",
+  withdrawal: "withdrawal", reinstatement: "reinstatement",
+};
+
+export function crossrefPublicationStatus(doi: string, metadata: unknown, checkedAt: string): PublicationStatus | undefined {
+  const work = object(metadata);
+  if (normalizeDoi(work.DOI) !== doi || (work["updated-by"] !== undefined && !Array.isArray(work["updated-by"]))) return;
+  const notices = new Map<string, PublicationNotice>();
+  for (const entry of list(work["updated-by"]).slice(0, 30)) {
+    const update = object(entry);
+    const rawType = text(update.type, 80);
+    if (!rawType || !Object.hasOwn(updateTypes, rawType)) continue;
+    const kind = updateTypes[rawType];
+    if (!kind) continue;
+    const date = text(object(update.updated)["date-time"], 48)?.match(/^\d{4}-\d{2}-\d{2}(?=T|$)/)?.[0] ?? null;
+    const noticeDoi = normalizeDoi(update.DOI);
+    const link = noticeDoi === doi ? null : noticeDoi;
+    const origin = update.source === "retraction-watch" || update.source === "publisher" ? update.source : null;
+    const key = JSON.stringify([kind, link, date, origin]);
+    notices.set(key, { kind, doi: link, date, origin });
+  }
+  return { crossref: { checkedAt, notices: [...notices.values()] } };
+}
+
+export async function fetchPublicationStatus(record: Pick<DiscoveryRecord, "workId" | "doi">, signal: AbortSignal) {
+  const { workId, doi } = record;
+  const [open, crossref] = await Promise.allSettled([
+    workId ? getWork(workId, signal) : null,
+    doi ? crossrefWork(doi, signal) : null,
+  ]);
+  signal.throwIfAborted();
+  const work = open.status === "fulfilled" ? open.value : null;
+  const openAlexStatus = work && work.workId === workId && (!doi || !work.doi || work.doi === doi)
+    ? work.publicationStatus : undefined;
+  const crossrefStatus = doi && crossref.status === "fulfilled"
+    ? crossrefPublicationStatus(doi, crossref.value, new Date().toISOString()) : undefined;
+  return { status: { ...openAlexStatus, ...crossrefStatus },
+    incomplete: Boolean((workId && !openAlexStatus) || (doi && !crossrefStatus)) };
+}
+
+function verifyWithPublicationStatus(record: DiscoveryRecord, metadata: unknown): VerificationResult {
+  const result = assessMetadata(record, metadata);
+  const publicationStatus = record.doi ? crossrefPublicationStatus(record.doi, metadata, new Date().toISOString()) : undefined;
+  return publicationStatus ? { ...result, publicationStatus } : result;
+}
+
 function crossrefRecord(work: JsonObject, retrievedAt: string): DiscoveryRecord | null {
   const doi = normalizeDoi(work.DOI);
   const title = crossrefTitle(work);
@@ -278,7 +332,7 @@ export function mergeDiscoveryRecords(openAlex: DiscoveryRecord[], crossref: Dis
 export async function verifyWork(record: DiscoveryRecord, signal?: AbortSignal): Promise<VerificationResult> {
   if (!record.doi) return { status: "unresolved", reference: null };
   try {
-    return assessMetadata(record, await crossrefWork(record.doi, signal));
+    return verifyWithPublicationStatus(record, await crossrefWork(record.doi, signal));
   } catch {
     return { status: "unavailable", reference: null };
   }
@@ -295,19 +349,22 @@ export async function resolveDoi(doi: string, signal?: AbortSignal): Promise<{
   const retrievedAt = new Date().toISOString();
   const openRecord = openAlexWork.status === "fulfilled" ? toDiscoveryRecord(openAlexWork.value, retrievedAt) : null;
   const crossRecord = crossref.status === "fulfilled" ? crossref.value : null;
+  const statusFromCrossref = crossrefPublicationStatus(doi, crossRecord, retrievedAt);
 
   if (openRecord?.doi === doi) {
     const verification = crossref.status === "rejected"
       ? { status: "unavailable" as const, reference: null }
       : assessMetadata(openRecord, crossRecord);
-    return { record: openRecord, verification };
+    const record = statusFromCrossref
+      ? { ...openRecord, publicationStatus: { ...openRecord.publicationStatus, ...statusFromCrossref } } : openRecord;
+    return { record, verification };
   }
 
   const metadata = crossRecord && crossrefRecord(crossRecord, retrievedAt);
   if (metadata?.doi === doi) {
     const status = openRecord?.doi ? "conflict" : openAlexWork.status === "rejected" ? "unavailable" : "unresolved";
     return {
-      record: metadata,
+      record: { ...metadata, publicationStatus: statusFromCrossref },
       verification: { status, reference: null },
     };
   }

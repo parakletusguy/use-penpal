@@ -7,6 +7,7 @@ import { consentVersion } from "@/lib/workflow";
 import { canCiteSource, citationCounts } from "@/lib/citation-audit";
 import { getWork, resolveDoi, verifyWork, type VerificationResult } from "@/lib/providers";
 import { reserveDiscoveryAttempt } from "@/lib/discovery-search";
+import type { PublicationStatus } from "@/lib/publication-status";
 
 type Session = NonNullable<Awaited<ReturnType<typeof getSession>>>;
 const summaries = "id,title,pathway,mode,updated_at";
@@ -46,13 +47,14 @@ type SourceRow = {
   verification: Verification;
   reference: ReferenceRecord | null;
   verified_at: string | null;
+  publication_status: PublicationStatus | null;
 };
 
-const sourceColumns = "id,record,verification,reference,verified_at";
+const sourceColumns = "id,record,verification,reference,verified_at,publication_status";
 
 function toSource(row: SourceRow): SavedSource {
   return { ...row.record, id: row.id, verification: row.verification,
-    reference: row.reference, verifiedAt: row.verified_at };
+    reference: row.reference, verifiedAt: row.verified_at, publicationStatus: row.publication_status ?? undefined };
 }
 
 export async function listSources(session: Session, projectId: string) {
@@ -73,6 +75,16 @@ export function getSavedSource(session: Session, projectId: string, sourceId: st
   return lookupSource(session, projectId, "id", sourceId);
 }
 
+export async function recordPublicationStatus(session: Session, projectId: string, source: SavedSource, status: PublicationStatus) {
+  if (!status.crossref && !status.openAlex) return source.publicationStatus;
+  const { data, error } = await writer().rpc("record_research_source_publication_status", {
+    p_owner_id: session.id, p_project_id: projectId, p_source_id: source.id,
+    p_doi: source.doi, p_work_id: source.workId, p_status: status,
+  });
+  if (error) throw error;
+  return (data ?? undefined) as PublicationStatus | undefined;
+}
+
 function hashSourceKey(value: string) {
   return createHash("sha256").update(value).digest("hex");
 }
@@ -88,6 +100,13 @@ function sourceKey(record: DiscoveryRecord) {
 async function storeSource(session: Session, projectId: string, record: DiscoveryRecord,
   result: VerificationResult, duplicate: SavedSource | null, reviewedIds: string[] = []): Promise<SourceSaveResponse | null> {
   const key = sourceKey(record);
+  const { publicationStatus, ...sourceRecord } = record;
+  const checks = { ...publicationStatus, ...result.publicationStatus };
+  async function savedWithStatus(source: SavedSource) {
+    if (source.doi !== record.doi || source.workId !== record.workId) return { source };
+    const savedStatus = await recordPublicationStatus(session, projectId, source, checks);
+    return { source: { ...source, publicationStatus: savedStatus } };
+  }
   const change = {
     verification: result.status,
     reference: result.reference,
@@ -97,7 +116,7 @@ async function storeSource(session: Session, projectId: string, record: Discover
   if (duplicate) {
     const upgrade = (!duplicate.workId && record.workId !== null) || (!duplicate.doi && record.doi !== null);
     const update = writer().from("research_sources").update(upgrade
-      ? { ...change, record, provider_work_id: record.workId, source_key: key }
+      ? { ...change, record: sourceRecord, provider_work_id: record.workId, source_key: key }
       : change)
       .eq("owner_id", session.id).eq("project_id", projectId).eq("id", duplicate.id)
       .eq("source_key", sourceKey(duplicate)).eq("verification", duplicate.verification);
@@ -110,12 +129,12 @@ async function storeSource(session: Session, projectId: string, record: Discover
     }
     if (error) throw error;
     const source = data ? toSource(data as SourceRow) : await lookupSource(session, projectId, "source_key", key);
-    return source ? { source } : null;
+    return source ? savedWithStatus(source) : null;
   }
 
   type SaveResult = { source: SourceRow } | { candidates: DuplicateReview["candidates"] };
   const { data, error } = await writer().rpc("save_research_source", {
-    p_owner_id: session.id, p_project_id: projectId, p_source_key: key, p_record: record,
+    p_owner_id: session.id, p_project_id: projectId, p_source_key: key, p_record: sourceRecord,
     p_verification: result.status, p_reference: result.reference, p_reviewed_ids: reviewedIds,
   });
   if (error?.code === "23505") {
@@ -126,7 +145,7 @@ async function storeSource(session: Session, projectId: string, record: Discover
   if (error) throw error;
   const saved = data as SaveResult | null;
   if (!saved) return null;
-  if ("source" in saved) return { source: toSource(saved.source) };
+  if ("source" in saved) return savedWithStatus(toSource(saved.source));
   const { title, authors, year, publication, doi } = record;
   return { duplicateReview: { incoming: { title, authors, year, publication, doi }, candidates: saved.candidates } };
 }

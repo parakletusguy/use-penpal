@@ -50,6 +50,8 @@ test("research rows are visible only to their owner and verification is a server
   await pg.exec(await readFile(duplicateMigration, "utf8"));
   const sourceTexts = new URL("../supabase/migrations/20261203070413_project_source_texts.sql", import.meta.url);
   await pg.exec(await readFile(sourceTexts, "utf8"));
+  const publicationMigration = new URL("../supabase/migrations/20261203133931_research_source_publication_status.sql", import.meta.url);
+  await pg.exec(await readFile(publicationMigration, "utf8"));
   assert.deepEqual((await pg.query("select citation_style from public.research_projects")).rows, [{ citation_style: "apa" }]);
   await pg.exec("set role service_role");
   await assert.rejects(pg.query("update public.research_projects set citation_style = 'invented'"), /check constraint/);
@@ -71,6 +73,18 @@ test("research rows are visible only to their owner and verification is a server
   const upgrade = await pg.query("update public.research_sources set provider_work_id='W456', record=$2 where id=$1 returning id",
     [fallback.rows[0].id, { workId: "W456", doi: crossref.doi }]);
   assert.deepEqual(upgrade.rows, fallback.rows);
+  const recordPublication = "select public.record_research_source_publication_status($1,$2,$3,$4,$5,$6) as status";
+  const publicationArgs = [ALICE, PROJECT, fallback.rows[0].id, crossref.doi, "W456"];
+  const crossrefCheck = { crossref: { checkedAt: "2026-12-03T12:00:00.000Z", notices: [{ kind: "correction" }] } };
+  const openAlexCheck = { openAlex: { checkedAt: "2026-12-03T11:00:00.000Z", retracted: true } };
+  const olderCrossref = { crossref: { checkedAt: "2026-12-03T10:00:00.000Z", notices: [] } };
+  assert.deepEqual((await pg.query(recordPublication, [BOB, ...publicationArgs.slice(1), crossrefCheck])).rows, [{ status: null }]);
+  assert.deepEqual((await pg.query(recordPublication, [...publicationArgs.slice(0, -1), "W123", crossrefCheck])).rows, [{ status: null }]);
+  assert.deepEqual((await pg.query(recordPublication, [...publicationArgs, crossrefCheck])).rows, [{ status: crossrefCheck }]);
+  assert.deepEqual((await pg.query(recordPublication, [...publicationArgs, openAlexCheck])).rows,
+    [{ status: { ...crossrefCheck, ...openAlexCheck } }]);
+  assert.deepEqual((await pg.query(recordPublication, [...publicationArgs, olderCrossref])).rows,
+    [{ status: { ...crossrefCheck, ...openAlexCheck } }]);
   const manual = { provider: "manual", title: "Community finance survey", workId: null, doi: null, manualType: "report" };
   const addedManual = await pg.query<{ id: string }>(metadataInsert, [PROJECT, ALICE, "e", manual]);
   await assert.rejects(pg.query(metadataInsert, [PROJECT, BOB, "f", manual]), /foreign key/);
@@ -203,6 +217,8 @@ test("research rows are visible only to their owner and verification is a server
     [{ attempts: 1 }]);
 
   await pg.exec("set role authenticated");
+  await assert.rejects(pg.query(recordPublication, [...publicationArgs, crossrefCheck]), /permission denied/);
+  await assert.rejects(pg.query("update public.research_sources set publication_status = '{}'"), /permission denied/);
   await pg.query("select set_config('request.jwt.claim.sub', $1, false)", [ALICE]);
   assert.deepEqual((await pg.query("select status from public.research_source_link_checks")).rows, [{ status: "missing" }]);
   await assert.rejects(pg.query(recordLink, [PROJECT, ALICE, "[]"]), /permission denied/);

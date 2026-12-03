@@ -1,16 +1,17 @@
 import type { Draft, SavedSource } from "./workflow.ts";
+import { summarizePublicationStatus } from "./publication-status.ts";
 
 export type AuditSource = Pick<SavedSource, "id" | "title" | "authors" | "year" | "publication" |
-  "provider" | "manualType" | "doi" | "verification" | "reference">;
+  "provider" | "manualType" | "doi" | "verification" | "reference" | "publicationStatus">;
 export function toAuditSource(source: SavedSource): AuditSource {
-  const { id, title, authors, year, publication, provider, manualType, doi, verification, reference } = source;
-  return { id, title, authors, year, publication, provider, manualType, doi, verification, reference };
+  const { id, title, authors, year, publication, provider, manualType, doi, verification, reference, publicationStatus } = source;
+  return { id, title, authors, year, publication, provider, manualType, doi, verification, reference, publicationStatus };
 }
 export type DoiCheck = { source_id: string; doi: string; status: "available" | "missing"; checked_at: string };
 export type CitationLocation = { paragraph: number; offset: number; ordinal: number };
 export type AuditIssue = {
   key: string;
-  kind: "orphan" | "unverified" | "duplicate-citation" | "unused" | "duplicate-reference" | "missing-fields" | "stale-link";
+  kind: "orphan" | "unverified" | "duplicate-citation" | "unused" | "duplicate-reference" | "missing-fields" | "stale-link" | "publication-status";
   title: string;
   detail: string;
   fix: string;
@@ -99,6 +100,12 @@ export function auditCitations(draft: Draft, sources: AuditSource[], checked: Do
       });
       continue;
     }
+    const publication = summarizePublicationStatus(source.publicationStatus);
+    if (publication.warning) issues.push({
+      key: source.id + ":publication-status", kind: "publication-status", title: publication.label,
+      detail: "A provider reported an update to this source after publication.",
+      fix: "Review the notice and check each claim that relies on this source.", severity: "review", source,
+    });
     const type = source.reference?.type ?? source.manualType;
     const fields = [
       !(source.reference?.title ?? source.title).trim() && "title",

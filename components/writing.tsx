@@ -317,7 +317,7 @@ export function Writing({ id, title, heading, document, version, initialCitation
         <aside className="panel etta-desktop"><EttaHeading />{ettaBody}</aside>
       </div>
       {etta && <Modal title={<><EttaAvatar size={32} />Ask Etta</>} onClose={() => setEtta(false)}>{ettaBody}</Modal>}
-      {claimCheck && <ClaimCheck projectId={id} selected={claimCheck.selection} citations={citations}
+      {claimCheck && <ClaimCheck projectId={id} selected={claimCheck.selection} citations={citations} sources={auditSources}
         currentVersion={savedRevision} onClose={() => setClaimCheck(null)} />}
       {auditDraft && <CitationAudit projectId={id} draft={auditDraft} sources={auditSources} saved={status === "saved"}
         onJump={jumpToCitation} onClose={() => setAuditDraft(null)} />}
