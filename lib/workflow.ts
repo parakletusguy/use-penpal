@@ -119,6 +119,7 @@ export type SourceTextSummary = {
 };
 
 export const evidenceQuery = z.string().trim().min(2).max(220);
+export const evidenceSearchInput = z.object({ query: evidenceQuery, includeMeaning: z.boolean().optional() });
 export const evidencePassageNumber = z.string().regex(/^[1-9]\d{0,5}$/).transform(Number);
 export type EvidencePassage = { text_id: string; passage_no: number; body: string };
 export type EvidenceResult = EvidencePassage & {
@@ -127,6 +128,8 @@ export type EvidenceResult = EvidencePassage & {
   locator: string;
   kind: SourceTextSummary["kind"];
 };
+export type EvidenceHit = EvidenceResult & { match: "keyword" | "meaning" | "both" };
+export type MeaningCoverage = "off" | "complete" | "partial" | "unavailable" | "limited";
 
 const marks = z.array(z.strictObject({ type: z.enum(["bold", "italic"]) })).max(2);
 const inlineNode = z.discriminatedUnion("type", [

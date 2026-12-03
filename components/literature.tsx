@@ -34,9 +34,9 @@ function selectOptions(label: string, options: [string, string][], value: string
   </label>;
 }
 
-export function Literature({ projectId, title, initialSources, initialSource, initialPassage }: {
+export function Literature({ projectId, title, initialSources, initialSource, initialPassage, meaningAvailable }: {
   projectId: string; title: string; initialSources: SavedSource[]; initialSource?: SavedSource;
-  initialPassage?: EvidencePassage | null;
+  initialPassage?: EvidencePassage | null; meaningAvailable: boolean;
 }) {
   const discovery = useDiscovery(projectId, title);
   const { input, job, lastSuccess, action, failure, pending } = discovery;
@@ -298,7 +298,7 @@ export function Literature({ projectId, title, initialSources, initialSource, in
           )}
         </>
       )}
-      {tab === "evidence" ? <EvidenceSearch projectId={projectId} /> : <div className="split">
+      {tab === "evidence" ? <EvidenceSearch projectId={projectId} meaningAvailable={meaningAvailable} /> : <div className="split">
         <div className="source-list">
           {tab === "find" && coverage && !previousResults && (
             <div className={"notice" + (coverageLimited ? " warning" : "")} role="status">

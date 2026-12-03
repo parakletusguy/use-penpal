@@ -36,7 +36,8 @@ export default async function Workspace({ params, searchParams }: Props) {
         <WorkspaceNav projectId={id} view={view} />
         <main className="workspace-main">
           {view === "literature" ? <Literature key={[id, selected?.id, search.text, search.passage].join(":")} projectId={id}
-            title={project.title} initialSources={sources} initialSource={selected} initialPassage={initialPassage} />
+            title={project.title} initialSources={sources} initialSource={selected} initialPassage={initialPassage}
+            meaningAvailable={Boolean(process.env.OPENAI_API_KEY)} />
             : view === "write" ? <Writing key={id} id={id} title={project.title} heading={currentPathway.heading}
               document={project.draft} version={project.draft_version} initialCitationStyle={project.citation_style}
               citationOptions={formatCitationStyles(sources)} />

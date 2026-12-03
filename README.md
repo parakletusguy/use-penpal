@@ -22,6 +22,8 @@ Open a saved source and choose **Attach text** to paste an excerpt or full text,
 
 The **Evidence** tab ranks keyword matches in text attached to the current project. Results show the exact passage, its source, and its locator. Each result opens the same passage in source detail. Search runs inside Postgres, and removing an attachment removes its indexed passages.
 
+To enable **Include matches by meaning** in a development environment, configure the server-only `OPENAI_API_KEY` and apply the pgvector migration. Each opted-in search sends its query and up to 24 passages that still need embeddings to OpenAI. The project keeps those embeddings for later searches and deletes them with their passages. Keyword results remain available when meaning search fails or its allowance is reached. The current semantic search allowance is 60 attempts per account per UTC day, with 10 seconds between attempts.
+
 ## Verify
 
 `npm test` exercises provider metadata and citation formatting, tracking of citation IDs, and owner isolation using the migration in embedded Postgres. Run `npm run lint`, `npm run typecheck`, and `npm run build` for application checks.

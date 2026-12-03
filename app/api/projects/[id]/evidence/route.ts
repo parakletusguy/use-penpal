@@ -1,10 +1,12 @@
 import { NextResponse } from "next/server";
-import { findEvidence } from "@/lib/evidence";
+import { findEvidence, searchEvidenceByMeaning } from "@/lib/evidence";
+import { rankEvidence } from "@/lib/evidence-ranking";
 import { ownsProject } from "@/lib/repository";
 import { getSession } from "@/lib/supabase";
-import { evidenceQuery, projectIdSchema } from "@/lib/workflow";
+import { evidenceSearchInput, projectIdSchema } from "@/lib/workflow";
 
 type Context = { params: Promise<{ id: string }> };
+export const maxDuration = 25;
 const headers = { "Cache-Control": "private, no-store" };
 const fail = (error: string, status: number) => NextResponse.json({ error }, { status, headers });
 
@@ -21,12 +23,18 @@ export async function POST(request: Request, context: Context) {
     if (!await ownsProject(session, id)) return fail("Project not found.", 404);
     const raw = await request.text();
     if (raw.length > 2000) return fail("Enter up to 220 characters.", 413);
-    let input: { query?: unknown } | null;
+    let input: unknown;
     try { input = JSON.parse(raw); }
     catch { input = null; }
-    const query = evidenceQuery.safeParse(input?.query);
-    if (!query.success) return fail("Enter 2–220 characters to search.", 400);
-    return NextResponse.json({ results: await findEvidence(session, id, query.data) }, { headers });
+    const search = evidenceSearchInput.safeParse(input);
+    if (!search.success) return fail("Enter 2–220 characters and check your search options.", 400);
+    const { query, includeMeaning } = search.data;
+    const [keyword, meaning] = await Promise.all([
+      findEvidence(session, id, query),
+      includeMeaning ? searchEvidenceByMeaning(session, id, query, request.signal) : null,
+    ]);
+    return NextResponse.json({ results: rankEvidence(keyword, meaning?.results ?? []),
+      meaningCoverage: meaning?.coverage ?? "off" }, { headers });
   } catch {
     return fail("We couldn’t search the attached text. Try again.", 503);
   }
