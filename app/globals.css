@@ -211,6 +211,13 @@ p.search-permission { color: var(--muted); font-size: .9rem; }
 .synthesis-theme { border-top: 1px solid var(--line); padding-top: .75rem; margin-top: .75rem; }
 .synthesis-theme h4 { margin: 0 0 .35rem; }
 .synthesis-excerpt .inline-link { margin-top: .5rem; }
+.claim-assessment { margin-top: .85rem; overflow-wrap: anywhere; }
+.claim-assessment > .inline-link { margin: .6rem 0; }
+.claim-assessment > .badges { margin: .65rem 0; }
+.claim-assessment > .button { margin-left: .5rem; }
+.claim-assessment .notice { margin: .6rem 0; }
+.claim-review-form { margin-top: .6rem; }
+.claim-passage-search > .button { align-self: end; }
 .matrix-scroll { overflow-x: auto; }
 .matrix-table { border-collapse: separate; border-spacing: 0; width: 100%; min-width: 65rem; overflow-wrap: anywhere; }
 .matrix-table th, .matrix-table td {

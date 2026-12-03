@@ -1,0 +1,205 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { requestJson } from "@/lib/api-client";
+import { claimAccessLabels, claimConsent, claimLabels, claimStatuses, type ClaimAssessment, type ClaimSpan,
+  type ClaimStatus } from "@/lib/claims";
+import { passagePath, sourcePath, type EvidenceResult } from "@/lib/workflow";
+import { Modal } from "@/components/primitives";
+
+export type SelectedClaim = { text: string; span: ClaimSpan; sourceIds: string[]; version: number };
+type Citation = { id: string; title: string; status: "verified" | "user-supplied" };
+
+function post<T>(path: string, input: object, signal: AbortSignal) {
+  return requestJson<T>(path, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal,
+  });
+}
+
+function AssessmentDetails({ path, projectId, assessment, title, currentVersion, onReviewed }: {
+  path: string; projectId: string; assessment: ClaimAssessment; title: string; currentVersion: number;
+  onReviewed: (entry: ClaimAssessment) => void;
+}) {
+  const id = useId();
+  const [correcting, setCorrecting] = useState(false);
+  const [review, setReview] = useState<ClaimStatus>(assessment.reviewer_status ?? assessment.status);
+  const [note, setNote] = useState(assessment.reviewer_note ?? "");
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const active = useRef<AbortController | null>(null);
+  useEffect(() => () => active.current?.abort(), []);
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setPending(true);
+    setError("");
+    try {
+      const result = await post<{ assessment: ClaimAssessment }>(path, {
+        action: "review", id: assessment.id, version: assessment.review_version, status: review, note,
+      }, controller.signal);
+      if (!controller.signal.aborted) {
+        onReviewed(result.assessment);
+        setCorrecting(false);
+      }
+    } catch (failure) {
+      if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Could not save the review.");
+    } finally {
+      active.current = null;
+      if (!controller.signal.aborted) setPending(false);
+    }
+  }
+
+  const source = assessment.text_id && assessment.passage_no
+    ? passagePath(projectId, { source_id: assessment.source_id, text_id: assessment.text_id, passage_no: assessment.passage_no })
+    : sourcePath(projectId, assessment.source_id);
+
+  return <article className="panel detail-panel claim-assessment">
+    <h3>{title}</h3>
+    <p>Revision {assessment.draft_version + 1} · Paragraph {assessment.paragraph_no + 1}</p>
+    {assessment.draft_version !== currentVersion && <p className="badge warning">Earlier draft revision</p>}
+    <blockquote className="supplied-text-body">{assessment.claim}</blockquote>
+    <div className="badges">
+      <span className={"badge " + (assessment.status === "supported" ? "success" : assessment.status === "not-assessed" ? "neutral" : "warning")}>
+        Etta assessment · {claimLabels[assessment.status]}
+      </span>
+      <span className="badge neutral">{claimAccessLabels[assessment.evidence_access]}</span>
+    </div>
+    <p>{assessment.rationale}</p>
+    {assessment.excerpt && <blockquote className="supplied-text-body">{assessment.excerpt}</blockquote>}
+    <Link className="inline-link" href={source}>{assessment.text_id ? "Open passage in source" : "Open saved source"}</Link>
+    {assessment.reviewer_status && <div className="notice">
+      <p><strong>Researcher review · {claimLabels[assessment.reviewer_status]}</strong></p>
+      <p>{assessment.reviewer_note}</p>
+    </div>}
+    {correcting ? <form className="form-stack claim-review-form" onSubmit={(event) => void save(event)}>
+      <div className="field">
+        <label htmlFor={id + "-status"}>Review status</label>
+        <select id={id + "-status"} disabled={pending} value={review} onChange={(event) => setReview(event.target.value as ClaimStatus)}>
+          {claimStatuses.filter((value) => assessment.evidence_access !== "metadata-only" || value === "unsupported" || value === "not-assessed")
+            .map((value) => <option key={value} value={value}>{claimLabels[value]}</option>)}
+        </select>
+      </div>
+      <label className="field">Reason for your review
+        <textarea required maxLength={500} rows={3} disabled={pending} value={note} onChange={(event) => setNote(event.target.value)} />
+      </label>
+      {error && <p className="notice warning" role="alert">{error}</p>}
+      <div className="dialog-actions">
+        <button className="button secondary" type="button" disabled={pending} onClick={() => setCorrecting(false)}>Cancel review</button>
+        <button className="button primary" type="submit" disabled={pending}>{pending ? "Saving…" : "Save review"}</button>
+      </div>
+    </form> : <button type="button" className="button secondary" onClick={() => setCorrecting(true)}>Review assessment</button>}
+  </article>;
+}
+
+export function ClaimCheck({ projectId, selected, citations, currentVersion, onClose }: {
+  projectId: string; selected: SelectedClaim | null; citations: Citation[]; currentVersion: number; onClose: () => void;
+}) {
+  const path = "/api/projects/" + projectId + "/claims";
+  const sourceInput = useId();
+  const [sourceId, setSourceId] = useState(selected?.sourceIds[0] ?? "");
+  const [query, setQuery] = useState("");
+  const [passages, setPassages] = useState<EvidenceResult[] | null>(null);
+  const [passage, setPassage] = useState<EvidenceResult | null>(null);
+  const [assessments, setAssessments] = useState<ClaimAssessment[] | null>(null);
+  const [pending, setPending] = useState<"find" | "assess" | null>(null);
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const active = useRef<AbortController | null>(null);
+  const last = useRef<{ key: string; id: string } | null>(null);
+  useEffect(() => () => active.current?.abort(), []);
+  useEffect(() => {
+    if (selected) return;
+    const controller = new AbortController();
+    void requestJson<{ assessments: ClaimAssessment[] }>(path, { signal: controller.signal }).then((result) => {
+      if (!controller.signal.aborted) setAssessments(result.assessments);
+    }).catch((failure: unknown) => {
+      if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Could not load saved claim checks.");
+    });
+    return () => controller.abort();
+  }, [selected, path, attempt]);
+
+  async function run(operation: "find" | "assess") {
+    if (!selected || active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setPending(operation);
+    setError("");
+    try {
+      if (operation === "find") {
+        const result = await post<{ passages: EvidenceResult[] }>(path, { action: "find-passage", sourceId, query }, controller.signal);
+        if (!controller.signal.aborted) setPassages(result.passages);
+      } else {
+        const evidence = passage && { text_id: passage.text_id, passage_no: passage.passage_no };
+        const key = JSON.stringify([sourceId, evidence]);
+        const id = last.current?.key === key ? last.current.id : crypto.randomUUID();
+        last.current = { id, key };
+        const result = await post<{ assessment: ClaimAssessment }>(path, {
+          action: "assess", id, sourceId, draftVersion: selected.version,
+          span: selected.span, passage: evidence, consent: claimConsent,
+        }, controller.signal);
+        if (!controller.signal.aborted) setAssessments([result.assessment]);
+      }
+    } catch (failure) {
+      if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Could not check this claim.");
+    } finally {
+      active.current = null;
+      if (!controller.signal.aborted) setPending(null);
+    }
+  }
+
+  const source = citations.find(({ id }) => id === sourceId);
+  return <Modal title={selected ? "Check claim support" : "Saved claim checks"} onClose={onClose}>
+    {selected && !assessments && <div className="form-stack">
+      <blockquote className="supplied-text-body">{selected.text}</blockquote>
+      <div className="field">
+        <label htmlFor={sourceInput}>Cited source</label>
+        <select id={sourceInput} value={sourceId} disabled={Boolean(pending)} onChange={(event) => {
+          setSourceId(event.target.value); setPassage(null); setPassages(null); setAssessments(null); setError("");
+        }}>
+          {citations.filter(({ id }) => selected.sourceIds.includes(id)).map(({ id, title }) => <option key={id} value={id}>{title}</option>)}
+        </select>
+      </div>
+      {source && <p className="badge neutral">{source.status === "verified" ? "Metadata verified" : "User-supplied reference"}</p>}
+      <form className="search-form claim-passage-search" onSubmit={(event) => { event.preventDefault(); void run("find"); }}>
+        <label className="field">Find a passage in this source
+          <input type="search" required minLength={2} maxLength={220} value={query} onChange={(event) => setQuery(event.target.value)} />
+        </label>
+        <button className="button secondary" type="submit" disabled={Boolean(pending)}>{pending === "find" ? "Finding…" : "Find passage"}</button>
+      </form>
+      {passages?.length === 0 && <p role="status">No matching attached passages.</p>}
+      {passages && passages.length > 0 && <ul className="evidence-results">
+        {passages.map((item) => <li key={item.text_id + ":" + item.passage_no} className="panel detail-panel">
+          <p>{item.locator} · Passage {item.passage_no}</p>
+          <blockquote className="supplied-text-body">{item.body}</blockquote>
+          <button type="button" className="button secondary" disabled={Boolean(pending)} onClick={() => {
+            setPassage(item); setPassages(null); setAssessments(null);
+          }}>Use passage {item.passage_no}</button>
+        </li>)}
+      </ul>}
+      {passage ? <p>{passage.locator} · Passage {passage.passage_no}{" "}
+        <button type="button" className="text-button inline-link" disabled={Boolean(pending)}
+          onClick={() => { setPassage(null); setAssessments(null); }}>Use available abstract</button></p>
+        : <p>Etta will use the source abstract if available. Choose a passage above to check against attached text.</p>}
+      <p>Send the selected claim and available evidence to OpenAI for assessment.</p>
+      <button className="button primary" type="button" disabled={Boolean(pending)} onClick={() => void run("assess")}>
+        {pending === "assess" ? "Checking support…" : "Send claim and check support"}
+      </button>
+    </div>}
+    {error && <p className="notice warning" role="alert">{error}</p>}
+    {!selected && assessments === null && (error
+      ? <button type="button" className="button secondary" onClick={() => { setError(""); setAttempt((value) => value + 1); }}>Retry</button>
+      : <p role="status">Loading saved claim checks…</p>)}
+    {!selected && assessments?.length === 0 && <p>No saved claim checks yet.</p>}
+    {assessments?.map((entry) => <AssessmentDetails key={entry.id} projectId={projectId} path={path} assessment={entry}
+      currentVersion={currentVersion} title={citations.find(({ id }) => id === entry.source_id)?.title ?? "Saved source"}
+      onReviewed={(reviewed) => setAssessments((previous) => previous?.map((item) => item.id === reviewed.id ? reviewed : item) ?? [reviewed])} />)}
+    {selected && assessments && <div className="dialog-actions">
+      <button className="button secondary" type="button" onClick={() => setAssessments(null)}>Check another passage</button>
+      <button className="button primary" type="button" onClick={onClose}>Done</button>
+    </div>}
+  </Modal>;
+}

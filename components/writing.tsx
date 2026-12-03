@@ -5,12 +5,14 @@ import { useMemo, useRef, useState } from "react";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import { Node, type JSONContent } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
-import { Bold, BookOpen, Check, Italic, Quote, Save } from "lucide-react";
+import { Bold, BookOpen, Check, Italic, Quote, Save, SearchCheck } from "lucide-react";
 import type { CitationOption } from "@/lib/citations";
 import { projectRequest } from "@/lib/api-client";
+import { readClaimSpan } from "@/lib/claims";
 import { citationStyleLabels, citedSourceIds, defaultCitationStyle, draftSchema,
   projectPath, sourcePath, type CitationStyle, type Draft } from "@/lib/workflow";
 import { CitationStyleSelect, EttaAvatar, EttaHeading, Modal, UserSuppliedBadge, VerificationBadge } from "@/components/primitives";
+import { ClaimCheck, type SelectedClaim } from "@/components/claim-check";
 
 const format = StarterKit.configure({
   blockquote: false, bulletList: false, code: false, codeBlock: false,
@@ -99,6 +101,8 @@ export function Writing({ id, title, heading, document, version, initialCitation
   const [status, setStatus] = useState<"saved" | "changed" | "saving" | "failed">("saved");
   const [message, setMessage] = useState("");
   const [picker, setPicker] = useState(false);
+  const [claimCheck, setClaimCheck] = useState<{ selection: SelectedClaim | null } | null>(null);
+  const [savedRevision, setSavedRevision] = useState(version);
   const [etta, setEtta] = useState(false);
   const [filter, setFilter] = useState("");
   const [citationStyle, setCitationStyle] = useState(initialCitationStyle);
@@ -151,6 +155,7 @@ export function Writing({ id, title, heading, document, version, initialCitation
         document: current, version: draftVersion.current, citationStyle: nextStyle,
       });
       draftVersion.current = response.version;
+      setSavedRevision(response.version);
       if (nextStyle !== citationStyle) {
         presentation.setStyle(nextStyle);
         setCitationStyle(nextStyle);
@@ -169,6 +174,30 @@ export function Writing({ id, title, heading, document, version, initialCitation
     cursor.current = editor.state.selection.to;
     setFilter("");
     setPicker(true);
+  }
+
+  function openClaimCheck() {
+    if (!editor) return;
+    if (status !== "saved") {
+      setMessage("Save the draft before checking a claim.");
+      return;
+    }
+    const { $from, $to, empty } = editor.state.selection;
+    const paragraph = $from.index(0);
+    if (empty || $from.depth !== 1 || $to.depth !== 1 || $to.index(0) !== paragraph) {
+      setMessage("Select a statement from one paragraph to check its support.");
+      return;
+    }
+    const parsed = draftSchema.safeParse(editor.getJSON());
+    const span = { paragraph, from: $from.parentOffset, to: $to.parentOffset };
+    const selected = parsed.success ? readClaimSpan(parsed.data, span) : null;
+    const sourceIds = selected?.sources.filter((sourceId) => options.has(sourceId));
+    if (!selected || !sourceIds?.length) {
+      setMessage("Select claim text from a paragraph with a saved citation.");
+      return;
+    }
+    setMessage("");
+    setClaimCheck({ selection: { text: selected.text, span, sourceIds, version: draftVersion.current } });
   }
 
   function insertCitation() {
@@ -223,6 +252,10 @@ export function Writing({ id, title, heading, document, version, initialCitation
             <button className="button mint" type="button" disabled={!editor || status === "saving"} onClick={openPicker}>
               <Quote size={18} aria-hidden="true" />Insert citation
             </button>
+            <button className="button secondary" type="button" disabled={!editor || status === "saving"}
+              onMouseDown={(event) => event.preventDefault()} onClick={openClaimCheck}>
+              <SearchCheck size={17} aria-hidden="true" />Check claim
+            </button>
             <button className="icon-button etta-mobile" type="button" aria-label="Ask Etta" onClick={() => setEtta(true)}><EttaAvatar /></button>
           </div>
           <article className="panel manuscript">
@@ -247,12 +280,14 @@ export function Writing({ id, title, heading, document, version, initialCitation
               {status === "saved" && <Check size={15} aria-hidden="true" />}
               {{ saved: "Saved", changed: "Unsaved changes", saving: "Saving…", failed: "Draft needs saving" }[status]}
             </span>
-            {used.length > 0 && <span className="badge neutral">Claim support unassessed</span>}
+            <button className="text-button inline-link" type="button" onClick={() => setClaimCheck({ selection: null })}>Saved claim checks</button>
           </div>
         </div>
         <aside className="panel etta-desktop"><EttaHeading />{ettaBody}</aside>
       </div>
       {etta && <Modal title={<><EttaAvatar size={32} />Ask Etta</>} onClose={() => setEtta(false)}>{ettaBody}</Modal>}
+      {claimCheck && <ClaimCheck projectId={id} selected={claimCheck.selection} citations={citations}
+        currentVersion={savedRevision} onClose={() => setClaimCheck(null)} />}
       {picker && (
         <Modal title="Insert citation" onClose={() => setPicker(false)}>
           {citations.length ? (

@@ -61,11 +61,15 @@ export async function listSources(session: Session, projectId: string) {
   return (data as SourceRow[]).map(toSource);
 }
 
-async function lookupSource(session: Session, projectId: string, field: "provider_work_id" | "source_key", value: string) {
+async function lookupSource(session: Session, projectId: string, field: "id" | "provider_work_id" | "source_key", value: string) {
   const { data, error } = await session.client.from("research_sources").select(sourceColumns)
     .eq("owner_id", session.id).eq("project_id", projectId).eq(field, value).maybeSingle();
   if (error) throw error;
   return data ? toSource(data as SourceRow) : null;
+}
+
+export function getSavedSource(session: Session, projectId: string, sourceId: string) {
+  return lookupSource(session, projectId, "id", sourceId);
 }
 
 function hashSourceKey(value: string) {

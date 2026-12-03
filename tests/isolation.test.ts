@@ -108,6 +108,8 @@ test("research rows are visible only to their owner and verification is a server
   await pg.exec(await readFile(semanticMigration, "utf8"));
   const matrixMigration = new URL("../supabase/migrations/20261203120840_literature_matrix.sql", import.meta.url);
   await pg.exec(await readFile(matrixMigration, "utf8"));
+  const claimMigration = new URL("../supabase/migrations/20261203130720_claim_assessments.sql", import.meta.url);
+  await pg.exec(await readFile(claimMigration, "utf8"));
   await pg.exec("set role service_role");
   const laterBody = "Prior methodology. ".repeat(75) + "\nRural borrowing increased in the second district.";
   const laterText = (await pg.query<{ id: string }>(attach, [first.source.id, PROJECT, ALICE, laterBody, "CC BY 4.0"])).rows[0];
@@ -126,6 +128,20 @@ test("research rows are visible only to their owner and verification is a server
   await assert.rejects(pg.query(writeField, [PROJECT, ALICE, separate.source.id, text.id]), /foreign key/);
   await assert.rejects(pg.query(writeField, [PROJECT, BOB, first.source.id, text.id]), /foreign key/);
   await pg.query(writeField, [PROJECT, ALICE, first.source.id, text.id]);
+  const assess = `insert into public.research_claim_assessments
+    (id,owner_id,project_id,source_id,draft_version,paragraph_no,span_start,span_end,claim,text_id,passage_no,
+     evidence_access,status,rationale,excerpt,model,assessment_version)
+    values (gen_random_uuid(),$1,$2,$3,2,0,0,20,'The attachment records evidence.',$4,1,
+    'excerpt','partial','Check the scope.','Project evidence','fixture-model','claim-support-v1') returning id`;
+  const check = (await pg.query<{ id: string }>(assess, [ALICE, PROJECT, first.source.id, text.id])).rows[0];
+  await assert.rejects(pg.query(assess, [ALICE, PROJECT, separate.source.id, text.id]), /foreign key/);
+  await assert.rejects(pg.query(assess, [BOB, PROJECT, first.source.id, text.id]), /foreign key/);
+  await assert.rejects(pg.query("update public.research_claim_assessments set status='supported'"), /permission denied/);
+  const reviewCheck = `update public.research_claim_assessments set reviewer_status='unsupported',
+    reviewer_note='The scope differs.', reviewed_at=now(), review_version=1
+    where id=$1 and review_version=0 returning status, reviewer_status`;
+  assert.deepEqual((await pg.query(reviewCheck, [check.id])).rows, [{ status: "partial", reviewer_status: "unsupported" }]);
+  assert.deepEqual((await pg.query(reviewCheck, [check.id])).rows, []);
   await assert.rejects(pg.query("update public.research_matrix_fields set status = 'not-reported'"), /check constraint/);
   const updateField = "update public.research_matrix_fields set detail='Corrected detail', version=2 where version=1 returning version";
   assert.deepEqual((await pg.query(updateField)).rows, [{ version: 2 }]);
@@ -178,6 +194,9 @@ test("research rows are visible only to their owner and verification is a server
 
   await pg.exec("set role authenticated");
   await pg.query("select set_config('request.jwt.claim.sub', $1, false)", [ALICE]);
+  assert.deepEqual((await pg.query("select draft_version, evidence_access, status, reviewer_status from public.research_claim_assessments")).rows,
+    [{ draft_version: 2, evidence_access: "excerpt", status: "partial", reviewer_status: "unsupported" }]);
+  await assert.rejects(pg.query(reviewCheck, [check.id]), /permission denied/);
   const evidence = "select source_id, text_id, passage_no, locator, kind, body from public.find_research_evidence($1, $2)";
   assert.deepEqual((await pg.query(evidence, [PROJECT, "attachment boundaries"])).rows, [{
     source_id: first.source.id, text_id: text.id, passage_no: 1, locator: "Results, page 6", kind: "excerpt", body,
@@ -219,6 +238,7 @@ test("research rows are visible only to their owner and verification is a server
   await assert.rejects(pg.query(claim, [JOB, ALICE]), /permission denied/);
 
   await pg.query("select set_config('request.jwt.claim.sub', $1, false)", [BOB]);
+  assert.deepEqual((await pg.query("select claim from public.research_claim_assessments")).rows, []);
   assert.deepEqual((await pg.query("select detail from public.research_matrix_fields")).rows, []);
   assert.deepEqual((await pg.query(meaning, [PROJECT, model, embedding])).rows, []);
   assert.deepEqual((await pg.query(evidence, [PROJECT, "attachment"])).rows, []);
@@ -234,6 +254,7 @@ test("research rows are visible only to their owner and verification is a server
   assert.equal((await pg.query("select id from public.research_discovery_jobs")).rows.length, 0);
 
   await pg.exec("set role anon");
+  await assert.rejects(pg.query("select claim from public.research_claim_assessments"), /permission denied/);
   await assert.rejects(pg.query("select detail from public.research_matrix_fields"), /permission denied/);
   await assert.rejects(pg.query(meaning, [PROJECT, model, embedding]), /permission denied/);
   await assert.rejects(pg.query(evidence, [PROJECT, "attachment"]), /permission denied/);
@@ -243,6 +264,7 @@ test("research rows are visible only to their owner and verification is a server
   await assert.rejects(pg.query(reserve, [ALICE]), /permission denied/);
   await pg.exec("set role service_role");
   await pg.query("delete from public.research_source_texts where id = $1", [text.id]);
+  assert.deepEqual((await pg.query("select claim from public.research_claim_assessments")).rows, []);
   assert.equal((await pg.query("select id from public.research_sources where id = $1", [first.source.id])).rows.length, 1);
   assert.deepEqual((await pg.query("select passage_no from public.research_evidence_passages where text_id = $1", [text.id])).rows, []);
   assert.deepEqual((await pg.query("select detail, text_id, passage_no from public.research_matrix_fields")).rows,
