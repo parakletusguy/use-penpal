@@ -34,6 +34,8 @@ New projects start with an editable chapter outline for their pathway and study 
 
 Open **Research profile** from the project overview to record the topic, research problem, questions, objectives, methods, population, variables, key terms, document rules, hypotheses where applicable, and the current data stage. Canonical changes create a profile revision. Relevant changes flag manuscript sections, citations and claims, or the analysis plan for review. Marking an area reviewed closes that flag for the version you examined. The project’s working title supplies the starting topic. Data stage stays **Unknown** until you record it.
 
+Use **Manage project** in **Your projects** to rename, duplicate, archive, or move a project to Trash. Archived projects remain openable from **Archived**. Restore items from **Trash** to open them. A duplicate is a private copy of the saved draft, source library, evidence, and research profile with its own revision history.
+
 Under **Document requirements**, upload a programme guide or journal instructions and cite the rule’s page or section. Apply the rule to the entire manuscript or an outline section. Saved profile revisions retain earlier wording and links to the original private files.
 
 **Citation audit** shows unresolved citations, adjacent repeats, possible duplicate references, incomplete bibliography fields, and unused saved references. It links to the affected citation or source. Existing unresolved citations stay in the draft with warnings during subsequent saves. **Check DOI links** checks cited identifiers in the saved revision against the DOI resolver and saves definitive results. PenPal leaves publisher and other site links untested.

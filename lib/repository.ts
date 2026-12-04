@@ -8,28 +8,31 @@ import { getWork, resolveDoi, verifyWork, type VerificationResult } from "@/lib/
 import { reserveDiscoveryAttempt } from "@/lib/discovery-search";
 import type { PublicationStatus } from "@/lib/publication-status";
 import { startManuscript, type OutlineTemplate } from "@/lib/outline";
+import type { ProjectFolder, ProjectManagementInput, ProjectSummary } from "@/lib/project-management";
 
 type Session = NonNullable<Awaited<ReturnType<typeof getSession>>>;
 const summaries = "id,title,pathway,mode,updated_at";
+const managedSummaries = `${summaries},lifecycle,management_version` as const;
 const columns = summaries + ",draft,draft_version,citation_style";
 
-export async function listProjects(session: Session) {
+export async function listProjects(session: Session, folder: ProjectFolder = "active") {
   const { data, error } = await session.client.from("research_projects")
-    .select(summaries).eq("owner_id", session.id).order("updated_at", { ascending: false });
+    .select(managedSummaries).eq("owner_id", session.id).eq("lifecycle", folder)
+    .order("updated_at", { ascending: false }).order("id");
   if (error) throw error;
-  return data as Omit<Project, "draft" | "draft_version" | "citation_style">[];
+  return data as ProjectSummary[];
 }
 
 export async function getProject(session: Session, id: string) {
   const { data, error } = await session.client.from("research_projects")
-    .select(columns).eq("owner_id", session.id).eq("id", id).maybeSingle();
+    .select(columns).eq("owner_id", session.id).eq("id", id).neq("lifecycle", "trashed").maybeSingle();
   if (error) throw error;
   return data as Project | null;
 }
 
 export async function ownsProject(session: Session, id: string) {
   const { data, error } = await session.client.from("research_projects")
-    .select("id").eq("owner_id", session.id).eq("id", id).maybeSingle();
+    .select("id").eq("owner_id", session.id).eq("id", id).neq("lifecycle", "trashed").maybeSingle();
   if (error) throw error;
   return Boolean(data);
 }
@@ -41,6 +44,19 @@ export async function createProject(session: Session, input: Pick<Project, "id" 
       draft: startManuscript(input.pathway, input.mode, template) });
   if (error?.code === "23505" && await ownsProject(session, input.id)) return;
   if (error) throw error;
+}
+
+type ManagementResult = { status: "saved"; id: string } | { status: "invalid" | "conflict" | "not-found" };
+
+export async function manageProject(session: Session, id: string, input: ProjectManagementInput) {
+  const scope = { p_owner_id: session.id, p_project_id: id, p_version: input.version };
+  const client = writer();
+  const { data, error } = await (input.action === "duplicate"
+    ? client.rpc("duplicate_research_project", { ...scope, p_copy_id: input.operationId, p_title: input.title })
+    : client.rpc("manage_research_project", { ...scope, p_operation_id: input.operationId,
+      p_action: input.action, p_title: input.action === "rename" ? input.title : null }));
+  if (error) throw error;
+  return data as ManagementResult;
 }
 
 type SourceRow = {

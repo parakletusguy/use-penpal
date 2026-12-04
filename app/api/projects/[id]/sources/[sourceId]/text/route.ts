@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { ownsProject } from "@/lib/repository";
 import { getSession } from "@/lib/supabase";
 import { addSourceText, deleteSourceText, ownsSource, readSourceText, readSourceTexts } from "@/lib/source-texts";
 import { projectIdSchema, sourceTextInput, sourceTextLimit } from "@/lib/workflow";
@@ -43,7 +44,8 @@ async function handle(request: Request, context: Context) {
   try {
     const session = await getSession();
     if (!session) return fail("Sign in again to continue.", 401);
-    if (!await ownsSource(session, id, sourceId)) return fail("Source not found.", 404);
+    const [project, source] = await Promise.all([ownsProject(session, id), ownsSource(session, id, sourceId)]);
+    if (!project || !source) return fail("Source not found.", 404);
 
     const textId = new URL(request.url).searchParams.get("text");
     if (textId !== null && !projectIdSchema.safeParse(textId).success) return fail("Source text not found.", 404);

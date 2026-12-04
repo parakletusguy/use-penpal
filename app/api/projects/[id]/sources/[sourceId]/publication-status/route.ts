@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { dailyLimitMessage, discoveryRetryAfter, reserveDiscoveryAttempt } from "@/lib/discovery-search";
 import { fetchPublicationStatus } from "@/lib/providers";
-import { getSavedSource, recordPublicationStatus } from "@/lib/repository";
+import { getSavedSource, ownsProject, recordPublicationStatus } from "@/lib/repository";
 import { getSession } from "@/lib/supabase";
 import { projectIdSchema } from "@/lib/workflow";
 
@@ -22,8 +22,8 @@ export async function POST(request: Request, { params }: Context) {
   try {
     const session = await getSession();
     if (!session) return json({ error: "Sign in again to check publication status." }, 401);
-    const source = await getSavedSource(session, id, sourceId);
-    if (!source) return json({ error: "Saved source not found." }, 404);
+    const [project, source] = await Promise.all([ownsProject(session, id), getSavedSource(session, id, sourceId)]);
+    if (!project || !source) return json({ error: "Saved source not found." }, 404);
     if (!source.doi && !source.workId) return json({ error: "This source has no DOI or OpenAlex record to check." }, 422);
     if (!await reserveDiscoveryAttempt(session.id)) {
       return NextResponse.json({ error: dailyLimitMessage }, {

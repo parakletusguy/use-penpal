@@ -142,10 +142,16 @@ input[type="radio"], input[type="checkbox"] { accent-color: var(--action); width
 .login-card .button { justify-self: start; }
 .login-card > p { margin: .8rem 0 1.2rem; }
 .project-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr)); gap: 1rem; }
-.project-card { display: grid; color: var(--text); gap: .68rem; text-decoration: none; padding: 1.35rem; }
-.project-card:hover { border-color: var(--action); }
+.project-folders, .project-action-buttons, .project-notice { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.project-folders, .project-notice { margin-block-end: 1rem; }
+.project-folders a[aria-current="page"] { background: var(--selected); border-color: var(--action); }
+.project-card { display: grid; align-content: start; justify-items: start; min-width: 0; color: var(--text); gap: .68rem; padding: 1.35rem; }
+.project-card:focus-within { border-color: var(--action); }
 .project-card p { color: var(--muted); }
 .project-card .inline-link { margin-top: .4rem; }
+.project-controls { width: 100%; border-top: 1px solid var(--line); margin-top: .25rem; padding-top: .5rem; }
+.project-controls summary { width: fit-content; cursor: pointer; color: var(--action); }
+.project-controls > .project-action-buttons { margin-top: .55rem; }
 
 .workspace { display: grid; grid-template-columns: var(--nav-size) minmax(0, 1fr); min-height: calc(100dvh - 4rem); }
 .workspace-nav { background: var(--surface); border-right: 1px solid var(--line); display: flex; gap: .32rem; flex-direction: column; align-self: start; position: sticky; top: 0; min-height: calc(100dvh - 4rem); padding: 1.15rem .8rem .9rem; }

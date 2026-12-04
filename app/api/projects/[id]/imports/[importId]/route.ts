@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { applyImportInput } from "@/lib/manuscript-import";
 import { applyManuscriptImport, downloadManuscript, readManuscriptImport } from "@/lib/manuscript-imports";
-import { getProject } from "@/lib/repository";
+import { getProject, ownsProject } from "@/lib/repository";
 import { readRevision } from "@/lib/revisions";
 import { getSession } from "@/lib/supabase";
 import { projectIdSchema } from "@/lib/workflow";
@@ -17,6 +17,7 @@ export async function GET(request: Request, { params }: Context) {
   try {
     const session = await getSession();
     if (!session) return reply({ error: "Sign in again to open this file." }, 401);
+    if (!await ownsProject(session, id)) return missing();
     if (new URL(request.url).searchParams.get("download") === "1") {
       const file = await downloadManuscript(session, id, importId);
       if (!file) return missing();

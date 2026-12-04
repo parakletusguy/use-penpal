@@ -1,6 +1,7 @@
 import "server-only";
 import { after } from "next/server";
 import { discoveryAttemptLimit, executeDiscoverySearch, logDiscoveryQuota } from "@/lib/discovery-search";
+import { ownsProject } from "@/lib/repository";
 import { getSession, writer } from "@/lib/supabase";
 import { searchInput, type DiscoveryCoverage, type DiscoveryRecord, type SearchInput } from "@/lib/workflow";
 
@@ -81,7 +82,7 @@ async function expireJob(session: Session, job: JobRow) {
 
 export async function getDiscoveryJob(session: Session, id: string) {
   const job = await readJob(session, id);
-  return job ? expireJob(session, job) : null;
+  return job && await ownsProject(session, job.project_id) ? expireJob(session, job) : null;
 }
 
 export async function getLatestDiscoveryJob(session: Session, projectId: string) {
