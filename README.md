@@ -36,6 +36,8 @@ Open **Research profile** from the project overview to record the topic, researc
 
 Use **Manage project** in **Your projects** to rename, duplicate, archive, or move a project to Trash. Archived projects remain openable from **Archived**. Restore items from **Trash** to open them. A duplicate is a private copy of the saved draft, source library, evidence, and research profile with its own revision history.
 
+Open **Search** inside a project to find words or phrases in the saved manuscript, source titles and metadata, source abstracts, or project notes. Results open the matching section, source, or note. **Project notes** lets you write and edit private notes with optional links to a section and a saved source. Duplicating a project also copies its notes.
+
 Under **Document requirements**, upload a programme guide or journal instructions and cite the rule’s page or section. Apply the rule to the entire manuscript or an outline section. Saved profile revisions retain earlier wording and links to the original private files.
 
 **Citation audit** shows unresolved citations, adjacent repeats, possible duplicate references, incomplete bibliography fields, and unused saved references. It links to the affected citation or source. Existing unresolved citations stay in the draft with warnings during subsequent saves. **Check DOI links** checks cited identifiers in the saved revision against the DOI resolver and saves definitive results. PenPal leaves publisher and other site links untested.

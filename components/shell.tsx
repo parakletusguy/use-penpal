@@ -1,10 +1,10 @@
 import Image from "next/image";
 import Link from "next/link";
-import { BookOpen, LayoutDashboard, LockKeyhole, PenLine } from "lucide-react";
+import { BookOpen, LayoutDashboard, LockKeyhole, PenLine, Search } from "lucide-react";
 import { projectPath } from "@/lib/workflow";
 import { SignOutForm } from "@/components/sign-out-form";
 
-export type WorkspaceView = "overview" | "literature" | "write" | "profile";
+export type WorkspaceView = "overview" | "literature" | "write" | "profile" | "search" | "notes";
 
 function Brand({ stacked }: { stacked: boolean }) {
   return (
@@ -38,6 +38,7 @@ const items = [
   { id: "overview", label: "Overview", Icon: LayoutDashboard },
   { id: "literature", label: "Literature", Icon: BookOpen },
   { id: "write", label: "Write", Icon: PenLine },
+  { id: "search", label: "Search", Icon: Search },
 ] as const;
 
 export function WorkspaceNav({ projectId, view }: { projectId: string; view: WorkspaceView }) {
@@ -46,7 +47,8 @@ export function WorkspaceNav({ projectId, view }: { projectId: string; view: Wor
       <p className="nav-heading">Workspace</p>
       {items.map(({ id, label, Icon }) => (
         <Link key={id} href={projectPath(projectId, id === "overview" ? undefined : id)}
-          aria-current={view === id ? "page" : view === "profile" && id === "overview" ? "location" : undefined}>
+          aria-current={view === id ? "page" : (view === "profile" && id === "overview") || (view === "notes" && id === "search")
+            ? "location" : undefined}>
           <Icon size={20} aria-hidden="true" /><span>{label}</span>
         </Link>
       ))}

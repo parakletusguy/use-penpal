@@ -5,6 +5,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import { vector } from "@electric-sql/pglite-pgvector";
 import { projectManagementInput } from "../lib/project-management.ts";
+import { findDraftSections, projectSearchExcerpt } from "../lib/project-search.ts";
 import { startingProfile } from "../lib/research-profile.ts";
 import { draftSchema } from "../lib/workflow.ts";
 
@@ -19,6 +20,21 @@ test("management actions validate versions, project names and replay identifiers
   assert.equal(projectManagementInput.safeParse({ ...rename, version: -1 }).success, false);
   assert.equal(projectManagementInput.safeParse({ ...rename, title: "  " }).success, false);
   assert.equal(projectManagementInput.safeParse({ ...rename, ownerId: other }).success, false);
+});
+
+test("project search groups saved paragraphs by stable section and keeps the matched excerpt", () => {
+  const draft = draftSchema.parse({ type: "doc", content: [
+    { type: "sectionHeading", attrs: { id: "methods", title: "Methods", level: 1 } },
+    { type: "paragraph", content: [{ type: "text", text: "Background. ".repeat(70) + "Credit " },
+      { type: "text", text: "access matters.", marks: [{ type: "bold" }] }] },
+    { type: "sectionHeading", attrs: { id: "credit", title: "Credit access", level: 2 } },
+    { type: "paragraph", content: [{ type: "text", text: "Credit access appears again." }] },
+  ] });
+  const hits = findDraftSections(draft, "CREDIT ACCESS");
+  assert.deepEqual(hits.map(({ id }) => id), ["credit", "methods"]);
+  assert.equal(hits[0].excerpt, "Credit access appears again.");
+  assert.match(hits[1].excerpt, /^….*Credit access matters\.$/);
+  assert.equal(projectSearchExcerpt("A short excerpt", "unused"), "A short excerpt");
 });
 
 test("project lifecycle is private, and duplication atomically remaps the saved research records", async (t) => {
@@ -65,6 +81,17 @@ test("project lifecycle is private, and duplication atomically remaps the saved 
     { id: id(20), sourceId: guide, requirement: "Report eligibility.", locator: "Page 4", chapterId: "methods" },
   ] };
   await db.query("select public.commit_research_profile($1,$2,0,$3,$4)", [owner, original, id(21), profile]);
+  const noteId = id(22);
+  const saveNote = async (user: string, version: number | null, body: string, link = source) =>
+    (await db.query<{ response: { status: string } }>(
+      "select public.save_research_project_note($1,$2,$3,$4,$5,$6,$7,$8) as response",
+      [user, original, noteId, version, "Recruitment note", body, "methods", link])).rows[0].response.status;
+  assert.equal(await saveNote(other, null, "Unauthorized observation."), "not-found");
+  await assert.rejects(saveNote(owner, null, "A note with the wrong source.", orphan), { code: "23503" });
+  assert.equal(await saveNote(owner, null, "Record a tagged observation."), "saved");
+  assert.equal(await saveNote(owner, null, "Record a tagged observation."), "saved");
+  assert.equal(await saveNote(owner, 0, "Record a tagged project observation."), "saved");
+  assert.equal(await saveNote(owner, 0, "Stale text."), "conflict");
 
   const manage = async (user: string, project: string, version: number, operation: number, action: string, title?: string) =>
     (await db.query<{ response: unknown }>("select public.manage_research_project($1,$2,$3,$4,$5,$6) as response",
@@ -82,6 +109,13 @@ test("project lifecycle is private, and duplication atomically remaps the saved 
   assert.deepEqual(await duplicate(owner, 2), { status: "saved", id: copy });
   assert.deepEqual(await manage(owner, original, 2, 34, "trash"), { status: "saved", id: original });
   assert.deepEqual(await duplicate(owner, 3, id(100)), { status: "conflict" });
+  const search = (project: string, query: string, kind = "all") => db.query<{ kind: string; id: string }>(
+    "select kind,id from public.find_research_project_records($1,$2,$3)", [project, query, kind]);
+  await db.exec("reset role; set role authenticated");
+  await db.query("select set_config('request.jwt.claim.sub',$1,false)", [owner]);
+  assert.deepEqual((await search(original, "tagged")).rows, []);
+  assert.deepEqual((await db.query("select id from public.research_project_notes where project_id=$1", [original])).rows, []);
+  await db.exec("reset role; set role service_role");
   assert.deepEqual(await manage(owner, original, 3, 35, "restore"), { status: "saved", id: original });
 
   const copied = (await db.query<{
@@ -109,6 +143,10 @@ test("project lifecycle is private, and duplication atomically remaps the saved 
   assert.equal(copiedGuide.bytes, "78");
   assert.deepEqual((await db.query("select version,profile from public.research_profile_revisions where project_id=$1", [copy])).rows,
     [{ version: 0, profile: { ...profile, citedRules: [{ ...profile.citedRules[0], sourceId: copiedGuide.id }] } }]);
+  const copiedNote = (await db.query<{ id: string; source_id: string; version: number }>(
+    "select id,source_id,version from public.research_project_notes where project_id=$1", [copy])).rows[0];
+  assert.notEqual(copiedNote.id, noteId);
+  assert.deepEqual(copiedNote, { id: copiedNote.id, source_id: copiedSource, version: 0 });
   await db.query("delete from public.research_source_texts where id=$1", [copiedEvidence.text_id]);
   assert.deepEqual((await db.query("select text_id from public.research_matrix_fields where project_id=$1", [copy])).rows, [{ text_id: null }]);
   assert.deepEqual((await db.query("select text_id from public.research_matrix_fields where project_id=$1", [original])).rows, [{ text_id: textId }]);
@@ -116,6 +154,13 @@ test("project lifecycle is private, and duplication atomically remaps the saved 
   await db.exec("reset role; set role authenticated");
   await db.query("select set_config('request.jwt.claim.sub',$1,false)", [other]);
   assert.deepEqual((await db.query("select id from public.research_projects")).rows, []);
+  assert.deepEqual((await search(original, "recruitment")).rows, []);
+  await assert.rejects(saveNote(owner, 1, "Unauthorised write."), { code: "42501" });
   await assert.rejects(manage(owner, original, 4, 36, "trash"), { code: "42501" });
   await assert.rejects(duplicate(owner, 4, id(100)), { code: "42501" });
+  await db.query("select set_config('request.jwt.claim.sub',$1,false)", [owner]);
+  assert.deepEqual((await search(original, "TAGGED PROJECT")).rows, [{ kind: "notes", id: noteId }]);
+  assert.deepEqual((await search(original, "tagged", "sources")).rows, []);
+  assert.deepEqual((await search(copy, "real source")).rows, [{ kind: "sources", id: copiedSource }]);
+  assert.deepEqual((await search(original, "%_")).rows, []);
 });

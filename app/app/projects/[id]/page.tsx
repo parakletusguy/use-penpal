@@ -5,11 +5,13 @@ import { AppHeader, WorkspaceNav, type WorkspaceView } from "@/components/shell"
 import { Literature } from "@/components/literature";
 import { Writing } from "@/components/writing";
 import { ResearchProfileForm } from "@/components/research-profile";
+import { ProjectNotes } from "@/components/project-notes";
+import { ProjectSearchPanel } from "@/components/project-search-panel";
 import { formatCitationStyles } from "@/lib/citations";
 import { toAuditSource } from "@/lib/citation-audit";
 import { readEvidencePassage } from "@/lib/evidence";
 import { readGuideSources } from "@/lib/manuscript-imports";
-import { getProject, listSources } from "@/lib/repository";
+import { getProject, getSavedSource, listSources } from "@/lib/repository";
 import { outlineOf, withPathwayOutline } from "@/lib/outline";
 import { pendingProfileReviews, reviewLabels, stageLabels } from "@/lib/research-profile";
 import { profileBaseline, readProfileRevision, readProfileReviews } from "@/lib/research-profiles";
@@ -18,36 +20,47 @@ import { evidencePassageNumber, pathways, projectIdSchema, projectPath, sourcePa
 
 type Props = {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ view?: string; source?: string; text?: string; passage?: string; section?: string; review?: string }>;
+  searchParams: Promise<{
+    view?: string; source?: string; text?: string; passage?: string; section?: string; review?: string;
+    note?: string; notePage?: string; new?: string;
+  }>;
 };
+
+const workspaceViews = ["literature", "write", "profile", "search", "notes"] as const;
 
 export default async function Workspace({ params, searchParams }: Props) {
   const [{ id }, search, session] = await Promise.all([params, searchParams, requireSession()]);
   if (!projectIdSchema.safeParse(id).success) notFound();
-  const view: WorkspaceView = search.view === "literature" || search.view === "write" || search.view === "profile" ? search.view : "overview";
+  const view: WorkspaceView = workspaceViews.find((value) => value === search.view) ?? "overview";
+  const showsProfile = view === "profile" || view === "write" || view === "overview";
   const [project, sources, savedProfile, reviews] = await Promise.all([
-    getProject(session, id), view === "profile" ? Promise.resolve([]) : listSources(session, id),
-    view === "literature" ? Promise.resolve(null) : readProfileRevision(session, id),
-    readProfileReviews(session, id),
+    getProject(session, id), view === "profile" || view === "search" ? Promise.resolve([]) : listSources(session, id),
+    showsProfile ? readProfileRevision(session, id) : Promise.resolve(null),
+    view === "search" || view === "notes" ? Promise.resolve([]) : readProfileReviews(session, id),
   ]);
   if (!project) notFound();
   const profile = savedProfile ?? profileBaseline(project);
   const guides = view === "profile"
     ? await readGuideSources(session, id, (profile.profile.citedRules ?? []).map(({ sourceId }) => sourceId)) : [];
   const pending = pendingProfileReviews(reviews);
-  const manuscript = view === "literature" ? null : withPathwayOutline(project.draft, project.pathway, project.mode);
+  const manuscript = view === "literature" || view === "search" ? null : withPathwayOutline(project.draft, project.pathway, project.mode);
   const currentPathway = pathways.find((item) => item.id === project.pathway) ?? pathways[0];
-  const selected = sources.find((item) => item.id === search.source);
+  const sourceId = projectIdSchema.safeParse(search.source);
+  const listed = sources.find((item) => item.id === search.source);
+  const selected = listed ?? (view === "literature" && sourceId.success
+    ? await getSavedSource(session, id, sourceId.data) ?? undefined : undefined);
   const text = projectIdSchema.safeParse(search.text);
   const passage = evidencePassageNumber.safeParse(search.passage);
   const initialPassage = view === "literature" && selected && search.passage !== undefined
     ? text.success && passage.success ? await readEvidencePassage(session, id, selected.id, text.data, passage.data) : null
     : undefined;
+  const notePage = typeof search.notePage === "string" && /^\d{1,5}$/.test(search.notePage) ? Number(search.notePage) : 0;
 
   return (
     <>
       <AppHeader email={session.email} title={project.title}
-        section={{ overview: "Overview", literature: "Literature", write: "Write", profile: "Research profile" }[view]} />
+        section={{ overview: "Overview", literature: "Literature", write: "Write", profile: "Research profile",
+          search: "Search", notes: "Project notes" }[view]} />
       <div className="workspace">
         <WorkspaceNav projectId={id} view={view} />
         <main className="workspace-main">
@@ -57,7 +70,8 @@ export default async function Workspace({ params, searchParams }: Props) {
               <Link className="inline-link" href={projectPath(id, "profile")}>Research profile</Link>
             </p>}
             <Literature key={[id, selected?.id, search.text, search.passage].join(":")} projectId={id}
-              title={project.title} initialSources={sources} initialSource={selected} initialPassage={initialPassage}
+              title={project.title} initialSources={selected && !listed ? [...sources, selected] : sources}
+              initialSource={selected} initialPassage={initialPassage}
               meaningAvailable={Boolean(process.env.OPENAI_API_KEY)} />
           </>
             : view === "profile" && manuscript ? <ResearchProfileForm key={id} projectId={id}
@@ -68,6 +82,9 @@ export default async function Workspace({ params, searchParams }: Props) {
               requestedSection={typeof search.section === "string" ? search.section.slice(0, 72) : undefined}
               requestedAudit={search.review === "citations"}
               citationOptions={formatCitationStyles(sources)} auditSources={sources.map(toAuditSource)} />
+            : view === "search" ? <ProjectSearchPanel key={id} projectId={id} />
+            : view === "notes" && manuscript ? <ProjectNotes session={session} projectId={id} outline={outlineOf(manuscript)}
+              sources={sources} requestedNote={search.note} newNote={search.new === "1"} page={notePage} />
               : (
                 <>
                   <header className="page-heading">

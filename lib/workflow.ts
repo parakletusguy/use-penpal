@@ -262,11 +262,14 @@ export const verificationLabels: Record<Verification, string> = {
   unavailable: "Verification unavailable",
 };
 
-export const projectPath = (id: string, view?: "literature" | "write" | "profile") =>
+export const projectPath = (id: string, view?: "literature" | "write" | "profile" | "search" | "notes") =>
   `/app/projects/${id}${view ? `?view=${view}` : ""}`;
 
 export const sourcePath = (projectId: string, sourceId: string) =>
   `${projectPath(projectId, "literature")}&source=${sourceId}`;
+
+export const projectNotePath = (projectId: string, noteId?: string) =>
+  projectPath(projectId, "notes") + (noteId ? "&note=" + encodeURIComponent(noteId) : "");
 
 export const passagePath = (projectId: string, passage: Pick<EvidenceResult, "source_id" | "text_id" | "passage_no">) =>
   `${sourcePath(projectId, passage.source_id)}&text=${passage.text_id}&passage=${passage.passage_no}`;
