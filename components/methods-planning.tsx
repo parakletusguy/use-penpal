@@ -103,7 +103,10 @@ export function InstrumentFields({ projectId, entries, sources, disabled, onChan
   function reviseDraft(id: string, update: Partial<Pick<MethodsInstrument, "kind" | "items">>) {
     edit(id, { ...update, evidenceSourceId: null, evidenceNote: "" });
   }
-  return <section className="form-stack" aria-label="Research instruments">
+  function addInstrument(kind: MethodsInstrument["kind"]) {
+    onChange([...entries, { id: crypto.randomUUID(), title: "", kind, items: "", evidenceSourceId: null, evidenceNote: "" }]);
+  }
+  return <section className="form-stack" id="research-instruments" aria-label="Research instruments">
     <h2>Research instruments</h2>
     {entries.map((item, index) => {
       const id = prefix + "-" + item.id;
@@ -154,9 +157,11 @@ export function InstrumentFields({ projectId, entries, sources, disabled, onChan
           onChange(entries.filter(({ id }) => id !== item.id))}>Remove instrument</button></div>
       </fieldset>;
     })}
-    <div><button className="button secondary" type="button" disabled={disabled || entries.length >= maxInstruments}
-      onClick={() => onChange([...entries, { id: crypto.randomUUID(), title: "", kind: "questionnaire",
-        items: "", evidenceSourceId: null, evidenceNote: "" }])}>Add instrument draft</button>
+    <div className="project-action-buttons">
+      <button className="button secondary" type="button" disabled={disabled || entries.length >= maxInstruments}
+        onClick={() => addInstrument("questionnaire")}>Add instrument draft</button>
+      <button className="button secondary" type="button" disabled={disabled || entries.length >= maxInstruments}
+        onClick={() => addInstrument("interview")}>Add interview guide</button>
     </div>
   </section>;
 }

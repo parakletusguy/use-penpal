@@ -3,6 +3,7 @@ import type { ResearchProfile } from "./research-profile.ts";
 import { draftVersionSchema } from "./workflow.ts";
 import { methodsEthicsSchema } from "./methods-ethics.ts";
 import { instrumentSchema, maxInstruments, methodText, samplingPlanSchema } from "./methods-planning.ts";
+import { methodsQualitativeSchema } from "./methods-qualitative.ts";
 
 export const studyDesigns = ["quantitative", "qualitative", "mixed", "desk"] as const;
 export type StudyDesign = typeof studyDesigns[number];
@@ -30,6 +31,7 @@ const planSchema = z.strictObject({
   instruments: z.array(instrumentSchema).max(maxInstruments)
     .refine((items) => new Set(items.map(({ id }) => id)).size === items.length).optional(),
   ethics: methodsEthicsSchema.optional(),
+  qualitative: methodsQualitativeSchema.optional(),
 });
 export const methodsInput = z.strictObject({
   version: draftVersionSchema, profileVersion: draftVersionSchema, operationId: z.uuid(),
@@ -84,6 +86,12 @@ export function planIssues(plan: MethodsPlan, profile: MethodsProfile) {
   }
   if (plan.sampling?.size && (plan.sampling.size.margin === null || plan.sampling.size.expected === null)) {
     issues.push("Complete or remove the sample-size calculation.");
+  }
+  if (plan.qualitative?.codes.some((code) => code.state === "kept" && (!code.label.trim() || !code.definition.trim()))) {
+    issues.push("Give each code you keep a label and definition.");
+  }
+  if (plan.qualitative?.protocol.searches.some(({ database, expression }) => !database.trim() || !expression.trim())) {
+    issues.push("Record a database and search expression for each protocol search.");
   }
   return issues;
 }

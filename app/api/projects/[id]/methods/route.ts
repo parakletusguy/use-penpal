@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { methodsInput, planIssues } from "@/lib/methods-plan";
+import { quoteKey } from "@/lib/methods-qualitative";
+import { qualitativeQuotes, resolveMethodsQuotes } from "@/lib/methods-quotations";
 import { readMethodsHistory, readMethodsWorkspace, saveMethodsPlan } from "@/lib/methods-revisions";
 import { getProject, listCitedSources } from "@/lib/repository";
 import { getSession } from "@/lib/supabase";
@@ -24,7 +26,8 @@ export async function GET(request: Request, { params }: Context) {
     if (version !== null) {
       if (!/^[1-9]\d{0,9}$/.test(version) || Number(version) > 2_000_000_000) return reply({ error: "Choose a saved plan revision." }, 400);
       const [revision] = await readMethodsHistory(session, id, Number(version));
-      return revision ? reply({ revision }) : reply({ error: "Methods plan revision not found." }, 404);
+      if (!revision) return reply({ error: "Methods plan revision not found." }, 404);
+      return reply({ revision, quotePreviews: await resolveMethodsQuotes(session, id, revision.plan.qualitative) });
     }
     return reply(await readMethodsWorkspace(session, project));
   } catch {
@@ -61,12 +64,18 @@ export async function POST(request: Request, { params }: Context) {
     if (evidenceIds.length && (await listCitedSources(session, id, evidenceIds)).length !== evidenceIds.length) {
       return reply({ error: "Choose validation evidence from this project’s saved sources." }, 422);
     }
+    const quotePreviews = await resolveMethodsQuotes(session, id, input.data.plan.qualitative);
+    const previousQuotes = new Set(qualitativeQuotes(current.revision?.plan.qualitative).map(quoteKey));
+    if (qualitativeQuotes(input.data.plan.qualitative).some((quote) => {
+      const key = quoteKey(quote);
+      return !Object.hasOwn(quotePreviews, key) && !previousQuotes.has(key);
+    })) return reply({ error: "Choose a quotation from an available project passage." }, 422);
     const result = await saveMethodsPlan(session, id, input.data);
     if (result.status === "not-found") return missing();
     if (result.status === "profile-conflict") return profileChanged();
     if (result.status === "conflict") return reply({ error: "A newer methods plan is saved. Reopen it before saving changes." }, 409);
     if (result.status !== "saved") return reply({ error: "This methods plan could not be saved." }, 400);
-    return reply(result, 201);
+    return reply({ ...result, quotePreviews }, 201);
   } catch (error) {
     if (error && typeof error === "object" && "code" in error && error.code === "PT422") {
       return reply({ error: "Choose a supporting file from this project’s ethics archive." }, 422);

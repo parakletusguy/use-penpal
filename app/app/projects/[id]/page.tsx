@@ -13,6 +13,7 @@ import { toAuditSource } from "@/lib/citation-audit";
 import { readEvidencePassage } from "@/lib/evidence";
 import { readGuideSources } from "@/lib/manuscript-imports";
 import { readMethodsWorkspace } from "@/lib/methods-revisions";
+import { resolveMethodsQuotes } from "@/lib/methods-quotations";
 import { getProject, getSavedSource, listSources } from "@/lib/repository";
 import { outlineOf, withPathwayOutline } from "@/lib/outline";
 import { pendingProfileReviews, reviewLabels, stageLabels } from "@/lib/research-profile";
@@ -42,6 +43,7 @@ export default async function Workspace({ params, searchParams }: Props) {
   ]);
   if (!project) notFound();
   const methods = view === "methods" ? await readMethodsWorkspace(session, project) : null;
+  const methodsQuotes = methods ? await resolveMethodsQuotes(session, id, methods.revision?.plan.qualitative) : {};
   const profile = savedProfile ?? profileBaseline(project);
   const guides = view === "profile"
     ? await readGuideSources(session, id, (profile.profile.citedRules ?? []).map(({ sourceId }) => sourceId)) : [];
@@ -89,7 +91,7 @@ export default async function Workspace({ params, searchParams }: Props) {
               citationOptions={formatCitationStyles(sources)} auditSources={sources.map(toAuditSource)} />
             : view === "search" ? <ProjectSearchPanel key={id} projectId={id} />
             : view === "methods" && methods ? <MethodsPlanEditor key={id} projectId={id}
-              initial={methods} sources={sources.map(({ id, title }) => ({ id, title }))} />
+              initial={methods} initialQuotes={methodsQuotes} sources={sources.map(({ id, title }) => ({ id, title }))} />
             : view === "notes" && manuscript ? <ProjectNotes session={session} projectId={id} outline={outlineOf(manuscript)}
               sources={sources} requestedNote={search.note} newNote={search.new === "1"} page={notePage} />
               : (

@@ -7,6 +7,7 @@ import { vector } from "@electric-sql/pglite-pgvector";
 import { blankMethodsEthics } from "../lib/methods-ethics.ts";
 import { mappingIssues, methodsInput, planIssues, updateObjectives, type MethodsPlan, type ObjectiveMapping } from "../lib/methods-plan.ts";
 import { blankSamplingPlan, defaultSampleInputs, estimateProportionSample, instrumentStatus, type MethodsInstrument } from "../lib/methods-planning.ts";
+import { blankMethodsQualitative, quoteKey, readQuoteSpan, type MethodsQualitative, type QualitativeQuote } from "../lib/methods-qualitative.ts";
 import { startingProfile } from "../lib/research-profile.ts";
 
 const owner = "25396854-6d9e-4a98-8fba-4a706fbe4cbf";
@@ -84,6 +85,25 @@ test("the researcher can record an ethics decision with or without a supporting 
   }
   assert.equal(methodsInput.safeParse({ ...input, plan: { ...plan, ethics: { ...ethics, approval: "etta-approved" } } }).success, false);
   assert.equal(methodsInput.safeParse({ ...input, plan: { ...plan, ethics: { ...ethics, checklist: {} } } }).success, false);
+});
+
+test("qualitative plans hold quotation references and leave code adoption to the researcher", () => {
+  const quote: QualitativeQuote = { source_id: id(23), text_id: id(24), passage_no: 1, start: 0, end: 4, digest: "a".repeat(64) };
+  const qualitative: MethodsQualitative = { ...blankMethodsQualitative, codes: [{ id: id(25), label: "Reported barrier",
+    definition: "", include: "", exclude: "", theme: "Access", state: "suggested", quotes: [quote] }] };
+  const input = { version: 0, profileVersion: 1, operationId: id(26), confirm: false };
+  assert.deepEqual(methodsInput.parse({ ...input, plan: { ...plan, qualitative } }).plan.qualitative, qualitative);
+  assert.deepEqual(planIssues({ ...plan, qualitative }, profile), []);
+  const adopted = { ...qualitative, codes: [{ ...qualitative.codes[0], state: "kept" as const }] };
+  assert.deepEqual(planIssues({ ...plan, qualitative: adopted }, profile), ["Give each code you keep a label and definition."]);
+  assert.equal(methodsInput.safeParse({ ...input, plan: { ...plan, qualitative: { ...qualitative,
+    codes: [{ ...qualitative.codes[0], quotes: [{ ...quote, text: "Inserted quote" }] }] } } }).success, false);
+  assert.equal(methodsInput.safeParse({ ...input, plan: { ...plan, qualitative: { ...qualitative,
+    codes: [{ ...qualitative.codes[0], quotes: [quote, quote] }] } } }).success, false);
+  assert.equal(readQuoteSpan("  a🖊b   ", 2, 6), "a🖊b");
+  assert.equal(readQuoteSpan("  a🖊b   ", 2, 4), null);
+  assert.equal(readQuoteSpan("  a🖊b   ", 0, 2), null);
+  assert.notEqual(quoteKey(quote), quoteKey({ ...quote, start: 1 }));
 });
 
 test("methods confirmations and ethics files are private and tied to saved revisions", async (t) => {

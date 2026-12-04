@@ -6,9 +6,11 @@ import { History, Save } from "lucide-react";
 import { EthicsFields, EthicsSnapshot } from "@/components/methods-ethics";
 import { EttaAvatar, Modal } from "@/components/primitives";
 import { InstrumentFields, MethodsPlanningSnapshot, SamplingFields, type InstrumentSource } from "@/components/methods-planning";
+import { QualitativeFields, QualitativeSnapshot } from "@/components/methods-qualitative";
 import { ProjectRequestError, requestJson } from "@/lib/api-client";
 import { designOptions, mappingIssues, methodsInput, planIssues, studyDesigns, updateObjectives,
   type MethodsPlan, type MethodsRevision, type MethodsWorkspace, type ObjectiveMapping } from "@/lib/methods-plan";
+import type { QualitativePreviews } from "@/lib/methods-qualitative";
 import { projectPath } from "@/lib/workflow";
 
 const date = (time: string) => new Date(time).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -24,10 +26,12 @@ const responses = [
   { key: "analysis", label: "Analysis" },
   { key: "operationalDefinition", label: "Operational definition (if applicable)" },
 ] as const;
+type RevisionDetail = { revision: MethodsRevision; quotePreviews: QualitativePreviews };
 
 function MethodsHistory({ path, projectId, onClose }: { path: string; projectId: string; onClose: () => void }) {
   const [rows, setRows] = useState<Omit<MethodsRevision, "plan">[]>();
-  const [details, setDetails] = useState<MethodsRevision>();
+  const [detail, setDetail] = useState<RevisionDetail>();
+  const details = detail?.revision;
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -45,8 +49,7 @@ function MethodsHistory({ path, projectId, onClose }: { path: string; projectId:
     setBusy(true);
     setError("");
     try {
-      const result = await requestJson<{ revision: MethodsRevision }>(path + "?version=" + version, { signal: AbortSignal.timeout(15_000) });
-      setDetails(result.revision);
+      setDetail(await requestJson<RevisionDetail>(path + "?version=" + version, { signal: AbortSignal.timeout(15_000) }));
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "This revision could not be opened.");
     } finally {
@@ -67,7 +70,7 @@ function MethodsHistory({ path, projectId, onClose }: { path: string; projectId:
       </li>)}
     </ul>}
     {details && <div className="form-stack">
-      <button className="text-button inline-link" type="button" onClick={() => setDetails(undefined)}>Back to revisions</button>
+      <button className="text-button inline-link" type="button" onClick={() => setDetail(undefined)}>Back to revisions</button>
       <h3>Revision {details.version} · {details.plan.design ? designOptions[details.plan.design].title : "Design unselected"}</h3>
       <p>{details.plan.rationale}</p>
       {details.plan.rows.map((row) => <article className="panel detail-panel" key={row.objective}>
@@ -78,16 +81,20 @@ function MethodsHistory({ path, projectId, onClose }: { path: string; projectId:
       </article>)}
       <MethodsPlanningSnapshot sampling={details.plan.sampling} instruments={details.plan.instruments} projectId={projectId} />
       {details.plan.ethics && <EthicsSnapshot projectId={projectId} ethics={details.plan.ethics} />}
+      {details.plan.qualitative && <QualitativeSnapshot projectId={projectId} plan={details.plan.qualitative} previews={detail?.quotePreviews ?? {}} />}
     </div>}
   </Modal>;
 }
 
-export function MethodsPlanEditor({ projectId, initial, sources }: { projectId: string; initial: MethodsWorkspace; sources: InstrumentSource[] }) {
+export function MethodsPlanEditor({ projectId, initial, initialQuotes, sources }: {
+  projectId: string; initial: MethodsWorkspace; initialQuotes: QualitativePreviews; sources: InstrumentSource[];
+}) {
   const { profile, profileVersion } = initial;
   const prefix = useId();
   const path = "/api/projects/" + projectId + "/methods";
   const [revision, setRevision] = useState(initial.revision);
   const [plan, setPlan] = useState(() => initial.revision?.plan ?? updateObjectives({ design: null, rationale: "", rows: [] }, profile.objectives));
+  const [quotePreviews, setQuotePreviews] = useState(initialQuotes);
   const [reviewed, setReviewed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -121,10 +128,11 @@ export function MethodsPlanEditor({ projectId, initial, sources }: { projectId: 
     setError("");
     setNotice("");
     try {
-      const result = await requestJson<{ revision: MethodsRevision }>(path, { method: "POST",
+      const result = await requestJson<RevisionDetail>(path, { method: "POST",
         headers: { "Content-Type": "application/json" }, body: JSON.stringify(input.data), signal: AbortSignal.timeout(18_000) });
       setRevision(result.revision);
       setPlan(result.revision.plan);
+      setQuotePreviews(result.quotePreviews);
       setReviewed(false);
       latestAttempt.current = null;
       setNotice(confirm ? "Methods plan confirmed." : "Methods plan draft saved.");
@@ -212,6 +220,9 @@ export function MethodsPlanEditor({ projectId, initial, sources }: { projectId: 
       <SamplingFields plan={plan.sampling} disabled={busy} onChange={(sampling) => edit({ ...plan, sampling })} />
       <InstrumentFields projectId={projectId} entries={plan.instruments ?? []} disabled={busy} sources={sources}
         onChange={(instruments) => edit({ ...plan, instruments })} />
+      <QualitativeFields projectId={projectId} plan={plan.qualitative} previews={quotePreviews} disabled={busy}
+        onChange={(qualitative) => edit({ ...plan, qualitative })}
+        onQuote={(key, text) => setQuotePreviews((current) => ({ ...current, [key]: text }))} />
       <EthicsFields projectId={projectId} ethics={plan.ethics} disabled={busy} onChange={(ethics) => edit({ ...plan, ethics })} />
       <section className="panel detail-panel form-stack" aria-label="Confirm methods plan">
         <h2><EttaAvatar /> Review the plan</h2>

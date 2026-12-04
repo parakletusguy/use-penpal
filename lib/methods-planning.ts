@@ -44,7 +44,7 @@ export const instrumentLabels = { questionnaire: "Questionnaire", interview: "In
   observation: "Observation checklist", extraction: "Document extraction form" } as const;
 export const instrumentNotes = {
   questionnaire: "Write one construct per item. Record the response options and recall period.",
-  interview: "Use open questions. Put optional probes on separate lines and avoid leading wording.",
+  interview: "Outline the opening, main questions, optional probes, and closing. Use open questions and neutral wording.",
   observation: "Define each observable behaviour and when observers should record it.",
   extraction: "Define the fields, eligible record types, and how to mark information that was not reported.",
 } as const;
