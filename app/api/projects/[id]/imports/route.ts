@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { readBoundedUpload } from "@/lib/bounded-upload";
 import { matchesManuscriptFormat } from "@/lib/manuscript-extraction";
 import { archiveKinds, filePurposes, manuscriptMaxBytes } from "@/lib/manuscript-import";
 import { listManuscriptImports, manuscriptFileName, storeManuscriptImport } from "@/lib/manuscript-imports";
@@ -31,25 +32,6 @@ export async function GET(request: Request, { params }: Context) {
   }
 }
 
-async function readUpload(request: Request) {
-  const reader = request.body?.getReader();
-  if (!reader) return Buffer.alloc(0);
-  let length = 0;
-  const chunks: Uint8Array[] = [];
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      length += value.length;
-      if (length > manuscriptMaxBytes) { await reader.cancel(); return null; }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  return Buffer.concat(chunks, length);
-}
-
 export async function POST(request: Request, { params }: Context) {
   if (request.headers.get("sec-fetch-site") === "cross-site") return reply({ error: "This request must come from PenPal." }, 403);
   const { id } = await params;
@@ -67,7 +49,7 @@ export async function POST(request: Request, { params }: Context) {
     const session = await getSession();
     if (!session) return reply({ error: "Sign in again to upload a file." }, 401);
     if (!await ownsProject(session, id)) return notFound();
-    const bytes = await readUpload(request);
+    const bytes = await readBoundedUpload(request, manuscriptMaxBytes);
     if (!bytes) return tooLarge();
     if (!bytes.length || !matchesManuscriptFormat(bytes, file.format)) {
       return reply({ error: "The file is empty or its contents don’t match the selected format." }, 415);

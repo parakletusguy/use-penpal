@@ -8,6 +8,7 @@ import { ResearchProfileForm } from "@/components/research-profile";
 import { ProjectNotes } from "@/components/project-notes";
 import { ProjectSearchPanel } from "@/components/project-search-panel";
 import { MethodsPlanEditor } from "@/components/methods-workspace";
+import { DatasetWorkspace } from "@/components/dataset-workspace";
 import { formatCitationStyles } from "@/lib/citations";
 import { toAuditSource } from "@/lib/citation-audit";
 import { readEvidencePassage } from "@/lib/evidence";
@@ -29,7 +30,7 @@ type Props = {
   }>;
 };
 
-const workspaceViews = ["literature", "write", "profile", "search", "notes", "methods"] as const;
+const workspaceViews = ["literature", "write", "profile", "search", "notes", "methods", "data"] as const;
 
 export default async function Workspace({ params, searchParams }: Props) {
   const [{ id }, search, session] = await Promise.all([params, searchParams, requireSession()]);
@@ -37,9 +38,9 @@ export default async function Workspace({ params, searchParams }: Props) {
   const view: WorkspaceView = workspaceViews.find((value) => value === search.view) ?? "overview";
   const showsProfile = view === "profile" || view === "write" || view === "overview";
   const [project, sources, savedProfile, reviews] = await Promise.all([
-    getProject(session, id), view === "profile" || view === "search" ? Promise.resolve([]) : listSources(session, id),
+    getProject(session, id), view === "profile" || view === "search" || view === "data" ? Promise.resolve([]) : listSources(session, id),
     showsProfile ? readProfileRevision(session, id) : Promise.resolve(null),
-    view === "search" || view === "notes" || view === "methods" ? Promise.resolve([]) : readProfileReviews(session, id),
+    view === "search" || view === "notes" || view === "methods" || view === "data" ? Promise.resolve([]) : readProfileReviews(session, id),
   ]);
   if (!project) notFound();
   const methods = view === "methods" ? await readMethodsWorkspace(session, project) : null;
@@ -48,7 +49,7 @@ export default async function Workspace({ params, searchParams }: Props) {
   const guides = view === "profile"
     ? await readGuideSources(session, id, (profile.profile.citedRules ?? []).map(({ sourceId }) => sourceId)) : [];
   const pending = pendingProfileReviews(reviews);
-  const manuscript = view === "literature" || view === "search" || view === "methods" ? null : withPathwayOutline(project.draft, project.pathway, project.mode);
+  const manuscript = showsProfile || view === "notes" ? withPathwayOutline(project.draft, project.pathway, project.mode) : null;
   const currentPathway = pathways.find((item) => item.id === project.pathway) ?? pathways[0];
   const sourceId = projectIdSchema.safeParse(search.source);
   const listed = sources.find((item) => item.id === search.source);
@@ -65,7 +66,7 @@ export default async function Workspace({ params, searchParams }: Props) {
     <>
       <AppHeader email={session.email} title={project.title}
         section={{ overview: "Overview", literature: "Literature", write: "Write", profile: "Research profile",
-          search: "Search", notes: "Project notes", methods: "Methods" }[view]} />
+          search: "Search", notes: "Project notes", methods: "Methods", data: "Data" }[view]} />
       <div className="workspace">
         <WorkspaceNav projectId={id} view={view} />
         <main className="workspace-main">
@@ -90,6 +91,7 @@ export default async function Workspace({ params, searchParams }: Props) {
               abstractSourceIds={sources.filter(({ abstract }) => Boolean(abstract?.trim())).map(({ id }) => id)}
               citationOptions={formatCitationStyles(sources)} auditSources={sources.map(toAuditSource)} />
             : view === "search" ? <ProjectSearchPanel key={id} projectId={id} />
+            : view === "data" ? <DatasetWorkspace key={id} projectId={id} />
             : view === "methods" && methods ? <MethodsPlanEditor key={id} projectId={id}
               initial={methods} initialQuotes={methodsQuotes} sources={sources.map(({ id, title }) => ({ id, title }))} />
             : view === "notes" && manuscript ? <ProjectNotes session={session} projectId={id} outline={outlineOf(manuscript)}
