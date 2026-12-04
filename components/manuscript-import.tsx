@@ -9,7 +9,8 @@ import { guessImportMapping, manuscriptMaxBytes,
 import type { DraftRevision } from "@/lib/revision-model";
 import type { DraftSection } from "@/lib/workflow";
 
-const states = { ready: "Ready to map", partial: "Some text needs review", "needs-text": "No text to map", failed: "Extraction failed" };
+const states = { ready: "Ready to map", partial: "Some text needs review", "needs-text": "No text to map",
+  failed: "Extraction failed", archived: "Original archived" };
 type Archive = { imports: ManuscriptImportSummary[]; next: number | null };
 type Preview = { manuscript: ManuscriptImport };
 const formatError = (error: unknown) => error instanceof Error ? error.message : "The request could not be completed.";

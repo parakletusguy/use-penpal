@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { ResearchProfile } from "./research-profile.ts";
 import { draftVersionSchema } from "./workflow.ts";
+import { methodsEthicsSchema } from "./methods-ethics.ts";
 import { instrumentSchema, maxInstruments, methodText, samplingPlanSchema } from "./methods-planning.ts";
 
 export const studyDesigns = ["quantitative", "qualitative", "mixed", "desk"] as const;
@@ -28,6 +29,7 @@ const planSchema = z.strictObject({
   sampling: samplingPlanSchema.optional(),
   instruments: z.array(instrumentSchema).max(maxInstruments)
     .refine((items) => new Set(items.map(({ id }) => id)).size === items.length).optional(),
+  ethics: methodsEthicsSchema.optional(),
 });
 export const methodsInput = z.strictObject({
   version: draftVersionSchema, profileVersion: draftVersionSchema, operationId: z.uuid(),

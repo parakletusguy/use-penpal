@@ -4,6 +4,7 @@ import test from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import { vector } from "@electric-sql/pglite-pgvector";
+import { blankMethodsEthics } from "../lib/methods-ethics.ts";
 import { mappingIssues, methodsInput, planIssues, updateObjectives, type MethodsPlan, type ObjectiveMapping } from "../lib/methods-plan.ts";
 import { blankSamplingPlan, defaultSampleInputs, estimateProportionSample, instrumentStatus, type MethodsInstrument } from "../lib/methods-planning.ts";
 import { startingProfile } from "../lib/research-profile.ts";
@@ -72,7 +73,20 @@ test("instrument drafts require provenance before showing an evidence receipt, a
   assert.equal(methodsInput.safeParse({ ...update, plan: { ...enriched, instruments: [instrument, instrument] } }).success, false);
 });
 
-test("methods confirmations are private, replayable and tied to the saved profile revision", async (t) => {
+test("the researcher can record an ethics decision with or without a supporting file", () => {
+  const input = { version: 0, profileVersion: 1, operationId: id(20), confirm: false };
+  assert.equal(blankMethodsEthics.approval, "unrecorded");
+  assert.equal(Object.keys(blankMethodsEthics.checklist).length, 5);
+  const ethics = { ...blankMethodsEthics, approval: "exempt", decisionNote: "Board determination filed under EX-23." };
+  for (const attachmentId of [null, id(21)]) {
+    const parsed = methodsInput.parse({ ...input, plan: { ...plan, ethics: { ...ethics, attachmentId } } });
+    assert.deepEqual(parsed.plan.ethics, { ...ethics, attachmentId });
+  }
+  assert.equal(methodsInput.safeParse({ ...input, plan: { ...plan, ethics: { ...ethics, approval: "etta-approved" } } }).success, false);
+  assert.equal(methodsInput.safeParse({ ...input, plan: { ...plan, ethics: { ...ethics, checklist: {} } } }).success, false);
+});
+
+test("methods confirmations and ethics files are private and tied to saved revisions", async (t) => {
   const db = new PGlite({ extensions: { pg_trgm, vector } });
   t.after(() => db.close());
   await db.exec(`
@@ -108,19 +122,42 @@ test("methods confirmations are private, replayable and tied to the saved profil
   assert.equal((await save(owner, 1, 1, 12, true)).status, "conflict");
   await db.query("select public.commit_research_profile($1,$2,1,$3,$4)", [owner, project, id(3), { ...profile, questions: ["Updated question?"] }]);
   assert.equal((await save(owner, 2, 1, 12, true)).status, "profile-conflict");
-  assert.equal((await save(owner, 2, 2, 12, false)).status, "saved");
+  const otherProject = id(18);
+  await db.query(`insert into public.research_projects(id,owner_id,title,pathway,mode,consent_version)
+    values ($1,$2,'Second study','masters','proposal','research-discovery-v1')`, [otherProject, owner]);
+  const archive = `insert into public.research_manuscript_imports
+    (id,project_id,owner_id,file_name,format,size_bytes,sha256,original,state,sections,purpose)
+    values ($1,$2,$3,'decision.txt','txt',1,repeat('a',64),decode('61','hex'),$4,'[]'::jsonb,$5)`;
+  await db.query(archive, [id(19), project, owner, "archived", "ethics-support"]);
+  await db.query(archive, [id(20), otherProject, owner, "archived", "ethics-support"]);
+  await db.query(archive, [id(21), project, owner, "needs-text", "programme-guide"]);
+  await assert.rejects(db.query(archive, [id(22), project, owner, "needs-text", "ethics-support"]), { code: "23514" });
+  const ethics = { ...blankMethodsEthics, approval: "approved" as const, decisionNote: "Recorded from committee letter." };
+  for (const attachmentId of [id(20), id(21), id(99)]) {
+    await assert.rejects(save(owner, 2, 2, 12, false, { ...plan, ethics: { ...ethics, attachmentId } }), { code: "PT422" });
+  }
+  const withFile = { ...plan, ethics: { ...ethics, attachmentId: id(19) } };
+  assert.equal((await save(owner, 2, 2, 12, false, withFile)).status, "saved");
+  assert.equal((await save(owner, 3, 2, 13, false, { ...plan, ethics })).status, "saved");
   await db.exec("reset role; set role authenticated");
   await db.query("select set_config('request.jwt.claim.sub',$1,false)", [stranger]);
   assert.deepEqual((await db.query("select version from public.research_methods_revisions")).rows, []);
-  await assert.rejects(save(owner, 3, 2, 14, false), { code: "42501" });
+  assert.deepEqual((await db.query("select id from public.research_manuscript_imports where purpose = 'ethics-support'")).rows, []);
+  await assert.rejects(save(owner, 4, 2, 14, false), { code: "42501" });
   await db.query("select set_config('request.jwt.claim.sub',$1,false)", [owner]);
   assert.deepEqual((await db.query("select version,profile_version, confirmed_at is not null as confirmed from public.research_methods_revisions order by version")).rows, [
     { version: 1, profile_version: 1, confirmed: false }, { version: 2, profile_version: 1, confirmed: true },
     { version: 3, profile_version: 2, confirmed: false },
+    { version: 4, profile_version: 2, confirmed: false },
   ]);
+  assert.deepEqual((await db.query(`select version,plan #>> '{ethics,attachmentId}' as attachment
+    from public.research_methods_revisions where plan ? 'ethics' order by version`)).rows, [
+    { version: 3, attachment: id(19) }, { version: 4, attachment: null },
+  ]);
+  await assert.rejects(db.query("select original from public.research_manuscript_imports where id = $1", [id(19)]), { code: "42501" });
   await db.exec("reset role; set role service_role");
   await db.query("select public.manage_research_project($1,$2,0,$3,'trash',null)", [owner, project, id(15)]);
-  assert.equal((await save(owner, 3, 2, 16, false)).status, "not-found");
+  assert.equal((await save(owner, 4, 2, 16, false)).status, "not-found");
   await db.exec("reset role; set role authenticated");
   assert.deepEqual((await db.query("select version from public.research_methods_revisions")).rows, []);
 });

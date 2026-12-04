@@ -48,6 +48,8 @@ In **Methods**, compare four research designs and link every objective to its re
 
 Record your sampling frame, selection and eligibility criteria in **Methods**. For a simple random sample used to estimate one population proportion, the optional calculator shows the inputs, formula, completed-response target, and invitation estimate. You can add operational definitions and draft instruments with supporting sources and notes. PenPal labels instrument drafts as unvalidated until you record a source and explain its validation evidence.
 
+The **Ethics and permissions** checklist in Methods records consent, confidentiality, safeguards for sensitive populations, institutional approval and permissions, and data handling. Enter the approval status reported by your institution and record study limitations before sharing the plan. Attach an optional redacted decision or permission letter (PDF, DOCX, or UTF-8 text up to 3 MB). Supporting files stay in the private project archive as originals. Saved plans keep the file reference and researcher-recorded status for that revision.
+
 **Export manuscript** previews a saved revision before downloading an editable DOCX. Export the current saved draft from **Write** or choose a past revision in **Revision history**. DOCX uses A4 pages with automatic page numbers, retains heading levels and supported inline formatting, and links formatted citations to the generated reference list. Export warnings can be downloaded separately.
 
 Under **Document requirements**, upload a programme guide or journal instructions and cite the rule’s page or section. Apply the rule to the entire manuscript or an outline section. Saved profile revisions retain earlier wording and links to the original private files.

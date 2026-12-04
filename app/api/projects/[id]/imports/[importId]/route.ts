@@ -56,6 +56,7 @@ export async function POST(request: Request, { params }: Context) {
       getProject(session, id), readManuscriptImport(session, id, importId),
     ]);
     if (!project || !manuscript) return missing();
+    if (manuscript.purpose === "ethics-support") return reply({ error: "Attach this file in the Methods workspace." }, 422);
     if (manuscript.purpose !== "manuscript") return reply({ error: "Cite this guide in the research profile." }, 422);
     if (!manuscript.sections.length) return reply({ error: "This file has no extracted text to map." }, 422);
     const saved = await applyManuscriptImport(session, project, manuscript, input.data);

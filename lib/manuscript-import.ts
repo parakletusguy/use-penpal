@@ -9,13 +9,17 @@ export const manuscriptFormats = ["docx", "pdf", "txt"] as const;
 export type ManuscriptFormat = typeof manuscriptFormats[number];
 export const guidePurposes = ["programme-guide", "journal-instructions"] as const;
 export type GuidePurpose = typeof guidePurposes[number];
-export type FilePurpose = "manuscript" | GuidePurpose;
+export const ethicsFilePurpose = "ethics-support";
+export const filePurposes = ["manuscript", ...guidePurposes, ethicsFilePurpose] as const;
+export type FilePurpose = typeof filePurposes[number];
+export const archiveKinds = ["manuscript", "guidance", "ethics"] as const;
+export type ArchiveKind = typeof archiveKinds[number];
 export const purposeLabels: Record<GuidePurpose, string> = {
   "programme-guide": "Programme guide", "journal-instructions": "Journal instructions",
 };
-export type ImportState = "ready" | "partial" | "needs-text" | "failed";
+export type ImportState = "ready" | "partial" | "needs-text" | "failed" | "archived";
 export type ImportedSection = { heading: string; paragraphs: string[] };
-export type ImportExtraction = { state: ImportState; sections: ImportedSection[]; notices: string[] };
+export type ImportExtraction = { state: Exclude<ImportState, "archived">; sections: ImportedSection[]; notices: string[] };
 export type ManuscriptImportSummary = {
   id: string; file_name: string; format: ManuscriptFormat; size_bytes: number; purpose: FilePurpose;
   state: ImportState; notices: string[]; created_at: string;

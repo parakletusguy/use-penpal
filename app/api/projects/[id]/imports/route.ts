@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { matchesManuscriptFormat } from "@/lib/manuscript-extraction";
-import { guidePurposes, manuscriptMaxBytes, type FilePurpose } from "@/lib/manuscript-import";
+import { archiveKinds, filePurposes, manuscriptMaxBytes } from "@/lib/manuscript-import";
 import { listManuscriptImports, manuscriptFileName, storeManuscriptImport } from "@/lib/manuscript-imports";
 import { ownsProject } from "@/lib/repository";
 import { getSession } from "@/lib/supabase";
@@ -18,8 +18,8 @@ export async function GET(request: Request, { params }: Context) {
   if (!projectIdSchema.safeParse(id).success) return notFound();
   const query = new URL(request.url).searchParams;
   const rawOffset = query.get("offset") ?? "0";
-  const kind = query.get("kind") ?? "manuscript";
-  if (kind !== "guidance" && kind !== "manuscript") return reply({ error: "Unknown archive category." }, 400);
+  const kind = archiveKinds.find((value) => value === (query.get("kind") ?? "manuscript"));
+  if (!kind) return reply({ error: "Unknown archive category." }, 400);
   if (!/^\d{1,6}$/.test(rawOffset)) return reply({ error: "Invalid archive page." }, 400);
   try {
     const session = await getSession();
@@ -56,8 +56,7 @@ export async function POST(request: Request, { params }: Context) {
   if (!projectIdSchema.safeParse(id).success) return notFound();
   const file = manuscriptFileName(request.headers.get("x-penpal-file-name"));
   const rawPurpose = request.headers.get("x-penpal-file-purpose") ?? "manuscript";
-  const purpose: FilePurpose | undefined = rawPurpose === "manuscript"
-    ? rawPurpose : guidePurposes.find((value) => value === rawPurpose);
+  const purpose = filePurposes.find((value) => value === rawPurpose);
   if (!purpose) return reply({ error: "Choose the type of file you’re uploading." }, 400);
   if (!file || request.headers.get("content-type") !== "application/octet-stream") {
     return reply({ error: "Choose a DOCX, PDF, or UTF-8 TXT file with a name up to 180 characters." }, 415);

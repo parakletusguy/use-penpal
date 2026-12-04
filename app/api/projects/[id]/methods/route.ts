@@ -67,7 +67,10 @@ export async function POST(request: Request, { params }: Context) {
     if (result.status === "conflict") return reply({ error: "A newer methods plan is saved. Reopen it before saving changes." }, 409);
     if (result.status !== "saved") return reply({ error: "This methods plan could not be saved." }, 400);
     return reply(result, 201);
-  } catch {
+  } catch (error) {
+    if (error && typeof error === "object" && "code" in error && error.code === "PT422") {
+      return reply({ error: "Choose a supporting file from this project’s ethics archive." }, 422);
+    }
     return reply({ error: "The methods plan could not be saved. Try again." }, 503);
   }
 }

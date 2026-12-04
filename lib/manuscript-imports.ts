@@ -1,7 +1,7 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import { extractManuscript } from "@/lib/manuscript-extraction";
-import { appendImportedSections, guidePurposes, manuscriptFormats, type FilePurpose, type GuideSource,
+import { appendImportedSections, ethicsFilePurpose, guidePurposes, manuscriptFormats, type ArchiveKind, type FilePurpose, type GuideSource,
   type ImportTarget, type ManuscriptFormat, type ManuscriptImport, type ManuscriptImportSummary } from "@/lib/manuscript-import";
 import { withPathwayOutline } from "@/lib/outline";
 import { readRevision, type CommitResult } from "@/lib/revisions";
@@ -12,6 +12,9 @@ type Session = NonNullable<Awaited<ReturnType<typeof getSession>>>;
 const metadata = "id,file_name,format,size_bytes,state,notices,created_at,purpose";
 const detail = metadata + ",sections";
 const pageSize = 20;
+const archivePurposes: Record<ArchiveKind, readonly FilePurpose[]> = {
+  manuscript: ["manuscript"], guidance: guidePurposes, ethics: [ethicsFilePurpose],
+};
 
 export function manuscriptFileName(header: string | null) {
   if (!header || header.length > 2400) return null;
@@ -24,10 +27,10 @@ export function manuscriptFileName(header: string | null) {
   }
 }
 
-export async function listManuscriptImports(session: Session, projectId: string, offset: number, kind: "manuscript" | "guidance" = "manuscript") {
+export async function listManuscriptImports(session: Session, projectId: string, offset: number, kind: ArchiveKind = "manuscript") {
   const { data, error } = await session.client.from("research_manuscript_imports").select(metadata)
     .eq("project_id", projectId).eq("owner_id", session.id)
-    .in("purpose", kind === "guidance" ? guidePurposes : ["manuscript"]).order("created_at", { ascending: false })
+    .in("purpose", archivePurposes[kind]).order("created_at", { ascending: false })
     .order("id", { ascending: false }).range(offset, offset + pageSize);
   if (error) throw error;
   const imports = data as ManuscriptImportSummary[];
@@ -59,7 +62,8 @@ export async function storeManuscriptImport(session: Session, projectId: string,
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   const existing = await findImport(session, projectId, "sha256", sha256, purpose);
   if (existing) return existing;
-  const extraction = await extractManuscript(bytes, file.format);
+  const extraction = purpose === ethicsFilePurpose ? { state: "archived", sections: [], notices: [] }
+    : await extractManuscript(bytes, file.format);
   const { data, error } = await writer().from("research_manuscript_imports").insert({
     project_id: projectId, owner_id: session.id, file_name: file.name, format: file.format, size_bytes: bytes.length,
     sha256, purpose, original: "\\x" + bytes.toString("hex"), ...extraction,

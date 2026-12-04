@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useId, useRef, useState } from "react";
 import { History, Save } from "lucide-react";
+import { EthicsFields, EthicsSnapshot } from "@/components/methods-ethics";
 import { EttaAvatar, Modal } from "@/components/primitives";
 import { InstrumentFields, MethodsPlanningSnapshot, SamplingFields, type InstrumentSource } from "@/components/methods-planning";
 import { ProjectRequestError, requestJson } from "@/lib/api-client";
@@ -76,6 +77,7 @@ function MethodsHistory({ path, projectId, onClose }: { path: string; projectId:
         </dl>
       </article>)}
       <MethodsPlanningSnapshot sampling={details.plan.sampling} instruments={details.plan.instruments} projectId={projectId} />
+      {details.plan.ethics && <EthicsSnapshot projectId={projectId} ethics={details.plan.ethics} />}
     </div>}
   </Modal>;
 }
@@ -210,6 +212,7 @@ export function MethodsPlanEditor({ projectId, initial, sources }: { projectId: 
       <SamplingFields plan={plan.sampling} disabled={busy} onChange={(sampling) => edit({ ...plan, sampling })} />
       <InstrumentFields projectId={projectId} entries={plan.instruments ?? []} disabled={busy} sources={sources}
         onChange={(instruments) => edit({ ...plan, instruments })} />
+      <EthicsFields projectId={projectId} ethics={plan.ethics} disabled={busy} onChange={(ethics) => edit({ ...plan, ethics })} />
       <section className="panel detail-panel form-stack" aria-label="Confirm methods plan">
         <h2><EttaAvatar /> Review the plan</h2>
         {issues.length > 0 && <ul className="methods-issues">{issues.map((issue) => <li key={issue}>{issue}</li>)}</ul>}
