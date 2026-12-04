@@ -8,6 +8,7 @@ import { ResearchProfileForm } from "@/components/research-profile";
 import { formatCitationStyles } from "@/lib/citations";
 import { toAuditSource } from "@/lib/citation-audit";
 import { readEvidencePassage } from "@/lib/evidence";
+import { readGuideSources } from "@/lib/manuscript-imports";
 import { getProject, listSources } from "@/lib/repository";
 import { outlineOf, withPathwayOutline } from "@/lib/outline";
 import { pendingProfileReviews, reviewLabels, stageLabels } from "@/lib/research-profile";
@@ -31,6 +32,8 @@ export default async function Workspace({ params, searchParams }: Props) {
   ]);
   if (!project) notFound();
   const profile = savedProfile ?? profileBaseline(project);
+  const guides = view === "profile"
+    ? await readGuideSources(session, id, (profile.profile.citedRules ?? []).map(({ sourceId }) => sourceId)) : [];
   const pending = pendingProfileReviews(reviews);
   const manuscript = view === "literature" ? null : withPathwayOutline(project.draft, project.pathway, project.mode);
   const currentPathway = pathways.find((item) => item.id === project.pathway) ?? pathways[0];
@@ -58,7 +61,7 @@ export default async function Workspace({ params, searchParams }: Props) {
               meaningAvailable={Boolean(process.env.OPENAI_API_KEY)} />
           </>
             : view === "profile" && manuscript ? <ResearchProfileForm key={id} projectId={id}
-              initial={profile} initialReviews={reviews} outline={outlineOf(manuscript)} />
+              initial={profile} initialReviews={reviews} initialGuides={guides} outline={outlineOf(manuscript)} />
             : view === "write" && manuscript ? <Writing key={id} id={id} ownerId={session.id} title={project.title}
               document={manuscript} version={project.draft_version} initialCitationStyle={project.citation_style}
               profileTopic={profile.profile.topic} profileReviews={pending.filter(({ area }) => area !== "analysis").map(({ area }) => reviewLabels[area])}

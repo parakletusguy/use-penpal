@@ -1,7 +1,7 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import { extractManuscript } from "@/lib/manuscript-extraction";
-import { appendImportedSections, manuscriptFormats,
+import { appendImportedSections, guidePurposes, manuscriptFormats, type FilePurpose, type GuideSource,
   type ImportTarget, type ManuscriptFormat, type ManuscriptImport, type ManuscriptImportSummary } from "@/lib/manuscript-import";
 import { withPathwayOutline } from "@/lib/outline";
 import { readRevision, type CommitResult } from "@/lib/revisions";
@@ -9,7 +9,7 @@ import { writer, type getSession } from "@/lib/supabase";
 import type { Project } from "@/lib/workflow";
 
 type Session = NonNullable<Awaited<ReturnType<typeof getSession>>>;
-const metadata = "id,file_name,format,size_bytes,state,notices,created_at";
+const metadata = "id,file_name,format,size_bytes,state,notices,created_at,purpose";
 const detail = metadata + ",sections";
 const pageSize = 20;
 
@@ -24,18 +24,20 @@ export function manuscriptFileName(header: string | null) {
   }
 }
 
-export async function listManuscriptImports(session: Session, projectId: string, offset: number) {
+export async function listManuscriptImports(session: Session, projectId: string, offset: number, kind: "manuscript" | "guidance" = "manuscript") {
   const { data, error } = await session.client.from("research_manuscript_imports").select(metadata)
-    .eq("project_id", projectId).eq("owner_id", session.id).order("created_at", { ascending: false })
+    .eq("project_id", projectId).eq("owner_id", session.id)
+    .in("purpose", kind === "guidance" ? guidePurposes : ["manuscript"]).order("created_at", { ascending: false })
     .order("id", { ascending: false }).range(offset, offset + pageSize);
   if (error) throw error;
   const imports = data as ManuscriptImportSummary[];
   return { imports: imports.slice(0, pageSize), next: imports.length > pageSize ? offset + pageSize : null };
 }
 
-async function findImport(session: Session, projectId: string, field: "id" | "sha256", value: string) {
-  const { data, error } = await session.client.from("research_manuscript_imports").select(detail)
-    .eq("project_id", projectId).eq("owner_id", session.id).eq(field, value).maybeSingle();
+async function findImport(session: Session, projectId: string, field: "id" | "sha256", value: string, purpose?: FilePurpose) {
+  const query = session.client.from("research_manuscript_imports").select(detail)
+    .eq("project_id", projectId).eq("owner_id", session.id).eq(field, value);
+  const { data, error } = await (purpose ? query.eq("purpose", purpose) : query).maybeSingle();
   if (error) throw error;
   return data as ManuscriptImport | null;
 }
@@ -44,17 +46,25 @@ export function readManuscriptImport(session: Session, projectId: string, import
   return findImport(session, projectId, "id", importId);
 }
 
+export async function readGuideSources(session: Session, projectId: string, ids: string[]) {
+  if (!ids.length) return [];
+  const { data, error } = await session.client.from("research_manuscript_imports").select("id,file_name,purpose")
+    .eq("project_id", projectId).eq("owner_id", session.id).in("purpose", guidePurposes).in("id", [...new Set(ids)]);
+  if (error) throw error;
+  return data as GuideSource[];
+}
+
 export async function storeManuscriptImport(session: Session, projectId: string,
-  file: { name: string; format: ManuscriptFormat }, bytes: Buffer) {
+  file: { name: string; format: ManuscriptFormat }, bytes: Buffer, purpose: FilePurpose = "manuscript") {
   const sha256 = createHash("sha256").update(bytes).digest("hex");
-  const existing = await findImport(session, projectId, "sha256", sha256);
+  const existing = await findImport(session, projectId, "sha256", sha256, purpose);
   if (existing) return existing;
   const extraction = await extractManuscript(bytes, file.format);
   const { data, error } = await writer().from("research_manuscript_imports").insert({
     project_id: projectId, owner_id: session.id, file_name: file.name, format: file.format, size_bytes: bytes.length,
-    sha256, original: "\\x" + bytes.toString("hex"), ...extraction,
+    sha256, purpose, original: "\\x" + bytes.toString("hex"), ...extraction,
   }).select(detail).single();
-  if (error?.code === "23505") return findImport(session, projectId, "sha256", sha256);
+  if (error?.code === "23505") return findImport(session, projectId, "sha256", sha256, purpose);
   if (error) throw error;
   return data as unknown as ManuscriptImport;
 }

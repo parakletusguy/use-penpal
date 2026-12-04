@@ -9,14 +9,14 @@ import { projectIdSchema } from "@/lib/workflow";
 type Context = { params: Promise<{ id: string; importId: string }> };
 const headers = { "Cache-Control": "private, no-store" };
 const reply = (data: object, status = 200) => NextResponse.json(data, { status, headers });
-const missing = () => reply({ error: "Imported manuscript not found." }, 404);
+const missing = () => reply({ error: "Imported file not found." }, 404);
 
 export async function GET(request: Request, { params }: Context) {
   const { id, importId } = await params;
   if (![id, importId].every((value) => projectIdSchema.safeParse(value).success)) return missing();
   try {
     const session = await getSession();
-    if (!session) return reply({ error: "Sign in again to open this manuscript." }, 401);
+    if (!session) return reply({ error: "Sign in again to open this file." }, 401);
     if (new URL(request.url).searchParams.get("download") === "1") {
       const file = await downloadManuscript(session, id, importId);
       if (!file) return missing();
@@ -30,7 +30,7 @@ export async function GET(request: Request, { params }: Context) {
     const manuscript = await readManuscriptImport(session, id, importId);
     return manuscript ? reply({ manuscript }) : missing();
   } catch {
-    return reply({ error: "This manuscript could not be opened." }, 503);
+    return reply({ error: "This file could not be opened." }, 503);
   }
 }
 
@@ -55,6 +55,7 @@ export async function POST(request: Request, { params }: Context) {
       getProject(session, id), readManuscriptImport(session, id, importId),
     ]);
     if (!project || !manuscript) return missing();
+    if (manuscript.purpose !== "manuscript") return reply({ error: "Cite this guide in the research profile." }, 422);
     if (!manuscript.sections.length) return reply({ error: "This file has no extracted text to map." }, 422);
     const saved = await applyManuscriptImport(session, project, manuscript, input.data);
     if (saved.status === "conflict") return reply({ error: "A newer draft revision exists. Reopen the draft and review the mapping again." }, 409);

@@ -3,16 +3,20 @@
 import Link from "next/link";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { BadgeCheck, History, Save } from "lucide-react";
+import { CitedRuleFields, CitedRuleSnapshot, GuideLibrary } from "@/components/guidance-sources";
 import { Modal } from "@/components/primitives";
 import { ProjectRequestError, requestJson } from "@/lib/api-client";
+import type { GuideSource } from "@/lib/manuscript-import";
 import { chaptersToReview, dataStages, pendingProfileReviews, profileLabels, researchProfileSchema, reviewLabels, stageLabels,
-  type ProfileField, type ProfileReview, type ProfileRevision, type ProfileRevisionSummary, type ResearchProfile } from "@/lib/research-profile";
+  type CitedRule, type ProfileField, type ProfileReview, type ProfileRevision, type ProfileRevisionSummary, type ResearchProfile } from "@/lib/research-profile";
 import { projectPath, type DraftSection } from "@/lib/workflow";
 
-type ProfileResponse = { revision: ProfileRevision; reviews: ProfileReview[] };
+type ProfileSnapshot = { revision: ProfileRevision; guides: GuideSource[] };
+type ProfileResponse = ProfileSnapshot & { reviews: ProfileReview[] };
 type HistoryPage = { revisions: ProfileRevisionSummary[]; next: number | null };
-type EditableFields = Record<ProfileField, string>;
-type TextField = Exclude<ProfileField, "dataStage">;
+type EditableField = Exclude<ProfileField, "citedRules">;
+type EditableFields = Record<EditableField, string>;
+type TextField = Exclude<EditableField, "dataStage">;
 const messageFor = (error: unknown) => error instanceof Error ? error.message : "That action could not be completed.";
 const revisionLabel = (version: number) => version === 0 ? "Starting profile" : "Revision " + version;
 const time = (value: string) => new Date(value).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -25,18 +29,21 @@ const textFields = {
   terms: { limit: 4815, list: true }, documentRules: { limit: 3000, list: false },
 } satisfies Record<TextField, { limit: number; list: boolean }>;
 
-function editable(profile: ResearchProfile): EditableFields {
+function editable({ citedRules = [], ...profile }: ResearchProfile): { fields: EditableFields; rules: CitedRule[] } {
   return {
-    ...profile, questions: profile.questions.join("\n"), objectives: profile.objectives.join("\n"),
-    hypotheses: profile.hypotheses.join("\n"), variables: profile.variables.join("\n"), terms: profile.terms.join("\n"),
+    fields: {
+      ...profile, questions: profile.questions.join("\n"), objectives: profile.objectives.join("\n"),
+      hypotheses: profile.hypotheses.join("\n"), variables: profile.variables.join("\n"), terms: profile.terms.join("\n"),
+    },
+    rules: citedRules,
   };
 }
 
-function parseFields(fields: EditableFields) {
+function parseFields(fields: EditableFields, rules: CitedRule[]) {
   const entries = (value: string) => value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   return researchProfileSchema.safeParse({
     ...fields, questions: entries(fields.questions), objectives: entries(fields.objectives),
-    hypotheses: entries(fields.hypotheses), variables: entries(fields.variables), terms: entries(fields.terms),
+    hypotheses: entries(fields.hypotheses), variables: entries(fields.variables), terms: entries(fields.terms), citedRules: rules,
   });
 }
 
@@ -44,9 +51,11 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   return <fieldset className="panel profile-fields"><legend>{title}</legend>{children}</fieldset>;
 }
 
-function ProfileHistory({ path, onClose }: { path: string; onClose: () => void }) {
+function ProfileHistory({ path, projectId, outline, onClose }: {
+  path: string; projectId: string; outline: DraftSection["attrs"][]; onClose: () => void;
+}) {
   const [page, setPage] = useState<HistoryPage>();
-  const [snapshot, setSnapshot] = useState<ProfileRevision>();
+  const [snapshot, setSnapshot] = useState<ProfileSnapshot>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -76,9 +85,9 @@ function ProfileHistory({ path, onClose }: { path: string; onClose: () => void }
         <time dateTime={row.created_at}>{time(row.created_at)}</time>
         {row.changed_fields.length > 0 && <p>{row.changed_fields.map((field) => profileLabels[field]).join(", ")}</p>}
         <button className="button secondary" type="button" disabled={busy} onClick={() => void load(async () => {
-          const result = await requestJson<{ revision: ProfileRevision }>(path + "?version=" + row.version,
+          const result = await requestJson<ProfileSnapshot>(path + "?version=" + row.version,
             { signal: AbortSignal.timeout(20_000) });
-          setSnapshot(result.revision);
+          setSnapshot(result);
         })}>View {revisionLabel(row.version).toLowerCase()}</button>
       </li>)}
     </ul>}
@@ -90,24 +99,32 @@ function ProfileHistory({ path, onClose }: { path: string; onClose: () => void }
       })}>Earlier revisions</button>}
     {snapshot && <>
       <button className="text-button inline-link" type="button" onClick={() => setSnapshot(undefined)}>All profile revisions</button>
-      <h3>{revisionLabel(snapshot.version)}</h3>
+      <h3>{revisionLabel(snapshot.revision.version)}</h3>
       <dl className="profile-snapshot">{(Object.keys(profileLabels) as ProfileField[]).map((field) => {
-        const value = snapshot.profile[field];
+        const profile = snapshot.revision.profile;
+        if (field === "citedRules") return profile.citedRules?.length ? <div key={field}>
+          <dt>{profileLabels[field]}</dt><dd><CitedRuleSnapshot projectId={projectId} rules={profile.citedRules}
+            sources={snapshot.guides} outline={outline} /></dd>
+        </div> : null;
+        const value = profile[field];
         if (Array.isArray(value) ? value.length === 0 : !value) return null;
         return <div key={field}><dt>{profileLabels[field]}</dt><dd>
-          {field === "dataStage" ? stageLabels[snapshot.profile.dataStage] : Array.isArray(value) ? value.join("\n") : value}
+          {field === "dataStage" ? stageLabels[profile.dataStage] : Array.isArray(value) ? value.join("\n") : value}
         </dd></div>;
       })}</dl>
     </>}
   </Modal>;
 }
 
-export function ResearchProfileForm({ projectId, initial, initialReviews, outline }: {
-  projectId: string; initial: ProfileRevision; initialReviews: ProfileReview[]; outline: DraftSection["attrs"][];
+export function ResearchProfileForm({ projectId, initial, initialReviews, initialGuides, outline }: {
+  projectId: string; initial: ProfileRevision; initialReviews: ProfileReview[]; initialGuides: GuideSource[]; outline: DraftSection["attrs"][];
 }) {
   const path = "/api/projects/" + projectId + "/profile";
   const [revision, setRevision] = useState(initial);
-  const [values, setValues] = useState(() => editable(initial.profile));
+  const [draft, setDraft] = useState(() => editable(initial.profile));
+  const { fields: values, rules } = draft;
+  const [guides, setGuides] = useState(initialGuides);
+  const [guideTarget, setGuideTarget] = useState<string | null>(null);
   const [reviews, setReviews] = useState(initialReviews);
   const [busy, setBusy] = useState(false);
   const [conflict, setConflict] = useState(false);
@@ -119,11 +136,12 @@ export function ResearchProfileForm({ projectId, initial, initialReviews, outlin
   const pending = pendingProfileReviews(reviews);
   const analysisSection = ["analysis-plan", "results", "methods", "synthesis"]
     .map((id) => outline.find((section) => section.id === id)).find((section) => section !== undefined);
-  const dirty = JSON.stringify(values) !== JSON.stringify(editable(revision.profile));
+  const dirty = JSON.stringify(draft) !== JSON.stringify(editable(revision.profile));
 
   function applyResponse(result: ProfileResponse) {
     setRevision(result.revision);
-    setValues(editable(result.revision.profile));
+    setDraft(editable(result.revision.profile));
+    setGuides(result.guides);
     setReviews(result.reviews);
     setConflict(false);
     attempt.current = null;
@@ -142,10 +160,11 @@ export function ResearchProfileForm({ projectId, initial, initialReviews, outlin
   }
 
   function save() {
-    const parsed = parseFields(values);
+    const parsed = parseFields(values, rules);
     if (!parsed.success) {
       const field = parsed.error.issues[0]?.path[0] as ProfileField | undefined;
-      setError(field ? "Review the " + profileLabels[field].toLowerCase() + " field. Lists allow up to 16 items of 300 characters each."
+      setError(field === "citedRules" ? "Enter the requirement and page or section for each cited rule."
+        : field ? "Review the " + profileLabels[field].toLowerCase() + " field. Lists allow up to 16 items of 300 characters each."
         : "Check the profile fields and try again.");
       return;
     }
@@ -173,9 +192,24 @@ export function ResearchProfileForm({ projectId, initial, initialReviews, outlin
     });
   }
 
-  function change(field: ProfileField, value: string) {
-    setValues((previous) => ({ ...previous, [field]: value }));
+  function change(field: EditableField, value: string) {
+    setDraft((previous) => ({ ...previous, fields: { ...previous.fields, [field]: value } }));
     setStatus("");
+  }
+
+  function changeRules(next: CitedRule[]) {
+    setDraft((previous) => ({ ...previous, rules: next }));
+    setStatus("");
+    setError("");
+  }
+
+  function selectGuide({ id, file_name, purpose }: GuideSource) {
+    setGuides((previous) => [...previous.filter((source) => source.id !== id), { id, file_name, purpose }]);
+    changeRules(guideTarget === "new"
+      ? [...rules, { id: crypto.randomUUID(), sourceId: id, requirement: "", locator: "", chapterId: null }]
+      : rules.map((rule) => rule.id === guideTarget && rule.sourceId !== id
+        ? { ...rule, sourceId: id, locator: "" } : rule));
+    setGuideTarget(null);
   }
 
   function field(name: TextField) {
@@ -222,7 +256,11 @@ export function ResearchProfileForm({ projectId, initial, initialReviews, outlin
             </select>
           </div>
         </Section>
-        <Section title="Document requirements">{field("documentRules")}</Section>
+        <Section title="Document requirements">
+          {field("documentRules")}
+          <CitedRuleFields projectId={projectId} rules={rules} sources={guides} outline={outline} disabled={busy}
+            onChange={changeRules} onPick={setGuideTarget} />
+        </Section>
         <div><button className="button primary" type="submit" disabled={!dirty || busy || conflict}>
           <Save size={17} aria-hidden="true" />{busy ? "Please wait…" : "Save profile"}
         </button></div>
@@ -254,6 +292,7 @@ export function ResearchProfileForm({ projectId, initial, initialReviews, outlin
         </section>)}
       </aside>
     </div>
-    {history && <ProfileHistory path={path} onClose={() => setHistory(false)} />}
+    {guideTarget && <GuideLibrary projectId={projectId} onClose={() => setGuideTarget(null)} onSelect={selectGuide} />}
+    {history && <ProfileHistory path={path} projectId={projectId} outline={outline} onClose={() => setHistory(false)} />}
   </section>;
 }

@@ -7,14 +7,25 @@ export const manuscriptMaxParagraphs = 280;
 export const manuscriptMaxCharacters = 120_000;
 export const manuscriptFormats = ["docx", "pdf", "txt"] as const;
 export type ManuscriptFormat = typeof manuscriptFormats[number];
+export const guidePurposes = ["programme-guide", "journal-instructions"] as const;
+export type GuidePurpose = typeof guidePurposes[number];
+export type FilePurpose = "manuscript" | GuidePurpose;
+export const purposeLabels: Record<GuidePurpose, string> = {
+  "programme-guide": "Programme guide", "journal-instructions": "Journal instructions",
+};
 export type ImportState = "ready" | "partial" | "needs-text" | "failed";
 export type ImportedSection = { heading: string; paragraphs: string[] };
 export type ImportExtraction = { state: ImportState; sections: ImportedSection[]; notices: string[] };
 export type ManuscriptImportSummary = {
-  id: string; file_name: string; format: ManuscriptFormat; size_bytes: number;
+  id: string; file_name: string; format: ManuscriptFormat; size_bytes: number; purpose: FilePurpose;
   state: ImportState; notices: string[]; created_at: string;
 };
 export type ManuscriptImport = ManuscriptImportSummary & { sections: ImportedSection[] };
+export type GuideSource = Pick<ManuscriptImportSummary, "id" | "file_name"> & { purpose: GuidePurpose };
+
+export function isGuideSource(source: ManuscriptImportSummary): source is ManuscriptImportSummary & GuideSource {
+  return source.purpose === "programme-guide" || source.purpose === "journal-instructions";
+}
 
 export const importMapping = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("skip") }),

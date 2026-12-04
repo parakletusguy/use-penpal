@@ -1,11 +1,14 @@
 import "server-only";
-import { startingProfile, type ProfileRevision, type ProfileRevisionSummary, type ProfileReview,
+import { outlineOf, withPathwayOutline } from "@/lib/outline";
+import { profileWithCitedRules, startingProfile, type ProfileRevision, type ProfileRevisionSummary, type ProfileReview,
   type ResearchProfile, type ReviewArea } from "@/lib/research-profile";
 import { writer, type getSession } from "@/lib/supabase";
 import type { Project } from "@/lib/workflow";
 
 type Session = NonNullable<Awaited<ReturnType<typeof getSession>>>;
-type SaveResult = { status: "saved"; version: number } | { status: "not-found" | "conflict" | "invalid" };
+type SaveResult = { status: "saved"; version: number } | {
+  status: "not-found" | "conflict" | "invalid" | "invalid-guide" | "invalid-chapter";
+};
 const profileColumns = "version,changed_fields,created_at,profile";
 const profileHistoryColumns = "version,changed_fields,created_at";
 const reviewColumns = "area,changed_version,changed_fields,reviewed_version,reviewed_at";
@@ -40,12 +43,20 @@ export async function readProfileReviews(session: Session, projectId: string) {
   return data as ProfileReview[];
 }
 
-export async function saveResearchProfile(session: Session, projectId: string,
+export async function saveResearchProfile(session: Session, project: Project,
   input: { profile: ResearchProfile; version: number; operationId: string }) {
+  const previous = await readProfileRevision(session, project.id, input.version);
+  if (input.profile.citedRules?.length) {
+    const outline = outlineOf(withPathwayOutline(project.draft, project.pathway, project.mode));
+    const retained = new Map(previous?.profile.citedRules?.map(({ id, chapterId }) => [id, chapterId]));
+    if (input.profile.citedRules.some(({ id, chapterId }) => chapterId && retained.get(id) !== chapterId
+      && !outline.some((section) => section.id === chapterId))) return { status: "invalid-chapter" } as const;
+  }
   const { data, error } = await writer().rpc("commit_research_profile", {
-    p_owner_id: session.id, p_project_id: projectId, p_version: input.version,
-    p_operation_id: input.operationId, p_profile: input.profile,
+    p_owner_id: session.id, p_project_id: project.id, p_version: input.version,
+    p_operation_id: input.operationId, p_profile: profileWithCitedRules(input.profile, previous?.profile),
   });
+  if (error?.code === "23503") return { status: "invalid-guide" } as const;
   if (error) throw error;
   return data as SaveResult;
 }

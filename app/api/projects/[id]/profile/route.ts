@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getProject } from "@/lib/repository";
+import { readGuideSources } from "@/lib/manuscript-imports";
 import { researchProfileSchema, reviewAreas } from "@/lib/research-profile";
 import { listProfileRevisions, profileBaseline, readProfileRevision, readProfileReviews,
   reviewProfileArea, saveResearchProfile } from "@/lib/research-profiles";
@@ -34,8 +35,9 @@ export async function GET(request: Request, { params }: Context) {
     const revision = await readProfileRevision(session, id, version.data)
       ?? (version.data === undefined || version.data === 0 ? profileBaseline(project) : null);
     if (!revision) return reply({ error: "Profile revision not found." }, 404);
-    if (version.data !== undefined) return reply({ revision });
-    return reply({ revision, reviews: await readProfileReviews(session, id) });
+    const guides = await readGuideSources(session, id, (revision.profile.citedRules ?? []).map(({ sourceId }) => sourceId));
+    if (version.data !== undefined) return reply({ revision, guides });
+    return reply({ revision, guides, reviews: await readProfileReviews(session, id) });
   } catch {
     return reply({ error: "The research profile could not be loaded." }, 503);
   }
@@ -64,14 +66,18 @@ export async function PATCH(request: Request, { params }: Context) {
       const review = await reviewProfileArea(session, id, input.data.area, input.data.version);
       return review ? reply({ review }) : reply({ error: "The review flags changed. Load the latest profile before marking them reviewed." }, 409);
     }
-    const saved = await saveResearchProfile(session, id, input.data);
+    const saved = await saveResearchProfile(session, project, input.data);
     if (saved.status === "not-found") return missing();
     if (saved.status === "conflict") return reply({ error: "Another tab saved a newer profile. Your edits are still open in this tab." }, 409);
+    if (saved.status === "invalid-guide") return reply({ error: "Choose a programme guide or journal instructions from this project." }, 422);
+    if (saved.status === "invalid-chapter") return reply({ error: "Choose an existing section or apply the rule to the entire manuscript." }, 422);
     if (saved.status !== "saved") return reply({ error: "This profile update could not be used." }, 400);
     const [revision, reviews] = await Promise.all([
       readProfileRevision(session, id, saved.version), readProfileReviews(session, id),
     ]);
-    return reply({ revision: revision ?? profileBaseline(project), reviews });
+    const profile = revision ?? profileBaseline(project);
+    const guides = await readGuideSources(session, id, (profile.profile.citedRules ?? []).map(({ sourceId }) => sourceId));
+    return reply({ revision: profile, guides, reviews });
   } catch {
     return reply({ error: "The profile update could not be completed. Try again." }, 503);
   }
