@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { ResearchProfile } from "./research-profile.ts";
 import { draftVersionSchema } from "./workflow.ts";
+import { instrumentSchema, maxInstruments, methodText, samplingPlanSchema } from "./methods-planning.ts";
 
 export const studyDesigns = ["quantitative", "qualitative", "mixed", "desk"] as const;
 export type StudyDesign = typeof studyDesigns[number];
@@ -15,16 +16,18 @@ export const designOptions: Record<StudyDesign, { title: string; fit: string; tr
     tradeoff: "Define how you will find and select records and assess their coverage, quality, and permissions." },
 };
 
-const value = (limit: number) => z.string().trim().max(limit)
-  .refine((text) => text.isWellFormed() && !text.includes("\u0000"));
 const mappingSchema = z.strictObject({
-  objective: value(300).min(1), question: value(300), hypothesis: value(300),
-  variable: value(300), method: value(500), evidence: value(500), analysis: value(500),
+  objective: methodText(300).min(1), question: methodText(300), hypothesis: methodText(300),
+  variable: methodText(300), method: methodText(500), evidence: methodText(500), analysis: methodText(500),
+  operationalDefinition: methodText(600).optional(),
 });
 const planSchema = z.strictObject({
   design: z.enum(studyDesigns).nullable(),
-  rationale: value(1500),
+  rationale: methodText(1500),
   rows: z.array(mappingSchema).max(32).refine((rows) => new Set(rows.map(({ objective }) => objective)).size === rows.length),
+  sampling: samplingPlanSchema.optional(),
+  instruments: z.array(instrumentSchema).max(maxInstruments)
+    .refine((items) => new Set(items.map(({ id }) => id)).size === items.length).optional(),
 });
 export const methodsInput = z.strictObject({
   version: draftVersionSchema, profileVersion: draftVersionSchema, operationId: z.uuid(),
@@ -71,5 +74,14 @@ export function planIssues(plan: MethodsPlan, profile: MethodsProfile) {
     issues.push("Add mappings for the objectives missing from this plan.");
   }
   if (plan.rows.some((row) => mappingIssues(row, plan.design, profile).length > 0)) issues.push("Review the flagged objective mappings.");
+  if (plan.instruments?.some((instrument) => !instrument.title.trim() || !instrument.items.trim())) {
+    issues.push("Add a title and questions or items for each instrument in the plan.");
+  }
+  if (plan.instruments?.some((instrument) => instrument.evidenceSourceId && !instrument.evidenceNote.trim())) {
+    issues.push("Explain what each linked source reports about the instrument.");
+  }
+  if (plan.sampling?.size && (plan.sampling.size.margin === null || plan.sampling.size.expected === null)) {
+    issues.push("Complete or remove the sample-size calculation.");
+  }
   return issues;
 }

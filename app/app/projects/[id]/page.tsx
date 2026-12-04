@@ -36,7 +36,7 @@ export default async function Workspace({ params, searchParams }: Props) {
   const view: WorkspaceView = workspaceViews.find((value) => value === search.view) ?? "overview";
   const showsProfile = view === "profile" || view === "write" || view === "overview";
   const [project, sources, savedProfile, reviews] = await Promise.all([
-    getProject(session, id), view === "profile" || view === "search" || view === "methods" ? Promise.resolve([]) : listSources(session, id),
+    getProject(session, id), view === "profile" || view === "search" ? Promise.resolve([]) : listSources(session, id),
     showsProfile ? readProfileRevision(session, id) : Promise.resolve(null),
     view === "search" || view === "notes" || view === "methods" ? Promise.resolve([]) : readProfileReviews(session, id),
   ]);
@@ -88,7 +88,8 @@ export default async function Workspace({ params, searchParams }: Props) {
               abstractSourceIds={sources.filter(({ abstract }) => Boolean(abstract?.trim())).map(({ id }) => id)}
               citationOptions={formatCitationStyles(sources)} auditSources={sources.map(toAuditSource)} />
             : view === "search" ? <ProjectSearchPanel key={id} projectId={id} />
-            : view === "methods" && methods ? <MethodsPlanEditor key={id} projectId={id} initial={methods} />
+            : view === "methods" && methods ? <MethodsPlanEditor key={id} projectId={id}
+              initial={methods} sources={sources.map(({ id, title }) => ({ id, title }))} />
             : view === "notes" && manuscript ? <ProjectNotes session={session} projectId={id} outline={outlineOf(manuscript)}
               sources={sources} requestedNote={search.note} newNote={search.new === "1"} page={notePage} />
               : (

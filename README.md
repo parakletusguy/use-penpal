@@ -46,6 +46,8 @@ In Etta’s **Write** panel, **Check research alignment** compares labelled draf
 
 In **Methods**, compare four research designs and link every objective to its research question, any relevant hypothesis or variable, a method, evidence, and planned analysis. Save a draft while deciding, then confirm the plan after resolving the flagged mappings. Plan history records each revision, confirmation time, and the research profile revision it used.
 
+Record your sampling frame, selection and eligibility criteria in **Methods**. For a simple random sample used to estimate one population proportion, the optional calculator shows the inputs, formula, completed-response target, and invitation estimate. You can add operational definitions and draft instruments with supporting sources and notes. PenPal labels instrument drafts as unvalidated until you record a source and explain its validation evidence.
+
 **Export manuscript** previews a saved revision before downloading an editable DOCX. Export the current saved draft from **Write** or choose a past revision in **Revision history**. DOCX uses A4 pages with automatic page numbers, retains heading levels and supported inline formatting, and links formatted citations to the generated reference list. Export warnings can be downloaded separately.
 
 Under **Document requirements**, upload a programme guide or journal instructions and cite the rule’s page or section. Apply the rule to the entire manuscript or an outline section. Saved profile revisions retain earlier wording and links to the original private files.

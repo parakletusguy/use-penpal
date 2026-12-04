@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useId, useRef, useState } from "react";
 import { History, Save } from "lucide-react";
 import { EttaAvatar, Modal } from "@/components/primitives";
+import { InstrumentFields, MethodsPlanningSnapshot, SamplingFields, type InstrumentSource } from "@/components/methods-planning";
 import { ProjectRequestError, requestJson } from "@/lib/api-client";
 import { designOptions, mappingIssues, methodsInput, planIssues, studyDesigns, updateObjectives,
   type MethodsPlan, type MethodsRevision, type MethodsWorkspace, type ObjectiveMapping } from "@/lib/methods-plan";
@@ -20,9 +21,10 @@ const responses = [
   { key: "method", label: "Method" },
   { key: "evidence", label: "Evidence to collect or use" },
   { key: "analysis", label: "Analysis" },
+  { key: "operationalDefinition", label: "Operational definition (if applicable)" },
 ] as const;
 
-function MethodsHistory({ path, onClose }: { path: string; onClose: () => void }) {
+function MethodsHistory({ path, projectId, onClose }: { path: string; projectId: string; onClose: () => void }) {
   const [rows, setRows] = useState<Omit<MethodsRevision, "plan">[]>();
   const [details, setDetails] = useState<MethodsRevision>();
   const [error, setError] = useState("");
@@ -73,11 +75,12 @@ function MethodsHistory({ path, onClose }: { path: string; onClose: () => void }
           {[...selections, ...responses].map(({ key, label }) => row[key] && <div key={key}><dt>{label}</dt><dd>{row[key]}</dd></div>)}
         </dl>
       </article>)}
+      <MethodsPlanningSnapshot sampling={details.plan.sampling} instruments={details.plan.instruments} projectId={projectId} />
     </div>}
   </Modal>;
 }
 
-export function MethodsPlanEditor({ projectId, initial }: { projectId: string; initial: MethodsWorkspace }) {
+export function MethodsPlanEditor({ projectId, initial, sources }: { projectId: string; initial: MethodsWorkspace; sources: InstrumentSource[] }) {
   const { profile, profileVersion } = initial;
   const prefix = useId();
   const path = "/api/projects/" + projectId + "/methods";
@@ -196,7 +199,7 @@ export function MethodsPlanEditor({ projectId, initial }: { projectId: string; i
               </div>)}
               {responses.map(({ key, label }) => <div className="field" key={key}>
                 <label htmlFor={id + "-" + key}>{label}</label>
-                <textarea id={id + "-" + key} rows={2} value={row[key]} disabled={busy} maxLength={500}
+                <textarea id={id + "-" + key} rows={2} value={row[key] ?? ""} disabled={busy} maxLength={key === "operationalDefinition" ? 600 : 500}
                   onChange={(event) => updateRow(row.objective, key, event.target.value)} />
               </div>)}
             </div>
@@ -204,6 +207,9 @@ export function MethodsPlanEditor({ projectId, initial }: { projectId: string; i
           </fieldset>;
         })}
       </section>
+      <SamplingFields plan={plan.sampling} disabled={busy} onChange={(sampling) => edit({ ...plan, sampling })} />
+      <InstrumentFields projectId={projectId} entries={plan.instruments ?? []} disabled={busy} sources={sources}
+        onChange={(instruments) => edit({ ...plan, instruments })} />
       <section className="panel detail-panel form-stack" aria-label="Confirm methods plan">
         <h2><EttaAvatar /> Review the plan</h2>
         {issues.length > 0 && <ul className="methods-issues">{issues.map((issue) => <li key={issue}>{issue}</li>)}</ul>}
@@ -216,6 +222,6 @@ export function MethodsPlanEditor({ projectId, initial }: { projectId: string; i
         </div>
       </section>
     </form>
-    {history && <MethodsHistory path={path} onClose={() => setHistory(false)} />}
+    {history && <MethodsHistory path={path} projectId={projectId} onClose={() => setHistory(false)} />}
   </section>;
 }

@@ -5,6 +5,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import { vector } from "@electric-sql/pglite-pgvector";
 import { mappingIssues, methodsInput, planIssues, updateObjectives, type MethodsPlan, type ObjectiveMapping } from "../lib/methods-plan.ts";
+import { blankSamplingPlan, defaultSampleInputs, estimateProportionSample, instrumentStatus, type MethodsInstrument } from "../lib/methods-planning.ts";
 import { startingProfile } from "../lib/research-profile.ts";
 
 const owner = "25396854-6d9e-4a98-8fba-4a706fbe4cbf";
@@ -33,6 +34,42 @@ test("methods alignment allows optional hypotheses and catches missing or outdat
   assert.equal(methodsInput.safeParse({ version: 0, profileVersion: 1, operationId: id(5), confirm: true, plan }).success, true);
   assert.equal(methodsInput.safeParse({ version: 0, profileVersion: 1, operationId: id(5), confirm: false,
     plan: { ...plan, rows: [row, row] } }).success, false);
+});
+
+test("sample size shows rounded targets and explicitly reports infeasible or weak approximations", () => {
+  const unbounded = estimateProportionSample(defaultSampleInputs);
+  assert.ok(unbounded);
+  assert.equal(unbounded.completed, 385);
+  assert.equal(unbounded.invitations, null);
+  assert.ok(Math.abs(unbounded.base - 384.1458820694) < 0.00001);
+  const finite = estimateProportionSample({ ...defaultSampleInputs, population: 1000, response: 60 });
+  assert.equal(finite?.completed, 278);
+  assert.equal(finite?.invitations, 464);
+  assert.equal(finite?.exceedsPopulation, false);
+  const limited = estimateProportionSample({ ...defaultSampleInputs, population: 10, response: 50 });
+  assert.equal(limited?.completed, 10);
+  assert.equal(limited?.invitations, 20);
+  assert.equal(limited?.exceedsPopulation, true);
+  assert.equal(limited?.smallExpectedCounts, true);
+  assert.equal(estimateProportionSample({ ...defaultSampleInputs, population: 1.8 }), null);
+  assert.equal(estimateProportionSample({ ...defaultSampleInputs, margin: null }), null);
+  assert.equal(estimateProportionSample({ ...defaultSampleInputs, expected: 100 }), null);
+});
+
+test("instrument drafts require provenance before showing an evidence receipt, and older methods plans still parse", () => {
+  const instrument: MethodsInstrument = { id: id(8), title: "Interview guide", kind: "interview", items: "How did you apply?",
+    evidenceSourceId: null, evidenceNote: "" };
+  assert.equal(instrumentStatus(instrument), "Unvalidated draft");
+  assert.equal(instrumentStatus({ ...instrument, evidenceSourceId: id(9) }), "Unvalidated draft");
+  assert.equal(instrumentStatus({ ...instrument, evidenceSourceId: id(9), evidenceNote: "Pretest with review panel." }), "Validation evidence recorded");
+  const enriched = { ...plan, rows: [{ ...row, operationalDefinition: "Fees paid at application." }],
+    sampling: { ...blankSamplingPlan, size: defaultSampleInputs }, instruments: [instrument] };
+  const update = { version: 0, profileVersion: 1, operationId: id(10), confirm: false };
+  assert.deepEqual(methodsInput.parse({ ...update, plan: enriched }).plan, enriched);
+  assert.deepEqual(methodsInput.parse({ ...update, plan }).plan, plan);
+  assert.deepEqual(planIssues({ ...enriched, instruments: [{ ...instrument, evidenceSourceId: id(9) }] }, profile),
+    ["Explain what each linked source reports about the instrument."]);
+  assert.equal(methodsInput.safeParse({ ...update, plan: { ...enriched, instruments: [instrument, instrument] } }).success, false);
 });
 
 test("methods confirmations are private, replayable and tied to the saved profile revision", async (t) => {

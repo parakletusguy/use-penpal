@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { methodsInput, planIssues } from "@/lib/methods-plan";
 import { readMethodsHistory, readMethodsWorkspace, saveMethodsPlan } from "@/lib/methods-revisions";
-import { getProject } from "@/lib/repository";
+import { getProject, listCitedSources } from "@/lib/repository";
 import { getSession } from "@/lib/supabase";
 import { projectIdSchema } from "@/lib/workflow";
 
@@ -56,6 +56,10 @@ export async function POST(request: Request, { params }: Context) {
     if (current.profileVersion !== input.data.profileVersion) return profileChanged();
     if (input.data.confirm && planIssues(input.data.plan, current.profile).length) {
       return reply({ error: "Resolve the flagged design and objective mappings before confirming." }, 422);
+    }
+    const evidenceIds = [...new Set(input.data.plan.instruments?.flatMap(({ evidenceSourceId }) => evidenceSourceId ? [evidenceSourceId] : []))];
+    if (evidenceIds.length && (await listCitedSources(session, id, evidenceIds)).length !== evidenceIds.length) {
+      return reply({ error: "Choose validation evidence from this project’s saved sources." }, 422);
     }
     const result = await saveMethodsPlan(session, id, input.data);
     if (result.status === "not-found") return missing();
