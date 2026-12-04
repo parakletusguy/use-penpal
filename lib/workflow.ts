@@ -262,7 +262,7 @@ export const verificationLabels: Record<Verification, string> = {
   unavailable: "Verification unavailable",
 };
 
-export const projectPath = (id: string, view?: "literature" | "write") =>
+export const projectPath = (id: string, view?: "literature" | "write" | "profile") =>
   `/app/projects/${id}${view ? `?view=${view}` : ""}`;
 
 export const sourcePath = (projectId: string, sourceId: string) =>

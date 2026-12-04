@@ -4,7 +4,7 @@ import { BookOpen, LayoutDashboard, LockKeyhole, PenLine } from "lucide-react";
 import { projectPath } from "@/lib/workflow";
 import { SignOutForm } from "@/components/sign-out-form";
 
-export type WorkspaceView = "overview" | "literature" | "write";
+export type WorkspaceView = "overview" | "literature" | "write" | "profile";
 
 function Brand({ stacked }: { stacked: boolean }) {
   return (
@@ -46,7 +46,7 @@ export function WorkspaceNav({ projectId, view }: { projectId: string; view: Wor
       <p className="nav-heading">Workspace</p>
       {items.map(({ id, label, Icon }) => (
         <Link key={id} href={projectPath(projectId, id === "overview" ? undefined : id)}
-          aria-current={view === id ? "page" : undefined}>
+          aria-current={view === id ? "page" : view === "profile" && id === "overview" ? "location" : undefined}>
           <Icon size={20} aria-hidden="true" /><span>{label}</span>
         </Link>
       ))}

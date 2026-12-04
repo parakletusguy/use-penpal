@@ -105,8 +105,10 @@ function createCitationPresentation(options: Record<CitationStyle, Map<string, C
 
 type SaveState = "saved" | "changed" | "saving" | "offline" | "failed" | "conflict";
 
-export function Writing({ id, ownerId, title, document, version, initialCitationStyle = defaultCitationStyle, citationOptions, auditSources }: {
+export function Writing({ id, ownerId, title, document, version, initialCitationStyle = defaultCitationStyle, citationOptions, auditSources,
+  profileTopic, profileReviews, requestedSection, requestedAudit }: {
   id: string; ownerId: string; title: string; document: Draft; version: number;
+  profileTopic: string; profileReviews: string[]; requestedSection?: string; requestedAudit: boolean;
   initialCitationStyle?: CitationStyle;
   citationOptions: Record<CitationStyle, CitationOption[]>;
   auditSources: AuditSource[];
@@ -428,6 +430,16 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
     void saveDraft();
   }
 
+  const openRequestedLocation = useEffectEvent(() => {
+    if (requestedAudit) openCitationAudit();
+    else if (requestedSection) goToSection(requestedSection);
+  });
+  useEffect(() => {
+    if (!editor || (!requestedSection && !requestedAudit)) return;
+    const frame = window.requestAnimationFrame(() => openRequestedLocation());
+    return () => window.cancelAnimationFrame(frame);
+  }, [editor, requestedSection, requestedAudit]);
+
   const filtered = citations.filter(({ title }) => title.toLowerCase().includes(filter.trim().toLowerCase()));
   const preview = filtered.find((item) => item.id === chosen);
   const used = activeIds.flatMap((sourceId) => {
@@ -440,9 +452,11 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
   const ettaBody = (
     <>
       <p className="scope"><strong>Project</strong><span>{title}</span></p>
+      {profileTopic && profileTopic !== title && <p className="scope"><strong>Research topic</strong><span>{profileTopic}</span></p>}
       <p className="scope"><strong>Current section</strong><span>{sectionTitle}</span></p>
       <p className="etta-note">Use a saved reference from this project. Check the metadata and whether the available text supports the sentence you are citing.</p>
       <Link className="inline-link" href={projectPath(id, "literature")}><BookOpen size={17} aria-hidden="true" />Review sources</Link>
+      <p><Link className="inline-link" href={projectPath(id, "profile")}>Research profile</Link></p>
     </>
   );
 
@@ -460,6 +474,10 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
           </button>
         </div>
       </header>
+      {profileReviews.length > 0 && <p className="notice warning profile-banner">
+        Research profile changes flagged {profileReviews.join(", ").toLowerCase()} for review.{" "}
+        <Link className="inline-link" href={projectPath(id, "profile")}>Review profile changes</Link>
+      </p>}
       <p className="draft-save-status" role="status">
         <span className={"badge " + (status === "saved" ? "success" : status === "conflict" ? "warning" : "neutral")}>
           {status === "saved" && <Check size={15} aria-hidden="true" />}

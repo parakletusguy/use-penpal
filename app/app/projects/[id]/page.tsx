@@ -4,25 +4,34 @@ import { ArrowRight, Bookmark, FileText, Search } from "lucide-react";
 import { AppHeader, WorkspaceNav, type WorkspaceView } from "@/components/shell";
 import { Literature } from "@/components/literature";
 import { Writing } from "@/components/writing";
+import { ResearchProfileForm } from "@/components/research-profile";
 import { formatCitationStyles } from "@/lib/citations";
 import { toAuditSource } from "@/lib/citation-audit";
 import { readEvidencePassage } from "@/lib/evidence";
 import { getProject, listSources } from "@/lib/repository";
 import { outlineOf, withPathwayOutline } from "@/lib/outline";
+import { pendingProfileReviews, reviewLabels, stageLabels } from "@/lib/research-profile";
+import { profileBaseline, readProfileRevision, readProfileReviews } from "@/lib/research-profiles";
 import { requireSession } from "@/lib/supabase";
 import { evidencePassageNumber, pathways, projectIdSchema, projectPath, sourcePath } from "@/lib/workflow";
 
 type Props = {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ view?: string; source?: string; text?: string; passage?: string }>;
+  searchParams: Promise<{ view?: string; source?: string; text?: string; passage?: string; section?: string; review?: string }>;
 };
 
 export default async function Workspace({ params, searchParams }: Props) {
   const [{ id }, search, session] = await Promise.all([params, searchParams, requireSession()]);
   if (!projectIdSchema.safeParse(id).success) notFound();
-  const [project, sources] = await Promise.all([getProject(session, id), listSources(session, id)]);
+  const view: WorkspaceView = search.view === "literature" || search.view === "write" || search.view === "profile" ? search.view : "overview";
+  const [project, sources, savedProfile, reviews] = await Promise.all([
+    getProject(session, id), view === "profile" ? Promise.resolve([]) : listSources(session, id),
+    view === "literature" ? Promise.resolve(null) : readProfileRevision(session, id),
+    readProfileReviews(session, id),
+  ]);
   if (!project) notFound();
-  const view: WorkspaceView = search.view === "literature" || search.view === "write" ? search.view : "overview";
+  const profile = savedProfile ?? profileBaseline(project);
+  const pending = pendingProfileReviews(reviews);
   const manuscript = view === "literature" ? null : withPathwayOutline(project.draft, project.pathway, project.mode);
   const currentPathway = pathways.find((item) => item.id === project.pathway) ?? pathways[0];
   const selected = sources.find((item) => item.id === search.source);
@@ -34,15 +43,27 @@ export default async function Workspace({ params, searchParams }: Props) {
 
   return (
     <>
-      <AppHeader email={session.email} title={project.title} section={{ overview: "Overview", literature: "Literature", write: "Write" }[view]} />
+      <AppHeader email={session.email} title={project.title}
+        section={{ overview: "Overview", literature: "Literature", write: "Write", profile: "Research profile" }[view]} />
       <div className="workspace">
         <WorkspaceNav projectId={id} view={view} />
         <main className="workspace-main">
-          {view === "literature" ? <Literature key={[id, selected?.id, search.text, search.passage].join(":")} projectId={id}
-            title={project.title} initialSources={sources} initialSource={selected} initialPassage={initialPassage}
-            meaningAvailable={Boolean(process.env.OPENAI_API_KEY)} />
+          {view === "literature" ? <>
+            {pending.some(({ area }) => area === "citations") && <p className="notice warning profile-banner">
+              Research profile changes flagged citations and claims for review.{" "}
+              <Link className="inline-link" href={projectPath(id, "profile")}>Research profile</Link>
+            </p>}
+            <Literature key={[id, selected?.id, search.text, search.passage].join(":")} projectId={id}
+              title={project.title} initialSources={sources} initialSource={selected} initialPassage={initialPassage}
+              meaningAvailable={Boolean(process.env.OPENAI_API_KEY)} />
+          </>
+            : view === "profile" && manuscript ? <ResearchProfileForm key={id} projectId={id}
+              initial={profile} initialReviews={reviews} outline={outlineOf(manuscript)} />
             : view === "write" && manuscript ? <Writing key={id} id={id} ownerId={session.id} title={project.title}
               document={manuscript} version={project.draft_version} initialCitationStyle={project.citation_style}
+              profileTopic={profile.profile.topic} profileReviews={pending.filter(({ area }) => area !== "analysis").map(({ area }) => reviewLabels[area])}
+              requestedSection={typeof search.section === "string" ? search.section.slice(0, 72) : undefined}
+              requestedAudit={search.review === "citations"}
               citationOptions={formatCitationStyles(sources)} auditSources={sources.map(toAuditSource)} />
               : (
                 <>
@@ -57,6 +78,12 @@ export default async function Workspace({ params, searchParams }: Props) {
                     <Link className="button primary" href={projectPath(id, "literature")}>Find sources with Etta<ArrowRight size={18} aria-hidden="true" /></Link>
                   </article>
                   <div className="overview-grid">
+                    <section className="panel overview-card">
+                      <h2>Research profile</h2>
+                      <p>Study data stage · {stageLabels[profile.profile.dataStage]}</p>
+                      {pending.length > 0 && <p className="badge warning">{pending.length} {pending.length === 1 ? "area needs" : "areas need"} review</p>}
+                      <p><Link className="inline-link" href={projectPath(id, "profile")}>Open research profile</Link></p>
+                    </section>
                     <section className="panel overview-card">
                       <h2>Saved sources</h2>
                       {sources.length ? <ul>{sources.slice(0, 4).map((source) => (
