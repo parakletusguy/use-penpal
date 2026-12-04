@@ -40,6 +40,8 @@ Open **Search** inside a project to find words or phrases in the saved manuscrip
 
 In **Write**, select text in one saved paragraph and choose **Ask Etta to edit**. Choose clarity, academic tone, or paraphrasing, then confirm what to send. Etta stages the suggestion for review. Apply it as proposed, edit it first, or reject it. Reopen a staged edit with **Review saved suggestions**. Accepted edits create a revision with the Etta contribution recorded. A changed draft or research profile requires a new suggestion.
 
+In Etta’s **Write** panel, **Check research alignment** compares labelled draft entries such as `Objective 1:` and `Key term:` with the saved research profile. It also flags selected tense patterns in methods and results for review. Each finding opens its saved paragraph. The check runs without sending manuscript text to a model.
+
 **Export manuscript** previews a saved revision before downloading an editable DOCX. Export the current saved draft from **Write** or choose a past revision in **Revision history**. DOCX uses A4 pages with automatic page numbers, retains heading levels and supported inline formatting, and links formatted citations to the generated reference list. Export warnings can be downloaded separately.
 
 Under **Document requirements**, upload a programme guide or journal instructions and cite the rule’s page or section. Apply the rule to the entire manuscript or an outline section. Saved profile revisions retain earlier wording and links to the original private files.

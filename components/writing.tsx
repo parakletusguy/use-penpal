@@ -24,6 +24,8 @@ import type { DraftRevision, PendingSave } from "@/lib/revision-model";
 import { RevisionHistory } from "@/components/revision-history";
 import { ManuscriptImportDialog } from "@/components/manuscript-import";
 import { ManuscriptExportDialog } from "@/components/manuscript-export";
+import { ManuscriptAlignmentDialog } from "@/components/manuscript-alignment";
+import type { AlignmentFinding } from "@/lib/manuscript-alignment";
 import { WritingSuggestionDialog, WritingSuggestionsList, type SelectedWriting } from "@/components/writing-suggestion";
 import { readWritingSelection, type WritingSuggestion } from "@/lib/writing-suggestions";
 
@@ -122,6 +124,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
   const [editCount, setEditCount] = useState(0);
   const [history, setHistory] = useState(false);
   const [exportVersion, setExportVersion] = useState<number | null>(null);
+  const [alignmentVersion, setAlignmentVersion] = useState<number | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [draftNotice, setDraftNotice] = useState("");
   const [recovery, setRecovery] = useState(false);
@@ -409,6 +412,22 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
     });
   }
 
+  function jumpToAlignment(finding: AlignmentFinding, checkedVersion: number) {
+    setAlignmentVersion(null);
+    if (!editor || status !== "saved" || draftVersion.current !== checkedVersion) {
+      setMessage("The draft changed. Run the alignment check again to find the current paragraph.");
+      return;
+    }
+    let paragraph = 0;
+    let position = 0;
+    editor.state.doc.forEach((node, start) => {
+      if (node.type.name === "paragraph" && ++paragraph === finding.paragraph) position = start + 1;
+    });
+    if (position > 0) requestAnimationFrame(() => {
+      editor.chain().setTextSelection(position).focus().scrollIntoView().run();
+    });
+  }
+
   function goToSection(id: string, write = false) {
     if (!editor) return;
     let position = -1;
@@ -491,6 +510,11 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
       <p className="scope"><strong>Project</strong><span>{title}</span></p>
       {profileTopic && profileTopic !== title && <p className="scope"><strong>Research topic</strong><span>{profileTopic}</span></p>}
       <p className="scope"><strong>Current section</strong><span>{sectionTitle}</span></p>
+      <button className="text-button inline-link" type="button" disabled={!editor || status !== "saved"} onClick={() => {
+        setEtta(false);
+        setMessage("");
+        setAlignmentVersion(savedRevision);
+      }}>Check research alignment</button>
       {suggestionsAvailable ? <button className="button secondary" type="button" disabled={!editor}
         onMouseDown={(event) => event.preventDefault()} onClick={openWritingSuggestion}>Ask Etta to edit</button>
         : <p className="etta-note">Writing suggestions are unavailable for this deployment.</p>}
@@ -597,6 +621,8 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
         }} />}
       {exportVersion !== null && <ManuscriptExportDialog key={exportVersion} projectId={id} version={exportVersion}
         pendingEdits={status !== "saved"} onClose={() => setExportVersion(null)} />}
+      {alignmentVersion !== null && <ManuscriptAlignmentDialog key={alignmentVersion} projectId={id} version={alignmentVersion}
+        onJump={jumpToAlignment} onClose={() => setAlignmentVersion(null)} />}
       {importOpen && <ManuscriptImportDialog projectId={id} version={savedRevision} outline={outlineOf(structuredDraft)}
         canApply={status === "saved" && Boolean(editor)} onClose={() => setImportOpen(false)} onApply={(revision, fileName) => {
           acceptSavedRevision(revision);
