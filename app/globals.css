@@ -372,6 +372,9 @@ p.search-permission { color: var(--muted); font-size: .9rem; }
 .writing-selection { margin: .6rem 0; }
 .writing-source-links { margin-block: .75rem; }
 .writing-source-links ul { padding-inline-start: 1.15rem; margin-block: .4rem; overflow-wrap: anywhere; }
+.preparation-findings > li { border-top: 1px solid var(--line); padding-block-start: .55rem; }
+.preparation-findings > li > .inline-link { margin-block-start: .4rem; }
+.preparation-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .export-summary { display: grid; gap: .25rem; }
 .export-details summary { cursor: pointer; color: var(--action); overflow-wrap: anywhere; }
 .export-details ul { padding-inline-start: 1.15rem; margin-block: .65rem 0; overflow-wrap: anywhere; }
