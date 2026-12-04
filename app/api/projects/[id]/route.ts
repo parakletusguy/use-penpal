@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
-import { ownsProject, saveDoiSource, saveManualSource, saveSource, updateDraft } from "@/lib/repository";
+import { ownsProject, saveDoiSource, saveManualSource, saveSource } from "@/lib/repository";
+import { commitRevision } from "@/lib/revisions";
 import { dailyLimitMessage, discoveryRetryAfter, executeDiscoverySearch,
   logDiscoveryQuota, reserveDiscoveryAttempt } from "@/lib/discovery-search";
 import { normalizeDoi } from "@/lib/providers";
@@ -40,10 +41,12 @@ async function handle(request: Request, context: Context, operation: Operation) 
     if (operation === "draft") {
       const draft = draftInput.safeParse(input);
       if (!draft.success) return fail("Use supported formatting and citations from this project.", 400);
-      const version = await updateDraft(session, id, draft.data.document, draft.data.version, draft.data.citationStyle);
-      if (version === "invalid-source") return fail("One or more citations require a verified or user-supplied source from this project.", 422);
-      if (version === "conflict") return fail("This draft changed in another tab. Copy your edits before reloading.", 409);
-      return NextResponse.json({ version });
+      const saved = await commitRevision(session, id, draft.data);
+      if (saved.status === "saved") return NextResponse.json({ version: saved.version }, { headers: { "Cache-Control": "private, no-store" } });
+      if (saved.status === "invalid-source") return fail("One or more citations require a verified or user-supplied source from this project.", 422);
+      if (saved.status === "conflict") return fail("Another tab saved a newer revision. Your local edits are still available.", 409);
+      if (saved.status === "not-found") return fail("Project not found.", 404);
+      return fail("This save request could not be used.", 400);
     }
 
     const search = searchInput.safeParse(input);

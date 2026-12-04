@@ -1,14 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import { Node, type JSONContent } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import { NodeSelection } from "@tiptap/pm/state";
-import { Bold, BookOpen, Check, Italic, Quote, Save, SearchCheck } from "lucide-react";
+import { Bold, BookOpen, Check, History, Italic, Quote, Save, SearchCheck } from "lucide-react";
 import type { CitationOption } from "@/lib/citations";
-import { projectRequest } from "@/lib/api-client";
+import { ProjectRequestError, projectRequest } from "@/lib/api-client";
 import type { AuditSource, CitationLocation } from "@/lib/citation-audit";
 import { readClaimSpan } from "@/lib/claims";
 import { citationStyleLabels, citedSourceIds, defaultCitationStyle, draftSchema,
@@ -19,6 +19,9 @@ import { CitationAudit } from "@/components/citation-audit";
 import { ChapterOutline } from "@/components/chapter-outline";
 import { outlineEdit, SectionHeading } from "@/components/section-heading";
 import { outlineOf, reviseOutline, type OutlineChange } from "@/lib/outline";
+import { draftStoragePrefix, readLocalDraft, storeLocalDraft } from "@/lib/local-draft";
+import type { DraftRevision, PendingSave } from "@/lib/revision-model";
+import { RevisionHistory } from "@/components/revision-history";
 
 const format = StarterKit.configure({
   blockquote: false, bulletList: false, code: false, codeBlock: false,
@@ -99,13 +102,19 @@ function createCitationPresentation(options: Record<CitationStyle, Map<string, C
   };
 }
 
-export function Writing({ id, title, document, version, initialCitationStyle = defaultCitationStyle, citationOptions, auditSources }: {
-  id: string; title: string; document: Draft; version: number;
+type SaveState = "saved" | "changed" | "saving" | "offline" | "failed" | "conflict";
+
+export function Writing({ id, ownerId, title, document, version, initialCitationStyle = defaultCitationStyle, citationOptions, auditSources }: {
+  id: string; ownerId: string; title: string; document: Draft; version: number;
   initialCitationStyle?: CitationStyle;
   citationOptions: Record<CitationStyle, CitationOption[]>;
   auditSources: AuditSource[];
 }) {
-  const [status, setStatus] = useState<"saved" | "changed" | "saving" | "failed">("saved");
+  const [status, setStatus] = useState<SaveState>("saved");
+  const [editCount, setEditCount] = useState(0);
+  const [history, setHistory] = useState(false);
+  const [recovery, setRecovery] = useState(false);
+  const [localStored, setLocalStored] = useState(true);
   const [message, setMessage] = useState("");
   const [picker, setPicker] = useState(false);
   const [auditDraft, setAuditDraft] = useState<Draft | null>(null);
@@ -125,6 +134,12 @@ export function Writing({ id, title, document, version, initialCitationStyle = d
   const draftVersion = useRef(version);
   const cursor = useRef<number | null>(null);
   const busy = useRef(false);
+  const pendingSave = useRef<PendingSave | null>(null);
+  const selectedStyle = useRef(initialCitationStyle);
+  const saveConflict = useRef(false);
+  const initialized = useRef(false);
+  const active = useRef(false);
+  const storageKey = draftStoragePrefix + ownerId + ":" + id;
   const optionsByStyle = useMemo(() => ({
     apa: new Map(citationOptions.apa.map((item) => [item.id, item])),
     harvard1: new Map(citationOptions.harvard1.map((item) => [item.id, item])),
@@ -143,9 +158,15 @@ export function Writing({ id, title, document, version, initialCitationStyle = d
     },
     onUpdate({ editor }) {
       const current = draftSchema.safeParse(editor.getJSON());
-      if (current.success) setActiveIds(citedSourceIds(current.data));
-      setStatus(busy.current ? "saving" : "changed");
-      setMessage("");
+      if (current.success) {
+        setActiveIds(citedSourceIds(current.data));
+        remember(current.data);
+      } else setLocalStored(false);
+      setEditCount((value) => value + 1);
+      if (!saveConflict.current) {
+        setStatus(busy.current ? "saving" : navigator.onLine ? "changed" : "offline");
+        setMessage("");
+      }
     },
     onSelectionUpdate({ editor }) {
       const selected = editor.state.selection.$from.index(0);
@@ -159,35 +180,131 @@ export function Writing({ id, title, document, version, initialCitationStyle = d
     editor,
     selector: ({ editor }) => ({ bold: editor?.isActive("bold"), italic: editor?.isActive("italic") }),
   });
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
 
-  async function saveDraft(nextStyle = citationStyle) {
-    if (!editor || busy.current) return;
-    const current = editor.getJSON();
-    if (!draftSchema.safeParse(current).success) {
+  function remember(draft: Draft) {
+    setLocalStored(storeLocalDraft(storageKey, { baseVersion: draftVersion.current, document: draft,
+      citationStyle: selectedStyle.current, pending: pendingSave.current }));
+  }
+
+  function applyStyle(style: CitationStyle) {
+    selectedStyle.current = style;
+    presentation.setStyle(style);
+    setCitationStyle(style);
+  }
+
+  function displayDraft(draft: Draft, style: CitationStyle) {
+    if (!editor) return;
+    applyStyle(style);
+    editor.chain().setMeta(outlineEdit, true).setMeta("addToHistory", false).setContent(draft, { emitUpdate: false }).run();
+    cursor.current = null;
+    setActiveIds(citedSourceIds(draft));
+    setStructuredDraft(draft);
+    setCurrentSection(outlineOf(draft)[0]?.id ?? "");
+  }
+
+  function getCurrentDraft() {
+    return editor ? draftSchema.safeParse(editor.getJSON()) : null;
+  }
+
+  async function saveDraft(nextStyle = selectedStyle.current, origin: PendingSave["origin"] = "manual") {
+    if (!editor || busy.current || saveConflict.current) return;
+    const current = getCurrentDraft();
+    if (!current?.success && !pendingSave.current) {
       setStatus("failed");
       setMessage("This draft exceeds the supported size or contains unsupported formatting.");
       return;
     }
+    if (nextStyle !== selectedStyle.current) applyStyle(nextStyle);
+    if (!pendingSave.current && current?.success) pendingSave.current = {
+      document: current.data, version: draftVersion.current, citationStyle: selectedStyle.current,
+      operationId: crypto.randomUUID(), origin,
+    };
+    const sent = pendingSave.current;
+    if (!sent) return;
+    if (current?.success) remember(current.data);
+    if (!navigator.onLine) { setStatus("offline"); return; }
     busy.current = true;
     setStatus("saving");
     setMessage("");
     try {
-      const response = await projectRequest<{ version: number }>(id, "PATCH", {
-        document: current, version: draftVersion.current, citationStyle: nextStyle,
-      });
+      const response = await projectRequest<{ version: number }>(id, "PATCH", sent, AbortSignal.timeout(20_000));
+      if (!active.current) return;
+      pendingSave.current = null;
       draftVersion.current = response.version;
       setSavedRevision(response.version);
-      if (nextStyle !== citationStyle) {
-        presentation.setStyle(nextStyle);
-        setCitationStyle(nextStyle);
+      const latest = getCurrentDraft();
+      if (!latest?.success) {
+        setStatus("failed");
+        setMessage("The previous revision saved. The latest edit exceeds the supported size or formatting.");
+      } else if (JSON.stringify(latest.data) !== JSON.stringify(sent.document) || selectedStyle.current !== sent.citationStyle) {
+        remember(latest.data);
+        setStatus("changed");
+      } else {
+        storeLocalDraft(storageKey, null);
+        setStatus("saved");
       }
-      setStatus(JSON.stringify(editor.getJSON()) === JSON.stringify(current) ? "saved" : "changed");
     } catch (error) {
-      setStatus("failed");
-      setMessage(error instanceof Error ? error.message : "Your draft couldn’t be saved.");
+      if (!active.current) return;
+      const conflict = error instanceof ProjectRequestError && error.status === 409;
+      if (error instanceof ProjectRequestError && error.status < 500) pendingSave.current = null;
+      saveConflict.current = conflict;
+      const latest = getCurrentDraft();
+      if (latest?.success) remember(latest.data);
+      const disconnected = !navigator.onLine || error instanceof TypeError;
+      setStatus(conflict ? "conflict" : disconnected ? "offline" : "failed");
+      if (!disconnected) setMessage(error instanceof Error ? error.message : "Your draft couldn’t be saved.");
     } finally {
       busy.current = false;
     }
+  }
+
+  const autosave = useEffectEvent(() => { void saveDraft(selectedStyle.current, "autosave"); });
+  useEffect(() => {
+    if (!editor || status !== "changed") return;
+    const timer = window.setTimeout(() => autosave(), 1500);
+    return () => window.clearTimeout(timer);
+  }, [editor, status, editCount]);
+
+  const initializeLocalDraft = useEffectEvent(() => {
+    if (initialized.current) return;
+    initialized.current = true;
+    const local = readLocalDraft(storageKey);
+    if (!local) return;
+    draftVersion.current = local.baseVersion;
+    pendingSave.current = local.pending;
+    displayDraft(local.document, local.citationStyle);
+    if (local.baseVersion !== version && !local.pending) {
+      saveConflict.current = true;
+      setStatus("conflict");
+      setMessage("A newer revision has been saved. Your unsaved draft is open in this tab.");
+    } else setStatus(navigator.onLine ? "changed" : "offline");
+  });
+  useEffect(() => {
+    if (!editor) return;
+    const frame = window.requestAnimationFrame(() => initializeLocalDraft());
+    return () => window.cancelAnimationFrame(frame);
+  }, [editor]);
+
+  const retryAfterReconnect = useEffectEvent(() => {
+    if (status === "offline") void saveDraft(selectedStyle.current, "autosave");
+  });
+  useEffect(() => {
+    const online = () => retryAfterReconnect();
+    window.addEventListener("online", online);
+    return () => window.removeEventListener("online", online);
+  }, []);
+
+  function acceptRestore(revision: DraftRevision) {
+    displayDraft(revision.document, revision.citation_style);
+    draftVersion.current = revision.version;
+    setSavedRevision(revision.version);
+    storeLocalDraft(storageKey, null);
+    setStatus("saved");
+    setMessage("");
   }
 
   function openPicker() {
@@ -330,13 +447,30 @@ export function Writing({ id, title, document, version, initialCitationStyle = d
       <header className="page-heading heading-actions">
         <div><h1>Write</h1><p>{title}</p></div>
         <div className="draft-actions">
-          <CitationStyleSelect value={citationStyle} disabled={!editor || status === "saving"}
+          <CitationStyleSelect value={citationStyle} disabled={!editor || status === "saving" || status === "conflict"}
             onChange={(style) => void saveDraft(style)} />
-          <button className="button secondary" type="button" disabled={!editor || status === "saving" || status === "saved"}
+          <button className="button secondary" type="button" disabled={!editor || status === "saving" || status === "saved" || status === "conflict"}
             onClick={() => void saveDraft()}><Save size={17} aria-hidden="true" />Save draft</button>
+          <button className="button secondary" type="button" onClick={() => setHistory(true)}>
+            <History size={17} aria-hidden="true" />Revision history
+          </button>
         </div>
       </header>
+      <p className="draft-save-status" role="status">
+        <span className={"badge " + (status === "saved" ? "success" : status === "conflict" ? "warning" : "neutral")}>
+          {status === "saved" && <Check size={15} aria-hidden="true" />}
+          {{ saved: "Saved", changed: "Unsaved changes", saving: "Saving…", failed: "Draft needs saving",
+            offline: "Offline draft", conflict: "Revision conflict" }[status]}
+        </span>
+      </p>
       {message && <p className="notice warning" role="alert">{message}</p>}
+      {status === "offline" && <p className="notice warning" role="status">
+        {localStored ? "Your unsaved edits are kept in this tab. PenPal will retry when you reconnect."
+          : "Your unsaved edits are still in the editor. Keep this tab open and retry when you reconnect."}
+      </p>}
+      {status === "conflict" && <div className="chapter-actions">
+        <button className="button secondary" type="button" onClick={() => setRecovery(true)}>Review unsaved text</button>
+      </div>}
       <div className="split writing writing-layout">
         <div className="writing-side">
           <ChapterOutline document={structuredDraft} current={currentSection} disabled={!editor || status === "saving"}
@@ -376,10 +510,6 @@ export function Writing({ id, title, document, version, initialCitationStyle = d
             )}
           </article>
           <div className="draft-status" role="status">
-            <span className={"badge " + (status === "saved" ? "success" : "neutral")}>
-              {status === "saved" && <Check size={15} aria-hidden="true" />}
-              {{ saved: "Saved", changed: "Unsaved changes", saving: "Saving…", failed: "Draft needs saving" }[status]}
-            </span>
             {unresolved > 0 && <span className="badge warning">
               {unresolved === 1 ? "1 cited reference needs review" : unresolved + " cited references need review"}
             </span>}
@@ -388,6 +518,19 @@ export function Writing({ id, title, document, version, initialCitationStyle = d
           </div>
         </div>
       </div>
+      {history && <RevisionHistory projectId={id} savedVersion={savedRevision} canRestore={status === "saved"}
+        citations={optionsByStyle} onRestore={acceptRestore} onClose={() => setHistory(false)} />}
+      {recovery && <Modal title="Unsaved draft" onClose={() => setRecovery(false)}>
+        <label className="field">Your unsaved text<textarea rows={9} value={editor?.getText({ blockSeparator: "\n\n" }) ?? ""} readOnly /></label>
+        <p>Copy any text you want to keep before opening the latest revision.</p>
+        <div className="dialog-actions">
+          <button className="button secondary" type="button" onClick={() => setRecovery(false)}>Keep editing here</button>
+          <button className="button primary" type="button" onClick={() => {
+            storeLocalDraft(storageKey, null);
+            window.location.reload();
+          }}>Discard local edits and reopen</button>
+        </div>
+      </Modal>}
       {etta && <Modal title={<><EttaAvatar size={32} />Ask Etta</>} onClose={() => setEtta(false)}>{ettaBody}</Modal>}
       {claimCheck && <ClaimCheck projectId={id} selected={claimCheck.selection} citations={citations} sources={auditSources}
         currentVersion={savedRevision} onClose={() => setClaimCheck(null)} />}

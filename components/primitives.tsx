@@ -56,7 +56,9 @@ export function EttaHeading() {
   );
 }
 
-export function Modal({ title, onClose, children }: { title: ReactNode; onClose: () => void; children: ReactNode }) {
+export function Modal({ title, onClose, children, dismissible = true }: {
+  title: ReactNode; onClose: () => void; children: ReactNode; dismissible?: boolean;
+}) {
   const ref = useRef<HTMLDialogElement>(null);
   const opener = useRef<HTMLElement | null>(null);
   const titleId = useId();
@@ -72,6 +74,7 @@ export function Modal({ title, onClose, children }: { title: ReactNode; onClose:
   }, []);
 
   function dismiss() {
+    if (!dismissible) return;
     ref.current?.close();
     onClose();
     if (opener.current?.isConnected) opener.current.focus({ preventScroll: true });
@@ -82,7 +85,7 @@ export function Modal({ title, onClose, children }: { title: ReactNode; onClose:
       onCancel={(event) => { event.preventDefault(); dismiss(); }}>
       <div className="dialog-heading">
         <h2 id={titleId}>{title}</h2>
-        <button className="icon-button" type="button" onClick={dismiss} aria-label="Close">
+        <button className="icon-button" type="button" onClick={dismiss} disabled={!dismissible} aria-label="Close">
           <X size={21} aria-hidden="true" />
         </button>
       </div>

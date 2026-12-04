@@ -1,10 +1,9 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import { getSession, writer } from "@/lib/supabase";
-import type { CitationStyle, DiscoveryRecord, Draft, DuplicateReview, ManualSourceInput, Project,
+import type { DiscoveryRecord, DuplicateReview, ManualSourceInput, Project,
   ReferenceRecord, SavedSource, SourceSaveResponse, Verification } from "@/lib/workflow";
 import { consentVersion } from "@/lib/workflow";
-import { canCiteSource, citationCounts } from "@/lib/citation-audit";
 import { getWork, resolveDoi, verifyWork, type VerificationResult } from "@/lib/providers";
 import { reserveDiscoveryAttempt } from "@/lib/discovery-search";
 import type { PublicationStatus } from "@/lib/publication-status";
@@ -189,31 +188,4 @@ export async function saveManualSource(session: Session, projectId: string, inpu
     title, authors, manualType, year, publication, url,
     provider: "manual", workId: null, doi: null, abstract: null, retrievedAt: new Date().toISOString(),
   }, { status: "unresolved", reference: null }, null, keepSeparateFrom);
-}
-
-export async function updateDraft(session: Session, projectId: string, document: Draft, version: number, citationStyle?: CitationStyle) {
-  const requested = citationCounts(document);
-  const ids = [...requested.keys()];
-  if (ids.length) {
-    const { data, error } = await session.client.from("research_sources")
-      .select("id,verification,provider:record->>provider")
-      .eq("owner_id", session.id).eq("project_id", projectId).in("id", ids);
-    if (error) throw error;
-    const eligible = new Set(data.filter((source) => canCiteSource(source.verification, source.provider)).map(({ id }) => id));
-    const unresolved = ids.filter((id) => !eligible.has(id));
-    if (unresolved.length) {
-      const current = await getProject(session, projectId);
-      if (!current || current.draft_version !== version) return "conflict";
-      const saved = citationCounts(current.draft);
-      if (unresolved.some((id) => (requested.get(id) ?? 0) > (saved.get(id) ?? 0))) return "invalid-source";
-    }
-  }
-
-  const { data, error } = await writer().from("research_projects").update({
-    draft: document, draft_version: version + 1, updated_at: new Date().toISOString(),
-    ...(citationStyle ? { citation_style: citationStyle } : {}),
-  }).eq("owner_id", session.id).eq("id", projectId).eq("draft_version", version)
-    .select("draft_version").maybeSingle();
-  if (error) throw error;
-  return data ? version + 1 : "conflict";
 }

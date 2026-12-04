@@ -162,10 +162,13 @@ export const draftSchema = z.strictObject({
   }
   return paragraphs <= 300 && ids.size <= 75;
 });
+export const draftVersionSchema = z.number().int().nonnegative().max(2_000_000_000);
 export const draftInput = z.object({
-  version: z.number().int().nonnegative().max(2_000_000_000),
+  version: draftVersionSchema,
   document: draftSchema,
   citationStyle: citationStyleSchema.optional(),
+  operationId: z.uuid().optional(),
+  origin: z.enum(["manual", "autosave"]).optional(),
 });
 
 export type StudyPathway = (typeof pathwayIds)[number];

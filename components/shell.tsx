@@ -1,8 +1,8 @@
 import Image from "next/image";
 import Link from "next/link";
 import { BookOpen, LayoutDashboard, LockKeyhole, PenLine } from "lucide-react";
-import { signOut } from "@/app/actions";
 import { projectPath } from "@/lib/workflow";
+import { SignOutForm } from "@/components/sign-out-form";
 
 export type WorkspaceView = "overview" | "literature" | "write";
 
@@ -29,12 +29,7 @@ export function AppHeader({ email, title, section }: { email?: string; title?: s
         {title ? <><span>{title}</span><span className="crumb-section" aria-current="page">{section}</span></>
           : <span aria-current="page">Projects</span>}
       </nav>
-      {email !== undefined && (
-        <form className="account" action={signOut}>
-          <span className="avatar" title={email} aria-hidden="true">{email.slice(0, 2).toUpperCase() || "PP"}</span>
-          <button type="submit" className="text-button">Sign out</button>
-        </form>
-      )}
+      {email !== undefined && <SignOutForm email={email} />}
     </header>
   );
 }
