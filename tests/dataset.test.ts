@@ -5,6 +5,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import { vector } from "@electric-sql/pglite-pgvector";
 import { strToU8, zipSync } from "fflate";
+import { encodeAnalysisJob, packAnalysisJob } from "../lib/analysis-job.ts";
 import { datasetSettings, evaluateDatasetCell, inspectDataset, originalDatasetSettings } from "../lib/dataset.ts";
 import { readDatasetFile } from "../lib/dataset-import.ts";
 
@@ -69,6 +70,29 @@ test("Excel import picks a worksheet and reads dates, rich shared strings, error
   assert.equal(view.dictionary[3].invalid, 2);
   assert.match(view.notices[0], /Empty worksheet rows/);
   assert.throws(() => readDatasetFile(workbook, "xlsx", 2), /Choose a worksheet/);
+});
+
+test("analysis packets contain only selected, cleaned columns and distinguish invalid and missing values", () => {
+  const parsed = readDatasetFile(sampleBytes, "csv");
+  assert.ok("content" in parsed);
+  const { content } = parsed;
+  const dataset = { id: "9aad7510-9764-477f-823a-000000000004", file_name: "sample.csv", format: "csv" as const,
+    sheet_name: null, size_bytes: sampleBytes.length, sha256: "a".repeat(64), row_count: 5, column_count: 3, parser_version: 1,
+    created_at: "2026-12-04T00:00:00Z" };
+  const settings = originalDatasetSettings(content);
+  const chosen = { procedure: "one-sample-t" as const, variables: [2] as [number], nullMean: 0 };
+  const original = packAnalysisJob(dataset, 0, content, settings, chosen);
+  assert.deepEqual(original.rows, [[100], [200], [300], [400], [{ invalid: true }]]);
+  assert.equal(original.columns.length, 1);
+  const cleaned = settings.map((setting, index) => index === 1 ? { ...setting, missingTokens: ["NA"] } : setting);
+  const saved = packAnalysisJob(dataset, 3, content, cleaned, chosen);
+  assert.equal(saved.dataset.revision, 3);
+  assert.deepEqual(saved.rows.at(-1), [null]);
+  const wire = new TextDecoder().decode(encodeAnalysisJob(saved));
+  assert.equal(wire.includes("two, words"), false);
+  assert.deepEqual(JSON.parse(wire), saved);
+  assert.throws(() => packAnalysisJob(dataset, 3, content, cleaned, { ...chosen, variables: [1] }), /column types/);
+  assert.throws(() => packAnalysisJob(dataset, 3, content, cleaned.map((setting) => ({ ...setting, included: false })), chosen), /included columns/);
 });
 
 test("dataset originals are immutable and revisions support owner-only history and replay", async (t) => {

@@ -26,3 +26,14 @@ jobs:
       - run: npm run build
       - run: node --test tests/email-code.integration.mjs
       - run: npm run typecheck
+
+  analysis-worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build --target verify workers/analysis
+      - run: docker build --tag penpal-analysis-ci workers/analysis
+      - run: sh workers/analysis/test-container.sh penpal-analysis-ci
