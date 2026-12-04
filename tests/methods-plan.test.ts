@@ -1,0 +1,89 @@
+import assert from "node:assert/strict";
+import { readdir, readFile } from "node:fs/promises";
+import test from "node:test";
+import { PGlite } from "@electric-sql/pglite";
+import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
+import { vector } from "@electric-sql/pglite-pgvector";
+import { mappingIssues, methodsInput, planIssues, updateObjectives, type MethodsPlan, type ObjectiveMapping } from "../lib/methods-plan.ts";
+import { startingProfile } from "../lib/research-profile.ts";
+
+const owner = "25396854-6d9e-4a98-8fba-4a706fbe4cbf";
+const stranger = "ff173eaa-4b83-48b8-9d68-53b02a27b02e";
+const id = (num: number) => "10000000-0000-4000-8000-" + String(num).padStart(12, "0");
+const row: ObjectiveMapping = {
+  objective: "Describe barriers to borrowing", question: "What barriers apply?", hypothesis: "", variable: "",
+  method: "Semi-structured interviews", evidence: "Consented interview transcripts", analysis: "Thematic coding",
+};
+const profile = { ...startingProfile("Household finance"), objectives: [row.objective], questions: [row.question],
+  variables: ["Application fees"] };
+const plan: MethodsPlan = { rows: [row], design: "qualitative", rationale: "Research focuses on experiences." };
+
+test("methods alignment allows optional hypotheses and catches missing or outdated links", () => {
+  assert.deepEqual(planIssues(plan, profile), []);
+  assert.deepEqual(mappingIssues(row, "quantitative", profile), ["Choose a measured variable."]);
+  const nextProfile = { ...profile, objectives: [row.objective, "Compare lending conditions"], questions: ["What conditions apply?"] };
+  assert.deepEqual(planIssues(plan, nextProfile), [
+    "Add mappings for the objectives missing from this plan.", "Review the flagged objective mappings.",
+  ]);
+  const revised = updateObjectives(plan, nextProfile.objectives);
+  assert.equal(revised.rows[0], row);
+  assert.equal(revised.rows[1].objective, "Compare lending conditions");
+  assert.equal(revised.rows[1].question, "");
+  assert.deepEqual(mappingIssues(row, "qualitative", nextProfile), ["Research question changed in the profile."]);
+  assert.equal(methodsInput.safeParse({ version: 0, profileVersion: 1, operationId: id(5), confirm: true, plan }).success, true);
+  assert.equal(methodsInput.safeParse({ version: 0, profileVersion: 1, operationId: id(5), confirm: false,
+    plan: { ...plan, rows: [row, row] } }).success, false);
+});
+
+test("methods confirmations are private, replayable and tied to the saved profile revision", async (t) => {
+  const db = new PGlite({ extensions: { pg_trgm, vector } });
+  t.after(() => db.close());
+  await db.exec(`
+    create role anon; create role authenticated; create role service_role bypassrls;
+    create schema auth; create table auth.users (id uuid primary key);
+    create function auth.uid() returns uuid language sql stable as $$
+      select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+    create function auth.jwt() returns jsonb language sql stable as $$ select '{}'::jsonb $$;
+    grant usage on schema auth to authenticated;
+  `);
+  const folder = new URL("../supabase/migrations/", import.meta.url);
+  for (const migration of (await readdir(folder)).filter((filename) => filename.endsWith(".sql")).sort()) {
+    await db.exec(await readFile(new URL(migration, folder), "utf8"));
+  }
+  const project = id(1);
+  await db.query("insert into auth.users values ($1),($2)", [owner, stranger]);
+  await db.exec("set role service_role");
+  await db.query(`insert into public.research_projects(id,owner_id,title,pathway,mode,consent_version)
+    values ($1,$2,'Household finance','masters','proposal','research-discovery-v1')`, [project, owner]);
+  await db.query("select public.commit_research_profile($1,$2,0,$3,$4)", [owner, project, id(2), profile]);
+  const save = async (user: string, version: number, profileVersion: number, operation: number, confirm: boolean, next = plan) =>
+    (await db.query<{ result: { status: string; revision?: { confirmed_at: string | null } } }>(
+      "select public.save_research_methods_plan($1,$2,$3,$4,$5,$6,$7) as result",
+      [user, project, version, profileVersion, id(operation), next, confirm])).rows[0].result;
+  assert.equal((await save(stranger, 0, 1, 10, true)).status, "not-found");
+  assert.equal((await save(owner, 0, 0, 10, false)).status, "profile-conflict");
+  assert.equal((await save(owner, 0, 1, 10, false)).revision?.confirmed_at, null);
+  const confirmed = await save(owner, 1, 1, 11, true);
+  assert.equal(confirmed.status, "saved");
+  assert.ok(confirmed.revision?.confirmed_at);
+  assert.deepEqual(await save(owner, 1, 1, 11, true), confirmed);
+  assert.equal((await save(owner, 1, 1, 11, false)).status, "invalid");
+  assert.equal((await save(owner, 1, 1, 12, true)).status, "conflict");
+  await db.query("select public.commit_research_profile($1,$2,1,$3,$4)", [owner, project, id(3), { ...profile, questions: ["Updated question?"] }]);
+  assert.equal((await save(owner, 2, 1, 12, true)).status, "profile-conflict");
+  assert.equal((await save(owner, 2, 2, 12, false)).status, "saved");
+  await db.exec("reset role; set role authenticated");
+  await db.query("select set_config('request.jwt.claim.sub',$1,false)", [stranger]);
+  assert.deepEqual((await db.query("select version from public.research_methods_revisions")).rows, []);
+  await assert.rejects(save(owner, 3, 2, 14, false), { code: "42501" });
+  await db.query("select set_config('request.jwt.claim.sub',$1,false)", [owner]);
+  assert.deepEqual((await db.query("select version,profile_version, confirmed_at is not null as confirmed from public.research_methods_revisions order by version")).rows, [
+    { version: 1, profile_version: 1, confirmed: false }, { version: 2, profile_version: 1, confirmed: true },
+    { version: 3, profile_version: 2, confirmed: false },
+  ]);
+  await db.exec("reset role; set role service_role");
+  await db.query("select public.manage_research_project($1,$2,0,$3,'trash',null)", [owner, project, id(15)]);
+  assert.equal((await save(owner, 3, 2, 16, false)).status, "not-found");
+  await db.exec("reset role; set role authenticated");
+  assert.deepEqual((await db.query("select version from public.research_methods_revisions")).rows, []);
+});

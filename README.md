@@ -44,6 +44,8 @@ In Etta’s **Write** panel, **Check research alignment** compares labelled draf
 
 **Prepare manuscript** assembles a title, abstract, conclusion, or defence review copy from the saved research profile and the findings you approve. Abstracts and conclusions require at least one approved finding from a study with collected or analysed data. Review copies retain formatted citation text and link to the saved findings and cited sources. Copy the text after reviewing it.
 
+In **Methods**, compare four research designs and link every objective to its research question, any relevant hypothesis or variable, a method, evidence, and planned analysis. Save a draft while deciding, then confirm the plan after resolving the flagged mappings. Plan history records each revision, confirmation time, and the research profile revision it used.
+
 **Export manuscript** previews a saved revision before downloading an editable DOCX. Export the current saved draft from **Write** or choose a past revision in **Revision history**. DOCX uses A4 pages with automatic page numbers, retains heading levels and supported inline formatting, and links formatted citations to the generated reference list. Export warnings can be downloaded separately.
 
 Under **Document requirements**, upload a programme guide or journal instructions and cite the rule’s page or section. Apply the rule to the entire manuscript or an outline section. Saved profile revisions retain earlier wording and links to the original private files.

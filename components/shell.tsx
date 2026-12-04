@@ -1,10 +1,10 @@
 import Image from "next/image";
 import Link from "next/link";
-import { BookOpen, LayoutDashboard, LockKeyhole, PenLine, Search } from "lucide-react";
+import { BookOpen, ClipboardList, LayoutDashboard, LockKeyhole, PenLine, Search } from "lucide-react";
 import { projectPath } from "@/lib/workflow";
 import { SignOutForm } from "@/components/sign-out-form";
 
-export type WorkspaceView = "overview" | "literature" | "write" | "profile" | "search" | "notes";
+export type WorkspaceView = "overview" | "literature" | "write" | "profile" | "search" | "notes" | "methods";
 
 function Brand({ stacked }: { stacked: boolean }) {
   return (
@@ -38,6 +38,7 @@ const items = [
   { id: "overview", label: "Overview", Icon: LayoutDashboard },
   { id: "literature", label: "Literature", Icon: BookOpen },
   { id: "write", label: "Write", Icon: PenLine },
+  { id: "methods", label: "Methods", Icon: ClipboardList },
   { id: "search", label: "Search", Icon: Search },
 ] as const;
 
