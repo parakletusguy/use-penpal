@@ -5,6 +5,7 @@ import { useMemo, useRef, useState } from "react";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import { Node, type JSONContent } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
+import { NodeSelection } from "@tiptap/pm/state";
 import { Bold, BookOpen, Check, Italic, Quote, Save, SearchCheck } from "lucide-react";
 import type { CitationOption } from "@/lib/citations";
 import { projectRequest } from "@/lib/api-client";
@@ -15,6 +16,9 @@ import { citationStyleLabels, citedSourceIds, defaultCitationStyle, draftSchema,
 import { CitationStyleSelect, EttaAvatar, EttaHeading, Modal, UserSuppliedBadge, VerificationBadge } from "@/components/primitives";
 import { ClaimCheck, type SelectedClaim } from "@/components/claim-check";
 import { CitationAudit } from "@/components/citation-audit";
+import { ChapterOutline } from "@/components/chapter-outline";
+import { outlineEdit, SectionHeading } from "@/components/section-heading";
+import { outlineOf, reviseOutline, type OutlineChange } from "@/lib/outline";
 
 const format = StarterKit.configure({
   blockquote: false, bulletList: false, code: false, codeBlock: false,
@@ -95,8 +99,8 @@ function createCitationPresentation(options: Record<CitationStyle, Map<string, C
   };
 }
 
-export function Writing({ id, title, heading, document, version, initialCitationStyle = defaultCitationStyle, citationOptions, auditSources }: {
-  id: string; title: string; heading: string; document: Draft; version: number;
+export function Writing({ id, title, document, version, initialCitationStyle = defaultCitationStyle, citationOptions, auditSources }: {
+  id: string; title: string; document: Draft; version: number;
   initialCitationStyle?: CitationStyle;
   citationOptions: Record<CitationStyle, CitationOption[]>;
   auditSources: AuditSource[];
@@ -112,6 +116,12 @@ export function Writing({ id, title, heading, document, version, initialCitation
   const [citationStyle, setCitationStyle] = useState(initialCitationStyle);
   const [chosen, setChosen] = useState(citationOptions[initialCitationStyle][0]?.id ?? "");
   const [activeIds, setActiveIds] = useState(() => citedSourceIds(document));
+  const [structuredDraft, setStructuredDraft] = useState(document);
+  const [currentSection, setCurrentSection] = useState(() => {
+    const firstParagraph = document.content.findIndex(({ type }) => type === "paragraph");
+    const earlier = firstParagraph > 0 ? document.content[firstParagraph - 1] : undefined;
+    return earlier?.type === "sectionHeading" ? earlier.attrs.id : outlineOf(document)[0]?.id ?? "";
+  });
   const draftVersion = useRef(version);
   const cursor = useRef<number | null>(null);
   const busy = useRef(false);
@@ -124,18 +134,25 @@ export function Writing({ id, title, heading, document, version, initialCitation
   const [presentation] = useState(() => createCitationPresentation(optionsByStyle, id, initialCitationStyle));
 
   const editor = useEditor({
-    extensions: [format, presentation.extension],
+    extensions: [format, SectionHeading, presentation.extension],
     content: document,
     immediatelyRender: false,
     shouldRerenderOnTransaction: false,
     editorProps: {
-      attributes: { class: "manuscript-input", "aria-label": "Literature review draft", role: "textbox", "aria-multiline": "true" },
+      attributes: { class: "manuscript-input", "aria-label": "Research manuscript", role: "textbox", "aria-multiline": "true" },
     },
     onUpdate({ editor }) {
       const current = draftSchema.safeParse(editor.getJSON());
       if (current.success) setActiveIds(citedSourceIds(current.data));
       setStatus(busy.current ? "saving" : "changed");
       setMessage("");
+    },
+    onSelectionUpdate({ editor }) {
+      const selected = editor.state.selection.$from.index(0);
+      for (let index = Math.min(selected, editor.state.doc.childCount - 1); index >= 0; index--) {
+        const node = editor.state.doc.child(index);
+        if (node.type.name === "sectionHeading") { setCurrentSection(String(node.attrs.id)); break; }
+      }
     },
   });
   const formatting = useEditorState({
@@ -175,6 +192,10 @@ export function Writing({ id, title, heading, document, version, initialCitation
 
   function openPicker() {
     if (!editor) return;
+    if (editor.state.selection.$from.parent.type.name !== "paragraph") {
+      setMessage("Choose a paragraph or use Write here before inserting a citation.");
+      return;
+    }
     cursor.current = editor.state.selection.to;
     setFilter("");
     setPicker(true);
@@ -187,12 +208,13 @@ export function Writing({ id, title, heading, document, version, initialCitation
       return;
     }
     const { $from, $to, empty } = editor.state.selection;
-    const paragraph = $from.index(0);
-    if (empty || $from.depth !== 1 || $to.depth !== 1 || $to.index(0) !== paragraph) {
+    const block = $from.index(0);
+    if (empty || $from.depth !== 1 || $to.depth !== 1 || $to.index(0) !== block || $from.parent.type.name !== "paragraph") {
       setMessage("Select a statement from one paragraph to check its support.");
       return;
     }
     const parsed = draftSchema.safeParse(editor.getJSON());
+    const paragraph = parsed.success ? parsed.data.content.slice(0, block).filter(({ type }) => type === "paragraph").length : -1;
     const span = { paragraph, from: $from.parentOffset, to: $to.parentOffset };
     const selected = parsed.success ? readClaimSpan(parsed.data, span) : null;
     const sourceIds = selected?.sources.filter((sourceId) => options.has(sourceId));
@@ -217,13 +239,59 @@ export function Writing({ id, title, heading, document, version, initialCitation
   function jumpToCitation({ paragraph, offset }: CitationLocation) {
     if (!editor) return;
     let position = 0;
-    editor.state.doc.forEach((_node, start, index) => {
-      if (index === paragraph) position = start + 1 + offset;
+    let block = 0;
+    editor.state.doc.forEach((node, start) => {
+      if (node.type.name === "paragraph" && block++ === paragraph) position = start + 1 + offset;
     });
     setAuditDraft(null);
     if (position > 0) requestAnimationFrame(() => {
       editor.chain().setNodeSelection(position).focus().scrollIntoView().run();
     });
+  }
+
+  function goToSection(id: string, write = false) {
+    if (!editor) return;
+    let position = -1;
+    let after = -1;
+    let hasParagraph = false;
+    editor.state.doc.forEach((node, start, index) => {
+      if (node.type.name !== "sectionHeading" || node.attrs.id !== id) return;
+      position = start;
+      after = start + node.nodeSize;
+      hasParagraph = editor.state.doc.maybeChild(index + 1)?.type.name === "paragraph";
+    });
+    if (position < 0) return;
+    setCurrentSection(id);
+    if (write) {
+      const chain = editor.chain();
+      if (!hasParagraph) chain.insertContentAt(after, { type: "paragraph" });
+      chain.setTextSelection(after + 1).focus().scrollIntoView().run();
+      return;
+    }
+    editor.view.dispatch(editor.state.tr.setSelection(NodeSelection.create(editor.state.doc, position)));
+    const heading = editor.view.nodeDOM(position);
+    if (heading instanceof HTMLElement) {
+      heading.scrollIntoView({ block: "nearest" });
+      heading.focus({ preventScroll: true });
+    }
+  }
+
+  function changeOutline(change: OutlineChange) {
+    if (!editor || busy.current) return false;
+    const current = draftSchema.safeParse(editor.getJSON());
+    if (!current.success) {
+      setMessage("Save a supported draft before changing its outline.");
+      return false;
+    }
+    const next = reviseOutline(current.data, change);
+    if (!draftSchema.safeParse(next).success) {
+      setMessage("The outline can contain up to 75 sections. Use a title of 1–120 characters.");
+      return false;
+    }
+    if (!editor.chain().setMeta(outlineEdit, true).setMeta("addToHistory", false).setContent(next).run()) return false;
+    setStructuredDraft(next);
+    setCurrentSection(change.id);
+    return true;
   }
 
   function insertCitation() {
@@ -246,11 +314,12 @@ export function Writing({ id, title, heading, document, version, initialCitation
     return item ? [item] : [];
   }).sort((a, b) => a.bibliography.localeCompare(b.bibliography));
   const unresolved = activeIds.length - used.length;
+  const sectionTitle = outlineOf(structuredDraft).find(({ id }) => id === currentSection)?.title ?? "Manuscript";
 
   const ettaBody = (
     <>
       <p className="scope"><strong>Project</strong><span>{title}</span></p>
-      <p className="scope"><strong>Current section</strong><span>Literature review</span></p>
+      <p className="scope"><strong>Current section</strong><span>{sectionTitle}</span></p>
       <p className="etta-note">Use a saved reference from this project. Check the metadata and whether the available text supports the sentence you are citing.</p>
       <Link className="inline-link" href={projectPath(id, "literature")}><BookOpen size={17} aria-hidden="true" />Review sources</Link>
     </>
@@ -259,7 +328,7 @@ export function Writing({ id, title, heading, document, version, initialCitation
   return (
     <section>
       <header className="page-heading heading-actions">
-        <div><h1>Literature review</h1><p>Draft</p></div>
+        <div><h1>Write</h1><p>{title}</p></div>
         <div className="draft-actions">
           <CitationStyleSelect value={citationStyle} disabled={!editor || status === "saving"}
             onChange={(style) => void saveDraft(style)} />
@@ -268,8 +337,13 @@ export function Writing({ id, title, heading, document, version, initialCitation
         </div>
       </header>
       {message && <p className="notice warning" role="alert">{message}</p>}
-      <div className="split writing">
-        <div>
+      <div className="split writing writing-layout">
+        <div className="writing-side">
+          <ChapterOutline document={structuredDraft} current={currentSection} disabled={!editor || status === "saving"}
+            onNavigate={goToSection} onWrite={(id) => goToSection(id, true)} onChange={changeOutline} />
+          <aside className="panel etta-desktop"><EttaHeading />{ettaBody}</aside>
+        </div>
+        <div className="writing-canvas">
           <div className="editor-toolbar" aria-label="Draft tools">
             <span className="type-style">Body</span>
             <button className="icon-button" type="button" aria-label="Bold" aria-pressed={formatting?.bold ?? false} disabled={!editor}
@@ -285,13 +359,12 @@ export function Writing({ id, title, heading, document, version, initialCitation
             </button>
             <button className="icon-button etta-mobile" type="button" aria-label="Ask Etta" onClick={() => setEtta(true)}><EttaAvatar /></button>
           </div>
-          <article className="panel manuscript">
-            <h2>{heading}</h2>
+          <article className="panel manuscript" aria-label="Continuous manuscript">
             <EditorContent editor={editor} />
             {!editor && <p className="editor-loading" role="status">Opening draft…</p>}
             {used.length > 0 && (
               <section className="references">
-                <h3>References</h3>
+                <h3>Cited references</h3>
                 <ol>{used.map((item) => (
                   <li key={item.id}>
                     {item.bibliography}
@@ -314,7 +387,6 @@ export function Writing({ id, title, heading, document, version, initialCitation
             <button className="text-button inline-link" type="button" onClick={() => setClaimCheck({ selection: null })}>Saved claim checks</button>
           </div>
         </div>
-        <aside className="panel etta-desktop"><EttaHeading />{ettaBody}</aside>
       </div>
       {etta && <Modal title={<><EttaAvatar size={32} />Ask Etta</>} onClose={() => setEtta(false)}>{ettaBody}</Modal>}
       {claimCheck && <ClaimCheck projectId={id} selected={claimCheck.selection} citations={citations} sources={auditSources}

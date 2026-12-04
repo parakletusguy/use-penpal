@@ -8,6 +8,7 @@ import { canCiteSource, citationCounts } from "@/lib/citation-audit";
 import { getWork, resolveDoi, verifyWork, type VerificationResult } from "@/lib/providers";
 import { reserveDiscoveryAttempt } from "@/lib/discovery-search";
 import type { PublicationStatus } from "@/lib/publication-status";
+import { startManuscript, type OutlineTemplate } from "@/lib/outline";
 
 type Session = NonNullable<Awaited<ReturnType<typeof getSession>>>;
 const summaries = "id,title,pathway,mode,updated_at";
@@ -34,9 +35,11 @@ export async function ownsProject(session: Session, id: string) {
   return Boolean(data);
 }
 
-export async function createProject(session: Session, input: Pick<Project, "id" | "title" | "pathway" | "mode" | "citation_style">) {
+export async function createProject(session: Session, input: Pick<Project, "id" | "title" | "pathway" | "mode" | "citation_style">,
+  template?: OutlineTemplate) {
   const { error } = await writer().from("research_projects")
-    .insert({ ...input, owner_id: session.id, consent_version: consentVersion });
+    .insert({ ...input, owner_id: session.id, consent_version: consentVersion,
+      draft: startManuscript(input.pathway, input.mode, template) });
   if (error?.code === "23505" && await ownsProject(session, input.id)) return;
   if (error) throw error;
 }

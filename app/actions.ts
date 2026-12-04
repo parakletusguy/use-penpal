@@ -61,9 +61,9 @@ export async function submitProject(_state: FormState, form: FormData): Promise<
   const result = projectInput.safeParse(Object.fromEntries(form));
   if (!result.success) return { message: "Enter a 3–140 character title, choose a pathway, and confirm how search terms are shared." };
 
-  const { id, title, pathway, mode, citation_style } = result.data;
+  const { id, title, pathway, mode, citation_style, template } = result.data;
   try {
-    await createProject(session, { id, title, pathway, mode, citation_style });
+    await createProject(session, { id, title, pathway, mode, citation_style }, template);
   } catch {
     return { message: "We couldn’t create the project. Your choices are still here. Try again." };
   }

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { evidenceQuery, type Draft } from "./workflow.ts";
+import { draftParagraphs, evidenceQuery, type Draft } from "./workflow.ts";
 
 export const claimConsent = "claim-evidence-v1";
 export const claimAssessmentVersion = "claim-support-v1";
@@ -38,7 +38,7 @@ export type ClaimAssessment = {
 };
 
 export function readClaimSpan(draft: Draft, location: ClaimSpan) {
-  const nodes = draft.content[location.paragraph]?.content;
+  const nodes = draftParagraphs(draft)[location.paragraph]?.content;
   if (!nodes) return null;
   const paragraph = nodes.map((node) => node.type === "text" ? node.text : node.type === "hardBreak" ? "\n" : "\uFFFC").join("");
   if (location.from >= location.to || location.to > paragraph.length) return null;

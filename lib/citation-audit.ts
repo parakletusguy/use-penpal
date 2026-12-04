@@ -1,4 +1,4 @@
-import type { Draft, SavedSource } from "./workflow.ts";
+import { draftParagraphs, type Draft, type SavedSource } from "./workflow.ts";
 import { summarizePublicationStatus } from "./publication-status.ts";
 
 export type AuditSource = Pick<SavedSource, "id" | "title" | "authors" | "year" | "publication" |
@@ -27,7 +27,7 @@ export function canCiteSource(verification: SavedSource["verification"], provide
 
 export function citationCounts(document: Draft) {
   const counts = new Map<string, number>();
-  for (const { content } of document.content) {
+  for (const { content } of draftParagraphs(document)) {
     for (const node of content ?? []) {
       if (node.type === "citation") counts.set(node.attrs.sourceId, (counts.get(node.attrs.sourceId) ?? 0) + 1);
     }
@@ -43,7 +43,7 @@ export function auditCitations(draft: Draft, sources: AuditSource[], checked: Do
   const checkedById = new Map(checked.map((check) => [check.source_id, check]));
   const used = new Set<string>();
   const issues: AuditIssue[] = [];
-  for (const [paragraph, block] of draft.content.entries()) {
+  for (const [paragraph, block] of draftParagraphs(draft).entries()) {
     let offset = 0;
     let ordinal = 0;
     let previousCitation: string | null = null;

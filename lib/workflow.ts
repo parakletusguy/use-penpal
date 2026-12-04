@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { outlineTemplates, templatesFor } from "./outline.ts";
 
 export const pathways = [
   { id: "undergraduate", label: "Undergraduate project", heading: "Measuring the research topic" },
@@ -28,8 +29,9 @@ export const projectInput = z.object({
   pathway: z.enum(pathwayIds),
   mode: z.enum(modes),
   citation_style: citationStyleSchema.default(defaultCitationStyle),
+  template: z.enum(outlineTemplates).optional(),
   consent: z.literal("on"),
-});
+}).refine(({ pathway, template }) => !template || templatesFor(pathway).some(({ id }) => id === template));
 
 export const searchInput = z.object({
   action: z.literal("search"),
@@ -140,9 +142,25 @@ const inlineNode = z.discriminatedUnion("type", [
 const paragraph = z.strictObject({
   type: z.literal("paragraph"), content: z.array(inlineNode).min(1).max(500).optional(),
 });
+const draftSection = z.strictObject({
+  type: z.literal("sectionHeading"),
+  attrs: z.strictObject({ id: z.string().regex(/^[a-z][a-z0-9-]{0,71}$/), title: z.string().trim().min(1).max(120),
+    level: z.union([z.literal(1), z.literal(2)]) }),
+});
 export const draftSchema = z.strictObject({
   type: z.literal("doc"),
-  content: z.array(paragraph).min(1).max(300),
+  content: z.array(z.discriminatedUnion("type", [paragraph, draftSection])).min(1).max(375),
+}).refine(({ content }) => {
+  const ids = new Set<string>();
+  let paragraphs = 0;
+  let hasChapter = false;
+  for (const block of content) {
+    if (block.type === "paragraph") { paragraphs++; continue; }
+    if (ids.has(block.attrs.id) || (block.attrs.level === 2 && !hasChapter)) return false;
+    ids.add(block.attrs.id);
+    hasChapter = true;
+  }
+  return paragraphs <= 300 && ids.size <= 75;
 });
 export const draftInput = z.object({
   version: z.number().int().nonnegative().max(2_000_000_000),
@@ -153,6 +171,7 @@ export const draftInput = z.object({
 export type StudyPathway = (typeof pathwayIds)[number];
 export type StudyMode = (typeof modes)[number];
 export type Draft = z.infer<typeof draftSchema>;
+export type DraftSection = z.infer<typeof draftSection>;
 export type SearchInput = z.infer<typeof searchInput>;
 
 export type DiscoveryCoverage = {
@@ -162,9 +181,13 @@ export type DiscoveryCoverage = {
 
 export const blankDraft: Draft = { type: "doc", content: [{ type: "paragraph" }] };
 
+export function draftParagraphs(document: Draft) {
+  return document.content.filter((block) => block.type === "paragraph");
+}
+
 export function citedSourceIds(document: Draft) {
   const ids = new Set<string>();
-  for (const block of document.content) {
+  for (const block of draftParagraphs(document)) {
     for (const node of block.content ?? []) {
       if (node.type === "citation") ids.add(node.attrs.sourceId);
     }

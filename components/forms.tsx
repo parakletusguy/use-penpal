@@ -3,7 +3,8 @@
 import { useActionState, useState } from "react";
 import { ArrowRight, BookOpen, ChevronDown, FileText, FolderOpen, GraduationCap, LockKeyhole, ScrollText } from "lucide-react";
 import { signIn, submitProject } from "@/app/actions";
-import { defaultCitationStyle, pathways, type CitationStyle, type StudyPathway } from "@/lib/workflow";
+import { defaultCitationStyle, pathways, type CitationStyle, type StudyMode, type StudyPathway } from "@/lib/workflow";
+import { pathwayOutline, templatesFor, type OutlineTemplate } from "@/lib/outline";
 import { CitationStyleSelect } from "@/components/primitives";
 
 export function SignInForm() {
@@ -50,20 +51,15 @@ const pathwayIcons = {
   undergraduate: GraduationCap, masters: BookOpen, doctoral: ScrollText, paper: FileText,
 };
 
-const outlines: Record<StudyPathway, string[]> = {
-  undergraduate: ["Introduction", "Literature review", "Methodology", "References"],
-  masters: ["Introduction", "Literature review", "Research design", "References"],
-  doctoral: ["Research problem", "Literature review", "Approach", "References"],
-  paper: ["Introduction", "Literature review", "Methods", "References"],
-};
-
 export function ProjectForm({ id }: { id: string }) {
   const [pathway, setPathway] = useState<StudyPathway>("undergraduate");
   const [title, setTitle] = useState("");
-  const [mode, setMode] = useState("proposal");
+  const [mode, setMode] = useState<StudyMode>("proposal");
+  const [template, setTemplate] = useState<OutlineTemplate>();
   const [citationStyle, setCitationStyle] = useState<CitationStyle>(defaultCitationStyle);
   const [consent, setConsent] = useState(false);
   const [state, submit, pending] = useActionState(submitProject, null);
+  const templates = templatesFor(pathway);
 
   return (
     <form action={submit} className="panel setup-card">
@@ -84,7 +80,7 @@ export function ProjectForm({ id }: { id: string }) {
                     <Icon size={22} aria-hidden="true" />
                     <span>{label}</span>
                     <input type="radio" name="pathway" value={id} checked={pathway === id}
-                      onChange={() => setPathway(id)} />
+                      onChange={() => { setPathway(id); setTemplate(undefined); }} />
                   </label>
                 );
               })}
@@ -97,7 +93,7 @@ export function ProjectForm({ id }: { id: string }) {
           <div className="form-row project-options">
             <label className="field">Study mode
               <span className="select-wrap">
-                <select name="mode" value={mode} onChange={(event) => setMode(event.target.value)}>
+                <select name="mode" value={mode} onChange={(event) => setMode(event.target.value as StudyMode)}>
                   <option value="proposal">Research proposal</option>
                   <option value="completed">Completed study</option>
                 </select>
@@ -106,11 +102,23 @@ export function ProjectForm({ id }: { id: string }) {
             </label>
             <CitationStyleSelect name="citation_style" value={citationStyle} onChange={setCitationStyle} />
           </div>
+          {templates.length > 1 && <label className="field">Document structure
+            <span className="select-wrap">
+              <select name="template" value={template ?? templates[0].id}
+                onChange={(event) => setTemplate(event.target.value as OutlineTemplate)}>
+                {templates.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+              </select>
+              <ChevronDown size={17} aria-hidden="true" />
+            </span>
+          </label>}
         </div>
         <aside className="outline" aria-label="Project outline preview">
           <div className="tile-icon"><FolderOpen aria-hidden="true" size={23} /></div>
           <h2>Project outline</h2>
-          <ul>{outlines[pathway].map((item) => <li key={item}><FileText size={16} aria-hidden="true" />{item}</li>)}</ul>
+          <ul>{pathwayOutline(pathway, mode, template).map(({ attrs }) =>
+            <li key={attrs.id} className={attrs.level === 2 ? "outline-subsection" : undefined}>
+              <FileText size={16} aria-hidden="true" />{attrs.title}
+            </li>)}</ul>
         </aside>
       </div>
       <div className="setup-footer">
