@@ -1,0 +1,153 @@
+import { auditCitations, toAuditSource, type DoiCheck } from "./citation-audit.ts";
+import { formatCitations } from "./citations.ts";
+import { outlineOf, withPathwayOutline } from "./outline.ts";
+import type { DraftRevision } from "./revision-model.ts";
+import { citedSourceIds, draftSchema, type CitationStyle, type Draft, type Project, type SavedSource } from "./workflow.ts";
+
+type ExportRun = { text: string; bold?: boolean; italic?: boolean; reference?: string };
+type ExportBlock = { kind: "title" | "heading" | "subheading" | "body" | "reference"; runs: ExportRun[]; bookmark?: string };
+export type ExportWarning = { title: string; message: string; severity: "review" | "attention" };
+type ExportProject = Pick<Project, "title" | "pathway" | "mode">;
+type NormalizedManuscript = { document: Draft; recovered: boolean };
+export type ManuscriptExport = {
+  title: string; version: number; savedAt: string; style: CitationStyle; filename: string;
+  outline: Array<{ id: string; title: string; level: number }>;
+  referenceCount: number; warnings: ExportWarning[]; blocks: ExportBlock[];
+};
+export type ManuscriptExportPreview = Omit<ManuscriptExport, "blocks"> & { fingerprint: string };
+
+const invalidXml = /[^\u0009\u000A\u000D\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu;
+export const exportableText = (value: string) => value.replace(invalidXml, "\uFFFD");
+
+function blockObject(input: unknown): Record<string, unknown> | null {
+  return input && typeof input === "object" && !Array.isArray(input) ? input as Record<string, unknown> : null;
+}
+
+function textOf(input: unknown, depth = 0): string {
+  const node = blockObject(input);
+  if (!node || depth > 12) return "";
+  if (typeof node.text === "string") return node.text;
+  if (node.type === "hardBreak") return "\n";
+  return Array.isArray(node.content) ? node.content.map((child) => textOf(child, depth + 1)).join(" ") : "";
+}
+
+export function normalizeManuscript(document: unknown, project: ExportProject): NormalizedManuscript {
+  const parsed = draftSchema.safeParse(document);
+  if (parsed.success) return { document: withPathwayOutline(parsed.data, project.pathway, project.mode), recovered: false };
+  const input = blockObject(document);
+  if (!input || !Array.isArray(input.content) || !input.content.length) return {
+    document: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "[Manuscript content unavailable]" }] }] },
+    recovered: true,
+  };
+  // Preserve known block and inline types even when adjacent nodes use an older format.
+  const content: Draft["content"] = [];
+  for (const item of input.content) {
+    const node = blockObject(item);
+    const attrs = blockObject(node?.attrs);
+    if (node?.type === "sectionHeading" && typeof attrs?.id === "string" && typeof attrs.title === "string") {
+      content.push({ type: "sectionHeading", attrs: { id: attrs.id, title: attrs.title, level: attrs.level === 2 ? 2 : 1 } });
+    } else if (node?.type === "paragraph" && Array.isArray(node.content)) {
+      const rebuilt = node.content.flatMap((inline): NonNullable<Extract<Draft["content"][number], { type: "paragraph" }>["content"]> => {
+        const original = draftSchema.safeParse({ type: "doc", content: [{ type: "paragraph", content: [inline] }] });
+        const paragraph = original.success ? original.data.content[0] : null;
+        if (paragraph?.type === "paragraph") return paragraph.content ?? [];
+        const text = textOf(inline);
+        return [{ type: "text", text: text || "[Unsupported inline content]" }];
+      });
+      content.push(rebuilt.length ? { type: "paragraph", content: rebuilt } : { type: "paragraph" });
+    } else {
+      const text = textOf(node);
+      content.push(node?.type === "paragraph" && node.content === undefined ? { type: "paragraph" }
+        : { type: "paragraph", content: [{ type: "text", text: text || "[Unsupported content]" }] });
+    }
+  }
+  return { document: withPathwayOutline({ type: "doc", content }, project.pathway, project.mode), recovered: true };
+}
+
+function filenameFor(title: string, version: number) {
+  const stem = Array.from(exportableText(title).replace(/[<>:"/\\|?*\p{Cc}]/gu, " ")
+    .trim().replace(/\s+/g, " ").replace(/^[ .]+|[ .]+$/g, "")).slice(0, 65).join("");
+  return (stem || "PenPal manuscript") + " - revision " + (version + 1) + ".docx";
+}
+
+export function prepareManuscriptExport(project: ExportProject, revision: DraftRevision,
+  normalized: NormalizedManuscript, sources: SavedSource[], checks: DoiCheck[] = []): ManuscriptExport {
+  const { document, recovered } = normalized;
+  const cited = new Set(citedSourceIds(document));
+  const used = sources.filter(({ id }) => cited.has(id));
+  const warnings: ExportWarning[] = [];
+  if (recovered) warnings.push({ title: "Unsupported formatting", severity: "attention",
+    message: "Unsupported elements were exported as plain text or marked in the manuscript. Review the affected content in Word." });
+  for (const issue of auditCitations(document, used.map(toAuditSource), checks)) {
+    const details = [issue.location ? "Paragraph " + (issue.location.paragraph + 1) : "", issue.source?.title, issue.other?.title].filter(Boolean);
+    warnings.push({
+      title: issue.title, severity: issue.severity === "needs-source" ? "attention" : "review",
+      message: (details.length ? details.join(" · ") + ". " : "") + issue.detail + " " + issue.fix,
+    });
+  }
+  const references = used.flatMap((source) => {
+    try { return formatCitations([source], revision.citation_style); }
+    catch {
+      warnings.push({ title: "Reference could not be formatted", severity: "attention",
+        message: source.title + ". Review the saved source before sharing the manuscript." });
+      return [];
+    }
+  }).sort((left, right) => left.bibliography.localeCompare(right.bibliography, "en") || left.id.localeCompare(right.id));
+  const referenceLookup = new Map(references.map((reference, index) => [reference.id, { ...reference, bookmark: "PenPalRef" + (index + 1) }]));
+  for (const reference of references) if (reference.status === "user-supplied") {
+    warnings.push({ title: "User-supplied reference", severity: "review", message: reference.title + ". Confirm the bibliographic details." });
+  }
+  const labels = new Map(used.map((source) => [source.id, source.title]));
+  let replacedCharacters = false;
+  function text(value: string) {
+    const sanitized = exportableText(value);
+    if (sanitized !== value) replacedCharacters = true;
+    return sanitized;
+  }
+  const title = text(project.title);
+  const blocks: ExportBlock[] = [{ kind: "title", runs: [{ text: title }] }];
+  const referenceSection = document.content.findIndex((block) => block.type === "sectionHeading" && block.attrs.id === "references");
+  const nextSection = referenceSection < 0 ? -1 : document.content.findIndex((block, index) =>
+    index > referenceSection && block.type === "sectionHeading" && block.attrs.level === 1);
+  const appendReferences = () => {
+    if (referenceSection < 0 && references.length) blocks.push({ kind: "heading", runs: [{ text: "Cited references" }] });
+    for (const reference of referenceLookup.values()) {
+      blocks.push({ kind: "reference", bookmark: reference.bookmark, runs: [{ text: text(reference.bibliography) }] });
+    }
+  };
+  document.content.forEach((block, index) => {
+    if (index === nextSection) appendReferences();
+    if (block.type === "sectionHeading") {
+      blocks.push({ kind: block.attrs.level === 1 ? "heading" : "subheading", runs: [{ text: text(block.attrs.title) }] });
+    } else {
+      const runs: ExportRun[] = (block.content ?? []).map((node) => {
+        if (node.type === "hardBreak") return { text: "\n", bold: node.marks?.some(({ type }) => type === "bold"),
+          italic: node.marks?.some(({ type }) => type === "italic") };
+        if (node.type === "text") return { text: text(node.text), bold: node.marks?.some(({ type }) => type === "bold"),
+          italic: node.marks?.some(({ type }) => type === "italic") };
+        const formatted = referenceLookup.get(node.attrs.sourceId);
+        const label = labels.get(node.attrs.sourceId);
+        return formatted ? { text: text(formatted.inline), reference: formatted.bookmark }
+          : { text: label ? "[Unresolved citation · " + text(label) + "]" : "[Unresolved citation]" };
+      });
+      blocks.push({ kind: "body", runs });
+    }
+  });
+  if (nextSection === -1) appendReferences();
+  if (replacedCharacters) warnings.push({ title: "Characters replaced", severity: "attention",
+    message: "Some characters that Word cannot store were replaced with the replacement symbol." });
+  return {
+    title, version: revision.version, savedAt: revision.created_at, style: revision.citation_style,
+    filename: filenameFor(title, revision.version), outline: outlineOf(document).map(({ id, title, level }) => ({ id, title: text(title), level })),
+    referenceCount: references.length, warnings, blocks,
+  };
+}
+
+export function formatExportWarnings(manuscript: ManuscriptExport) {
+  return [
+    manuscript.title, "Draft export · Revision " + (manuscript.version + 1), "",
+    ...(manuscript.warnings.length ? manuscript.warnings.map(({ title, message, severity }) =>
+      (severity === "attention" ? "Needs attention · " : "Review · ") + title + "\n" + message + "\n")
+      : ["No citation or formatting warnings were detected for this export."]),
+  ].join("\r\n");
+}

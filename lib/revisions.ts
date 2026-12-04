@@ -45,13 +45,13 @@ export async function listRevisions(session: Session, project: Project, before?:
   return { revisions: revisions.slice(0, pageSize), next: revisions.length > pageSize ? revisions[pageSize - 1].version : null };
 }
 
-export async function readRevision(session: Session, project: Project, version: number) {
+export async function readRevision(session: Session, project: Project, version: number, { expandOutline = true } = {}) {
   const { data, error } = await session.client.from("research_project_revisions").select(summaries + ",document")
     .eq("project_id", project.id).eq("owner_id", session.id).eq("version", version).maybeSingle();
   if (error) throw error;
   const row = data as unknown as (DraftRevision & RevisionLinks) | null;
   const revision = row ? includeLinks(row) : version === project.draft_version ? { ...baseline(project), document: project.draft } : null;
-  return revision ? { ...revision, document: withPathwayOutline(revision.document, project.pathway, project.mode) } : null;
+  return revision && expandOutline ? { ...revision, document: withPathwayOutline(revision.document, project.pathway, project.mode) } : revision;
 }
 
 export async function commitRevision(session: Session, projectId: string, input: SaveInput | RestoreInput) {

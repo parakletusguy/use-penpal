@@ -1,0 +1,104 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { strFromU8, unzipSync } from "fflate";
+import { SaxesParser } from "saxes";
+import { renderManuscriptDocx } from "../lib/manuscript-docx.ts";
+import { formatExportWarnings, normalizeManuscript, prepareManuscriptExport } from "../lib/manuscript-export.ts";
+import { extractManuscript } from "../lib/manuscript-extraction.ts";
+import { startManuscript } from "../lib/outline.ts";
+import type { DraftRevision } from "../lib/revision-model.ts";
+import { pathwayIds, type Draft, type SavedSource } from "../lib/workflow.ts";
+
+const verifiedId = "30d880a6-0a2c-483e-a404-0189759ea54b";
+const manualId = "beb298ae-80a0-4c5c-b93f-b7172da0ffc4";
+const missingId = "6db7f985-62de-4eeb-bd70-8a8c3b04ad61";
+const date = "2026-12-04T10:00:00Z";
+const verified: SavedSource = {
+  id: verifiedId, title: "Rural finance study", authors: ["Ada Example"], year: 2024, publication: "Evidence Review",
+  url: "https://example.org/research", retrievedAt: date, doi: "10.1234/example", workId: "W1234",
+  abstract: null, verification: "verified", verifiedAt: date,
+  reference: {
+    type: "article-journal", title: "Rural finance study", author: [{ family: "Example", given: "Ada" }],
+    issued: { "date-parts": [[2024]] }, "container-title": "Evidence Review", DOI: "10.1234/example",
+  },
+};
+const manual: SavedSource = {
+  ...verified, id: manualId, title: "Community guidance", authors: ["Research office"], publication: "Community Office",
+  provider: "manual", manualType: "report", doi: null, workId: null, url: null, reference: null, verification: "unresolved", verifiedAt: null,
+};
+const project = { title: "Access & evidence – Étude", pathway: "masters", mode: "proposal" } as const;
+const draft: Draft = { type: "doc", content: [
+  { type: "sectionHeading", attrs: { id: "introduction", title: "Introduction", level: 1 } },
+  { type: "sectionHeading", attrs: { id: "context", title: "Local context", level: 2 } },
+  { type: "paragraph", content: [{ type: "text", text: "Evidence < policy & practice", marks: [{ type: "bold" }, { type: "italic" }] },
+    { type: "hardBreak" }, { type: "text", text: "Reported by " }, { type: "citation", attrs: { sourceId: verifiedId } },
+    { type: "text", text: " and " }, { type: "citation", attrs: { sourceId: manualId } }, { type: "text", text: " " },
+    { type: "citation", attrs: { sourceId: missingId } }] },
+  { type: "sectionHeading", attrs: { id: "references", title: "References", level: 1 } },
+  { type: "sectionHeading", attrs: { id: "appendices", title: "Appendices", level: 1 } },
+] };
+const revision: DraftRevision = { version: 3, document: draft, citation_style: "apa", origin: "manual", restored_from: null, created_at: date };
+
+test("DOCX export opens as editable Word XML with stable citations, styles and page numbers", async () => {
+  const normalized = normalizeManuscript(draft, project);
+  const exported = prepareManuscriptExport(project, revision, normalized, [verified, manual]);
+  assert.equal(exported.filename, "Access & evidence – Étude - revision 4.docx");
+  assert.equal(exported.referenceCount, 2);
+  const bytes = renderManuscriptDocx(exported);
+  assert.deepEqual(bytes, renderManuscriptDocx(exported));
+  const entries = unzipSync(bytes);
+  const xml = strFromU8(entries["word/document.xml"]);
+  for (const value of Object.values(entries)) {
+    const parser = new SaxesParser({ xmlns: true });
+    parser.write(strFromU8(value)).close();
+  }
+  assert.match(xml, /<w:pStyle w:val="Title"\/>.*Access &amp; evidence – Étude/s);
+  assert.match(xml, /<w:pStyle w:val="Heading2"\/>.*Local context/s);
+  assert.match(xml, /<w:b\/><w:i\/>.*Evidence &lt; policy &amp; practice/s);
+  assert.match(xml, /<w:br\/>/);
+  assert.match(xml, /\[Unresolved citation\]/);
+  const links = [...xml.matchAll(/w:anchor="(PenPalRef\d+)"/g)].map((result) => result[1]);
+  const destinations = [...xml.matchAll(/w:name="(PenPalRef\d+)"/g)].map((result) => result[1]);
+  assert.deepEqual(links.sort(), destinations.sort());
+  assert.ok(xml.indexOf("References") < xml.lastIndexOf("Rural finance study") && xml.lastIndexOf("Rural finance study") < xml.indexOf("Appendices"));
+  assert.match(strFromU8(entries["word/footer1.xml"]), /w:instr="PAGE"/);
+  assert.match(strFromU8(entries["docProps/core.xml"]), /<cp:revision>4<\/cp:revision>/);
+  assert.doesNotMatch(xml, /This citation no longer points/);
+  assert.match(formatExportWarnings(exported), /Source missing/);
+  assert.match(formatExportWarnings(exported), /User-supplied reference/);
+  const recovered = await extractManuscript(bytes, "docx");
+  assert.equal(recovered.state, "ready");
+  assert.match(JSON.stringify(recovered.sections), /Example, 2024/);
+});
+
+test("each pathway exports the selected saved revision's outline and citation style", () => {
+  for (const pathway of pathwayIds) {
+    for (const mode of ["proposal", "completed"] as const) {
+      const input = { ...project, pathway, mode };
+      const document = startManuscript(pathway, mode);
+      const paragraph = document.content.findIndex((block) => block.type === "paragraph");
+      document.content[paragraph] = { type: "paragraph", content: [{ type: "citation", attrs: { sourceId: verifiedId } }] };
+      const stored = { ...revision, document, version: 0, citation_style: "harvard1" as const };
+      const manuscript = prepareManuscriptExport(input, stored, normalizeManuscript(document, input), [verified]);
+      assert.deepEqual(manuscript.outline.map(({ title }) => title), document.content.flatMap((block) =>
+        block.type === "sectionHeading" ? [block.attrs.title] : []));
+      assert.equal(manuscript.referenceCount, 1);
+      assert.equal(manuscript.style, "harvard1");
+      const xml = strFromU8(unzipSync(renderManuscriptDocx(manuscript))["word/document.xml"]);
+      assert.match(xml, /Example, 2024/);
+      assert.match(xml, /Available at: https:\/\/doi.org\/10.1234\/example/);
+    }
+  }
+});
+
+test("legacy unsupported content stays visible with a separate warning", () => {
+  const malformed = { ...draft, content: [...draft.content, { type: "legacyTable",
+    content: [{ type: "row", content: [{ type: "text", text: "Retain this cell\u0000" }] }] }] };
+  const normalized = normalizeManuscript(malformed, project);
+  assert.equal(normalized.recovered, true);
+  const exported = prepareManuscriptExport(project, revision, normalized, [verified, manual]);
+  const xml = strFromU8(unzipSync(renderManuscriptDocx(exported))["word/document.xml"]);
+  assert.match(xml, /Retain this cell\uFFFD/);
+  assert.equal(exported.warnings[0].title, "Unsupported formatting");
+  assert.ok(exported.warnings.some(({ title }) => title === "Characters replaced"));
+});

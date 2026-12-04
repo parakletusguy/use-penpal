@@ -6,7 +6,7 @@ import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import { Node, type JSONContent } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import { NodeSelection } from "@tiptap/pm/state";
-import { Bold, BookOpen, Check, History, Italic, Quote, Save, SearchCheck } from "lucide-react";
+import { Bold, BookOpen, Check, Download, History, Italic, Quote, Save, SearchCheck } from "lucide-react";
 import type { CitationOption } from "@/lib/citations";
 import { ProjectRequestError, projectRequest } from "@/lib/api-client";
 import type { AuditSource, CitationLocation } from "@/lib/citation-audit";
@@ -23,6 +23,7 @@ import { draftStoragePrefix, readLocalDraft, storeLocalDraft } from "@/lib/local
 import type { DraftRevision, PendingSave } from "@/lib/revision-model";
 import { RevisionHistory } from "@/components/revision-history";
 import { ManuscriptImportDialog } from "@/components/manuscript-import";
+import { ManuscriptExportDialog } from "@/components/manuscript-export";
 import { WritingSuggestionDialog, WritingSuggestionsList, type SelectedWriting } from "@/components/writing-suggestion";
 import { readWritingSelection, type WritingSuggestion } from "@/lib/writing-suggestions";
 
@@ -120,6 +121,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
   const [status, setStatus] = useState<SaveState>("saved");
   const [editCount, setEditCount] = useState(0);
   const [history, setHistory] = useState(false);
+  const [exportVersion, setExportVersion] = useState<number | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [draftNotice, setDraftNotice] = useState("");
   const [recovery, setRecovery] = useState(false);
@@ -514,6 +516,9 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
           <button className="button secondary" type="button" onClick={() => setHistory(true)}>
             <History size={17} aria-hidden="true" />Revision history
           </button>
+          <button className="button secondary" type="button" onClick={() => setExportVersion(savedRevision)}>
+            <Download size={17} aria-hidden="true" />Export manuscript
+          </button>
         </div>
       </header>
       {profileReviews.length > 0 && <p className="notice warning profile-banner">
@@ -586,7 +591,12 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
         </div>
       </div>
       {history && <RevisionHistory projectId={id} savedVersion={savedRevision} canRestore={status === "saved"}
-        citations={optionsByStyle} onRestore={acceptSavedRevision} onClose={() => setHistory(false)} />}
+        citations={optionsByStyle} onRestore={acceptSavedRevision} onClose={() => setHistory(false)} onExport={(selected) => {
+          setHistory(false);
+          setExportVersion(selected);
+        }} />}
+      {exportVersion !== null && <ManuscriptExportDialog key={exportVersion} projectId={id} version={exportVersion}
+        pendingEdits={status !== "saved"} onClose={() => setExportVersion(null)} />}
       {importOpen && <ManuscriptImportDialog projectId={id} version={savedRevision} outline={outlineOf(structuredDraft)}
         canApply={status === "saved" && Boolean(editor)} onClose={() => setImportOpen(false)} onApply={(revision, fileName) => {
           acceptSavedRevision(revision);

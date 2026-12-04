@@ -16,13 +16,14 @@ const number = (version: number) => version + 1;
 const date = (created: string) => new Date(created).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 const messageFor = (error: unknown) => error instanceof Error ? error.message : "Couldn’t load revisions.";
 
-export function RevisionHistory({ projectId, savedVersion, canRestore, citations, onRestore, onClose }: {
+export function RevisionHistory({ projectId, savedVersion, canRestore, citations, onRestore, onClose, onExport }: {
   projectId: string;
   savedVersion: number;
   canRestore: boolean;
   citations: Record<CitationStyle, Map<string, CitationOption>>;
   onRestore: (revision: DraftRevision) => void;
   onClose: () => void;
+  onExport: (version: number) => void;
 }) {
   const url = "/api/projects/" + projectId + "/revisions";
   const [page, setPage] = useState<RevisionPage>();
@@ -136,6 +137,8 @@ export function RevisionHistory({ projectId, savedVersion, canRestore, citations
       </nav>
       <section aria-label="Revision comparison">
         {!available && !error && <p role="status">Loading comparison…</p>}
+        {available && <button className="button secondary" type="button" disabled={restoring}
+          onClick={() => onExport(available.selected.version)}>Export this revision</button>}
         {available?.selected.import_id && <p>
           <a className="inline-link" href={"/api/projects/" + projectId + "/imports/" + available.selected.import_id + "?download=1"} download>
             Download original manuscript

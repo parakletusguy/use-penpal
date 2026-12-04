@@ -82,6 +82,19 @@ export async function listSources(session: Session, projectId: string) {
   return (data as SourceRow[]).map(toSource);
 }
 
+export async function listCitedSources(session: Session, projectId: string, ids: string[]) {
+  const sources: SavedSource[] = [];
+  // Keep each PostgREST row filter short even when a draft has a large bibliography.
+  const pageSize = 80;
+  for (let offset = 0; offset < ids.length; offset += pageSize) {
+    const { data, error } = await session.client.from("research_sources").select(sourceColumns)
+      .eq("project_id", projectId).eq("owner_id", session.id).in("id", ids.slice(offset, offset + pageSize));
+    if (error) throw error;
+    sources.push(...(data as SourceRow[]).map(toSource));
+  }
+  return sources.sort((left, right) => left.id.localeCompare(right.id));
+}
+
 async function lookupSource(session: Session, projectId: string, field: "id" | "provider_work_id" | "source_key", value: string) {
   const { data, error } = await session.client.from("research_sources").select(sourceColumns)
     .eq("owner_id", session.id).eq("project_id", projectId).eq(field, value).maybeSingle();
