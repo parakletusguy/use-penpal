@@ -327,6 +327,17 @@ p.search-permission { color: var(--muted); font-size: .9rem; }
 .revision-comparison p { margin-top: .45rem; white-space: pre-line; }
 .revision-comparison ins { background: var(--selected); text-underline-offset: .15rem; }
 .revision-comparison del { background: #fff0da; }
+.import-upload, .import-review, .import-archive { margin-block-start: .9rem; }
+.import-file { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .55rem; align-items: start; }
+.import-file h3, .import-archive li { overflow-wrap: anywhere; }
+.import-file .badge { margin-block-start: .3rem; }
+.import-sections, .import-archive ul { list-style: none; padding-inline-start: 0; margin-block: .7rem; display: grid; gap: .55rem; }
+.import-section { display: grid; grid-template-columns: minmax(0, 1fr) minmax(10rem, 1fr); gap: .65rem; padding: .7rem; }
+.import-section h4 { overflow-wrap: anywhere; }
+.import-section summary { cursor: pointer; color: var(--action); }
+.import-section details p { white-space: pre-line; overflow-wrap: anywhere; margin-block-start: .45rem; }
+.import-review form > p, .import-review form > button, .import-back { margin-block-start: .65rem; }
+.import-archive li { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
 
 .dialog { color: var(--text); width: min(42rem, calc(100% - 2rem)); max-height: calc(100dvh - 2rem); overflow: auto; padding: clamp(1rem, 3.8vw, 1.65rem); box-shadow: 0 1.25rem 3rem #142d4030; }
 .dialog::backdrop { background: #142d4060; }
@@ -378,6 +389,7 @@ p.search-permission { color: var(--muted); font-size: .9rem; }
   .reference-option { grid-template-columns: auto minmax(0, 1fr); }
   .reference-option .badge { grid-column: 2; }
   .revision-history-grid, .revision-comparison { grid-template-columns: minmax(0, 1fr); }
+  .import-section { grid-template-columns: minmax(0, 1fr); }
   .revision-history-grid ul { max-height: 8.6rem; }
 }
 

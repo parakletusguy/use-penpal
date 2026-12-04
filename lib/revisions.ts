@@ -12,8 +12,15 @@ export type CommitResult =
   | { status: "saved"; version: number }
   | { status: "conflict" | "invalid-source" | "not-found" | "missing-revision" | "invalid" };
 
-const summaries = "version,citation_style,origin,restored_from,created_at";
+const summaries = "version,citation_style,origin,restored_from,created_at,research_manuscript_import_applications(import_id)";
 const pageSize = 25;
+type ImportLink = { research_manuscript_import_applications?: { import_id: string } | { import_id: string }[] | null };
+
+function includeImport<T extends RevisionSummary>(row: T & ImportLink) {
+  const { research_manuscript_import_applications: linked, ...revision } = row;
+  const application = Array.isArray(linked) ? linked[0] : linked;
+  return { ...revision, import_id: application?.import_id };
+}
 
 function baseline(project: Project): RevisionSummary {
   return { version: project.draft_version, citation_style: project.citation_style,
@@ -25,7 +32,7 @@ export async function listRevisions(session: Session, project: Project, before?:
     .eq("project_id", project.id).eq("owner_id", session.id).order("version", { ascending: false }).limit(pageSize + 1);
   const { data, error } = await (before === undefined ? query : query.lt("version", before));
   if (error) throw error;
-  const revisions = data as RevisionSummary[];
+  const revisions = (data as unknown as (RevisionSummary & ImportLink)[]).map(includeImport);
   if (before === undefined && !revisions.length) {
     return { revisions: [baseline(project)], next: null };
   }
@@ -36,8 +43,8 @@ export async function readRevision(session: Session, project: Project, version: 
   const { data, error } = await session.client.from("research_project_revisions").select(summaries + ",document")
     .eq("project_id", project.id).eq("owner_id", session.id).eq("version", version).maybeSingle();
   if (error) throw error;
-  const row = data as unknown as DraftRevision | null;
-  const revision = row ?? (version === project.draft_version ? { ...baseline(project), document: project.draft } : null);
+  const row = data as unknown as (DraftRevision & ImportLink) | null;
+  const revision = row ? includeImport(row) : version === project.draft_version ? { ...baseline(project), document: project.draft } : null;
   return revision ? { ...revision, document: withPathwayOutline(revision.document, project.pathway, project.mode) } : null;
 }
 

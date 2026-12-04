@@ -1,0 +1,86 @@
+import "server-only";
+import { createHash } from "node:crypto";
+import { extractManuscript } from "@/lib/manuscript-extraction";
+import { appendImportedSections, manuscriptFormats,
+  type ImportTarget, type ManuscriptFormat, type ManuscriptImport, type ManuscriptImportSummary } from "@/lib/manuscript-import";
+import { withPathwayOutline } from "@/lib/outline";
+import { readRevision, type CommitResult } from "@/lib/revisions";
+import { writer, type getSession } from "@/lib/supabase";
+import type { Project } from "@/lib/workflow";
+
+type Session = NonNullable<Awaited<ReturnType<typeof getSession>>>;
+const metadata = "id,file_name,format,size_bytes,state,notices,created_at";
+const detail = metadata + ",sections";
+const pageSize = 20;
+
+export function manuscriptFileName(header: string | null) {
+  if (!header || header.length > 2400) return null;
+  try {
+    const name = decodeURIComponent(header).trim();
+    const format = manuscriptFormats.find((kind) => name.toLowerCase().endsWith("." + kind));
+    return format && name.length <= 180 && !/[\/\\\p{Cc}]/u.test(name) ? { name, format } : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function listManuscriptImports(session: Session, projectId: string, offset: number) {
+  const { data, error } = await session.client.from("research_manuscript_imports").select(metadata)
+    .eq("project_id", projectId).eq("owner_id", session.id).order("created_at", { ascending: false })
+    .order("id", { ascending: false }).range(offset, offset + pageSize);
+  if (error) throw error;
+  const imports = data as ManuscriptImportSummary[];
+  return { imports: imports.slice(0, pageSize), next: imports.length > pageSize ? offset + pageSize : null };
+}
+
+async function findImport(session: Session, projectId: string, field: "id" | "sha256", value: string) {
+  const { data, error } = await session.client.from("research_manuscript_imports").select(detail)
+    .eq("project_id", projectId).eq("owner_id", session.id).eq(field, value).maybeSingle();
+  if (error) throw error;
+  return data as ManuscriptImport | null;
+}
+
+export function readManuscriptImport(session: Session, projectId: string, importId: string) {
+  return findImport(session, projectId, "id", importId);
+}
+
+export async function storeManuscriptImport(session: Session, projectId: string,
+  file: { name: string; format: ManuscriptFormat }, bytes: Buffer) {
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const existing = await findImport(session, projectId, "sha256", sha256);
+  if (existing) return existing;
+  const extraction = await extractManuscript(bytes, file.format);
+  const { data, error } = await writer().from("research_manuscript_imports").insert({
+    project_id: projectId, owner_id: session.id, file_name: file.name, format: file.format, size_bytes: bytes.length,
+    sha256, original: "\\x" + bytes.toString("hex"), ...extraction,
+  }).select(detail).single();
+  if (error?.code === "23505") return findImport(session, projectId, "sha256", sha256);
+  if (error) throw error;
+  return data as unknown as ManuscriptImport;
+}
+
+export async function downloadManuscript(session: Session, projectId: string, importId: string) {
+  const { data, error } = await writer().from("research_manuscript_imports").select("file_name,original,size_bytes")
+    .eq("owner_id", session.id).eq("project_id", projectId).eq("id", importId).maybeSingle();
+  if (error) throw error;
+  if (!data) return null;
+  const { file_name, original, size_bytes } = data as { file_name: string; original: string; size_bytes: number };
+  if (!original.startsWith("\\x") || original.length !== size_bytes * 2 + 2) throw new Error("Invalid archived manuscript.");
+  return { fileName: file_name, bytes: new Uint8Array(Buffer.from(original.slice(2), "hex")) };
+}
+
+export async function applyManuscriptImport(session: Session, project: Project, file: ManuscriptImport,
+  input: { version: number; operationId: string; mapping: ImportTarget[] }) {
+  const base = project.draft_version === input.version
+    ? withPathwayOutline(project.draft, project.pathway, project.mode)
+    : (await readRevision(session, project, input.version))?.document;
+  if (!base) return { status: "conflict" } as const;
+  const document = appendImportedSections(base, file.sections, input.mapping, input.operationId);
+  if (!document) return { status: "invalid-mapping" } as const;
+  const { data, error } = await writer().rpc("apply_research_manuscript_import", {
+    p_owner_id: session.id, p_project_id: project.id, p_import_id: file.id, p_base_version: input.version,
+    p_operation_id: input.operationId, p_document: document, p_mapping: input.mapping,
+  });
+  if (error) throw error;
+  return data as CommitResult;
+}

@@ -22,6 +22,7 @@ import { outlineOf, reviseOutline, type OutlineChange } from "@/lib/outline";
 import { draftStoragePrefix, readLocalDraft, storeLocalDraft } from "@/lib/local-draft";
 import type { DraftRevision, PendingSave } from "@/lib/revision-model";
 import { RevisionHistory } from "@/components/revision-history";
+import { ManuscriptImportDialog } from "@/components/manuscript-import";
 
 const format = StarterKit.configure({
   blockquote: false, bulletList: false, code: false, codeBlock: false,
@@ -113,6 +114,8 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
   const [status, setStatus] = useState<SaveState>("saved");
   const [editCount, setEditCount] = useState(0);
   const [history, setHistory] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importNotice, setImportNotice] = useState("");
   const [recovery, setRecovery] = useState(false);
   const [localStored, setLocalStored] = useState(true);
   const [message, setMessage] = useState("");
@@ -163,6 +166,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
         remember(current.data);
       } else setLocalStored(false);
       setEditCount((value) => value + 1);
+      setImportNotice("");
       if (!saveConflict.current) {
         setStatus(busy.current ? "saving" : navigator.onLine ? "changed" : "offline");
         setMessage("");
@@ -298,7 +302,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
     return () => window.removeEventListener("online", online);
   }, []);
 
-  function acceptRestore(revision: DraftRevision) {
+  function acceptSavedRevision(revision: DraftRevision) {
     displayDraft(revision.document, revision.citation_style);
     draftVersion.current = revision.version;
     setSavedRevision(revision.version);
@@ -464,6 +468,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
         </span>
       </p>
       {message && <p className="notice warning" role="alert">{message}</p>}
+      {importNotice && <p className="notice" role="status">{importNotice}</p>}
       {status === "offline" && <p className="notice warning" role="status">
         {localStored ? "Your unsaved edits are kept in this tab. PenPal will retry when you reconnect."
           : "Your unsaved edits are still in the editor. Keep this tab open and retry when you reconnect."}
@@ -475,6 +480,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
         <div className="writing-side">
           <ChapterOutline document={structuredDraft} current={currentSection} disabled={!editor || status === "saving"}
             onNavigate={goToSection} onWrite={(id) => goToSection(id, true)} onChange={changeOutline} />
+          <button className="button secondary" type="button" onClick={() => setImportOpen(true)}>Import manuscript</button>
           <aside className="panel etta-desktop"><EttaHeading />{ettaBody}</aside>
         </div>
         <div className="writing-canvas">
@@ -519,7 +525,13 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
         </div>
       </div>
       {history && <RevisionHistory projectId={id} savedVersion={savedRevision} canRestore={status === "saved"}
-        citations={optionsByStyle} onRestore={acceptRestore} onClose={() => setHistory(false)} />}
+        citations={optionsByStyle} onRestore={acceptSavedRevision} onClose={() => setHistory(false)} />}
+      {importOpen && <ManuscriptImportDialog projectId={id} version={savedRevision} outline={outlineOf(structuredDraft)}
+        canApply={status === "saved" && Boolean(editor)} onClose={() => setImportOpen(false)} onApply={(revision, fileName) => {
+          acceptSavedRevision(revision);
+          setImportNotice("Added text from " + fileName + " in revision " + (revision.version + 1) + ".");
+          setImportOpen(false);
+        }} />}
       {recovery && <Modal title="Unsaved draft" onClose={() => setRecovery(false)}>
         <label className="field">Your unsaved text<textarea rows={9} value={editor?.getText({ blockSeparator: "\n\n" }) ?? ""} readOnly /></label>
         <p>Copy any text you want to keep before opening the latest revision.</p>

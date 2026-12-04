@@ -9,6 +9,7 @@ export type RevisionSummary = {
   origin: RevisionOrigin;
   restored_from: number | null;
   created_at: string;
+  import_id?: string;
 };
 export type DraftRevision = RevisionSummary & { document: Draft };
 

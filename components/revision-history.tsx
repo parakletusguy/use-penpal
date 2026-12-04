@@ -124,7 +124,8 @@ export function RevisionHistory({ projectId, savedVersion, canRestore, citations
           <button type="button" className="text-button revision-entry" disabled={restoring} aria-pressed={entry.version === selected}
             onClick={() => { setSelected(entry.version); setConfirm(false); setError(""); }}>
             <strong>Revision {number(entry.version)}{entry.version === current && " · Current"}</strong>
-            <small>{entry.restored_from === null ? labels[entry.origin] : "Restored from revision " + number(entry.restored_from)}</small>
+            <small>{entry.import_id ? "Manuscript import" : entry.restored_from === null
+              ? labels[entry.origin] : "Restored from revision " + number(entry.restored_from)}</small>
             <time dateTime={entry.created_at}>{date(entry.created_at)}</time>
           </button>
         </li>)}</ul>
@@ -133,6 +134,11 @@ export function RevisionHistory({ projectId, savedVersion, canRestore, citations
       </nav>
       <section aria-label="Revision comparison">
         {!available && !error && <p role="status">Loading comparison…</p>}
+        {available?.selected.import_id && <p>
+          <a className="inline-link" href={"/api/projects/" + projectId + "/imports/" + available.selected.import_id + "?download=1"} download>
+            Download original manuscript
+          </a>
+        </p>}
         {selected !== current && (!canRestore || current !== savedVersion) &&
           <p>Open the latest saved draft and save any pending edits to restore an earlier revision.</p>}
         {canConfirm && !confirm && <button className="button secondary" type="button" onClick={() => setConfirm(true)}>Restore as new revision</button>}

@@ -1,0 +1,80 @@
+import { z } from "zod";
+import { draftSchema, draftVersionSchema, type Draft, type DraftSection } from "./workflow.ts";
+
+export const manuscriptMaxBytes = 3 * 1024 * 1024;
+export const manuscriptMaxSections = 60;
+export const manuscriptMaxParagraphs = 280;
+export const manuscriptMaxCharacters = 120_000;
+export const manuscriptFormats = ["docx", "pdf", "txt"] as const;
+export type ManuscriptFormat = typeof manuscriptFormats[number];
+export type ImportState = "ready" | "partial" | "needs-text" | "failed";
+export type ImportedSection = { heading: string; paragraphs: string[] };
+export type ImportExtraction = { state: ImportState; sections: ImportedSection[]; notices: string[] };
+export type ManuscriptImportSummary = {
+  id: string; file_name: string; format: ManuscriptFormat; size_bytes: number;
+  state: ImportState; notices: string[]; created_at: string;
+};
+export type ManuscriptImport = ManuscriptImportSummary & { sections: ImportedSection[] };
+
+export const importMapping = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("skip") }),
+  z.strictObject({ kind: z.literal("section"), id: z.string().min(1).max(72) }),
+  z.strictObject({ kind: z.literal("new"), title: z.string().trim().min(1).max(120) }),
+]);
+export type ImportTarget = z.infer<typeof importMapping>;
+export const applyImportInput = z.strictObject({
+  version: draftVersionSchema, operationId: z.uuid(),
+  mapping: z.array(importMapping).min(1).max(manuscriptMaxSections),
+});
+
+export function guessImportMapping(heading: string, outline: DraftSection["attrs"][]): ImportTarget {
+  const normalize = (value: string) => value.toLowerCase().replace(/^chapter\s+(?:\d+|[ivxlcdm]+)[.:\s–-]+/i, "")
+    .replace(/^\d+(?:\.\d+)*[.:\s–-]+/, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const matched = outline.find(({ title }) => normalize(title) === normalize(heading));
+  return matched ? { kind: "section", id: matched.id } : { kind: "skip" };
+}
+
+function toParagraph(text: string): Draft["content"][number] {
+  const content: Array<{ type: "text"; text: string } | { type: "hardBreak" }> = [];
+  for (const [index, line] of text.split("\n").entries()) {
+    if (index) content.push({ type: "hardBreak" });
+    if (line) content.push({ type: "text", text: line });
+  }
+  return { type: "paragraph", content };
+}
+
+export function appendImportedSections(
+  document: Draft, sections: ImportedSection[], mapping: ImportTarget[], operationId: string,
+) {
+  if (sections.length !== mapping.length || mapping.every(({ kind }) => kind === "skip")) return null;
+  const destinations = new Map<string, Draft["content"]>();
+  const newSections: Draft["content"] = [];
+  const ids = new Set(document.content.flatMap((block) => block.type === "sectionHeading" ? [block.attrs.id] : []));
+
+  for (const [index, target] of mapping.entries()) {
+    if (target.kind === "skip") continue;
+    const paragraphs = sections[index].paragraphs.map(toParagraph);
+    if (target.kind === "new") {
+      newSections.push({ type: "sectionHeading", attrs: { id: "import-" + operationId + "-" + index, title: target.title, level: 1 } },
+        ...paragraphs);
+    } else {
+      if (!ids.has(target.id)) return null;
+      const existing = destinations.get(target.id) ?? [];
+      destinations.set(target.id, [...existing, ...paragraphs]);
+    }
+  }
+  const content: Draft["content"] = [];
+  let destination: string | undefined;
+  for (const block of document.content) {
+    if (block.type === "sectionHeading") {
+      if (destination) content.push(...(destinations.get(destination) ?? []));
+      destination = block.attrs.id;
+    }
+    content.push(block);
+  }
+  if (destination) content.push(...(destinations.get(destination) ?? []));
+  content.push(...newSections);
+  const parsed = draftSchema.safeParse({ type: "doc", content });
+  if (!parsed.success || JSON.stringify(parsed.data).length > 195_000) return null;
+  return parsed.data;
+}
