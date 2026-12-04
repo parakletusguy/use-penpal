@@ -124,7 +124,9 @@ export function RevisionHistory({ projectId, savedVersion, canRestore, citations
           <button type="button" className="text-button revision-entry" disabled={restoring} aria-pressed={entry.version === selected}
             onClick={() => { setSelected(entry.version); setConfirm(false); setError(""); }}>
             <strong>Revision {number(entry.version)}{entry.version === current && " · Current"}</strong>
-            <small>{entry.import_id ? "Manuscript import" : entry.restored_from === null
+            <small>{entry.import_id ? "Manuscript import" : entry.suggestion
+              ? entry.suggestion.edited ? "Etta suggestion edited by you" : "Etta suggestion applied by you"
+              : entry.restored_from === null
               ? labels[entry.origin] : "Restored from revision " + number(entry.restored_from)}</small>
             <time dateTime={entry.created_at}>{date(entry.created_at)}</time>
           </button>

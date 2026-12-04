@@ -10,6 +10,7 @@ export type RevisionSummary = {
   restored_from: number | null;
   created_at: string;
   import_id?: string;
+  suggestion?: { id: string; edited: boolean };
 };
 export type DraftRevision = RevisionSummary & { document: Draft };
 

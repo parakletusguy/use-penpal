@@ -81,6 +81,8 @@ export default async function Workspace({ params, searchParams }: Props) {
               profileTopic={profile.profile.topic} profileReviews={pending.filter(({ area }) => area !== "analysis").map(({ area }) => reviewLabels[area])}
               requestedSection={typeof search.section === "string" ? search.section.slice(0, 72) : undefined}
               requestedAudit={search.review === "citations"}
+              suggestionsAvailable={Boolean(process.env.OPENAI_API_KEY)}
+              abstractSourceIds={sources.filter(({ abstract }) => Boolean(abstract?.trim())).map(({ id }) => id)}
               citationOptions={formatCitationStyles(sources)} auditSources={sources.map(toAuditSource)} />
             : view === "search" ? <ProjectSearchPanel key={id} projectId={id} />
             : view === "notes" && manuscript ? <ProjectNotes session={session} projectId={id} outline={outlineOf(manuscript)}

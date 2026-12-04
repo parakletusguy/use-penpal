@@ -23,6 +23,8 @@ import { draftStoragePrefix, readLocalDraft, storeLocalDraft } from "@/lib/local
 import type { DraftRevision, PendingSave } from "@/lib/revision-model";
 import { RevisionHistory } from "@/components/revision-history";
 import { ManuscriptImportDialog } from "@/components/manuscript-import";
+import { WritingSuggestionDialog, WritingSuggestionsList, type SelectedWriting } from "@/components/writing-suggestion";
+import { readWritingSelection, type WritingSuggestion } from "@/lib/writing-suggestions";
 
 const format = StarterKit.configure({
   blockquote: false, bulletList: false, code: false, codeBlock: false,
@@ -106,24 +108,28 @@ function createCitationPresentation(options: Record<CitationStyle, Map<string, C
 type SaveState = "saved" | "changed" | "saving" | "offline" | "failed" | "conflict";
 
 export function Writing({ id, ownerId, title, document, version, initialCitationStyle = defaultCitationStyle, citationOptions, auditSources,
-  profileTopic, profileReviews, requestedSection, requestedAudit }: {
+  profileTopic, profileReviews, requestedSection, requestedAudit, suggestionsAvailable, abstractSourceIds }: {
   id: string; ownerId: string; title: string; document: Draft; version: number;
   profileTopic: string; profileReviews: string[]; requestedSection?: string; requestedAudit: boolean;
   initialCitationStyle?: CitationStyle;
   citationOptions: Record<CitationStyle, CitationOption[]>;
   auditSources: AuditSource[];
+  suggestionsAvailable: boolean;
+  abstractSourceIds: string[];
 }) {
   const [status, setStatus] = useState<SaveState>("saved");
   const [editCount, setEditCount] = useState(0);
   const [history, setHistory] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
-  const [importNotice, setImportNotice] = useState("");
+  const [draftNotice, setDraftNotice] = useState("");
   const [recovery, setRecovery] = useState(false);
   const [localStored, setLocalStored] = useState(true);
   const [message, setMessage] = useState("");
   const [picker, setPicker] = useState(false);
   const [auditDraft, setAuditDraft] = useState<Draft | null>(null);
   const [claimCheck, setClaimCheck] = useState<{ selection: SelectedClaim | null } | null>(null);
+  const [writingReview, setWritingReview] = useState<{ selection: SelectedWriting; saved?: WritingSuggestion } | null>(null);
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   const [savedRevision, setSavedRevision] = useState(version);
   const [etta, setEtta] = useState(false);
   const [filter, setFilter] = useState("");
@@ -168,7 +174,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
         remember(current.data);
       } else setLocalStored(false);
       setEditCount((value) => value + 1);
-      setImportNotice("");
+      setDraftNotice("");
       if (!saveConflict.current) {
         setStatus(busy.current ? "saving" : navigator.onLine ? "changed" : "offline");
         setMessage("");
@@ -349,6 +355,35 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
     setClaimCheck({ selection: { text: selected.text, span, sourceIds, version: draftVersion.current } });
   }
 
+  function openWritingSuggestion() {
+    if (!editor || !suggestionsAvailable) return;
+    setEtta(false);
+    if (status !== "saved") {
+      setMessage("Save the draft before requesting a writing suggestion.");
+      return;
+    }
+    const { $from, $to, empty } = editor.state.selection;
+    const block = $from.index(0);
+    if (empty || $from.depth !== 1 || $to.depth !== 1 || $to.index(0) !== block || $from.parent.type.name !== "paragraph") {
+      setMessage("Select text within one saved paragraph to ask Etta for an edit.");
+      return;
+    }
+    const parsed = getCurrentDraft();
+    if (!parsed?.success) return;
+    const paragraph = parsed.data.content.slice(0, block).filter(({ type }) => type === "paragraph").length;
+    const span = { paragraph, from: $from.parentOffset, to: $to.parentOffset };
+    const selected = readWritingSelection(parsed.data, span);
+    if (!selected) {
+      setMessage("Select 8–900 characters with matching formatting. Leave citation markers and line breaks outside the selection.");
+      return;
+    }
+    setMessage("");
+    setDraftNotice("");
+    const abstracts = auditSources.filter(({ id }) => selected.sourceIds.includes(id) && abstractSourceIds.includes(id))
+      .map(({ id, title }) => ({ id, title }));
+    setWritingReview({ selection: { original: selected.original, section: selected.section, span, abstracts, version: draftVersion.current } });
+  }
+
   function openCitationAudit() {
     if (!editor) return;
     const draft = draftSchema.safeParse(editor.getJSON());
@@ -454,6 +489,13 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
       <p className="scope"><strong>Project</strong><span>{title}</span></p>
       {profileTopic && profileTopic !== title && <p className="scope"><strong>Research topic</strong><span>{profileTopic}</span></p>}
       <p className="scope"><strong>Current section</strong><span>{sectionTitle}</span></p>
+      {suggestionsAvailable ? <button className="button secondary" type="button" disabled={!editor}
+        onMouseDown={(event) => event.preventDefault()} onClick={openWritingSuggestion}>Ask Etta to edit</button>
+        : <p className="etta-note">Writing suggestions are unavailable for this deployment.</p>}
+      <button className="text-button inline-link" type="button" onClick={() => {
+        setEtta(false);
+        setSuggestionsOpen(true);
+      }}>Review saved suggestions</button>
       <p className="etta-note">Use a saved reference from this project. Check the metadata and whether the available text supports the sentence you are citing.</p>
       <Link className="inline-link" href={projectPath(id, "literature")}><BookOpen size={17} aria-hidden="true" />Review sources</Link>
       <p><Link className="inline-link" href={projectPath(id, "profile")}>Research profile</Link></p>
@@ -486,7 +528,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
         </span>
       </p>
       {message && <p className="notice warning" role="alert">{message}</p>}
-      {importNotice && <p className="notice" role="status">{importNotice}</p>}
+      {draftNotice && <p className="notice" role="status">{draftNotice}</p>}
       {status === "offline" && <p className="notice warning" role="status">
         {localStored ? "Your unsaved edits are kept in this tab. PenPal will retry when you reconnect."
           : "Your unsaved edits are still in the editor. Keep this tab open and retry when you reconnect."}
@@ -515,7 +557,8 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
               onMouseDown={(event) => event.preventDefault()} onClick={openClaimCheck}>
               <SearchCheck size={17} aria-hidden="true" />Check claim
             </button>
-            <button className="icon-button etta-mobile" type="button" aria-label="Ask Etta" onClick={() => setEtta(true)}><EttaAvatar /></button>
+            <button className="icon-button etta-mobile" type="button" aria-label="Ask Etta"
+              onMouseDown={(event) => event.preventDefault()} onClick={() => setEtta(true)}><EttaAvatar /></button>
           </div>
           <article className="panel manuscript" aria-label="Continuous manuscript">
             <EditorContent editor={editor} />
@@ -547,7 +590,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
       {importOpen && <ManuscriptImportDialog projectId={id} version={savedRevision} outline={outlineOf(structuredDraft)}
         canApply={status === "saved" && Boolean(editor)} onClose={() => setImportOpen(false)} onApply={(revision, fileName) => {
           acceptSavedRevision(revision);
-          setImportNotice("Added text from " + fileName + " in revision " + (revision.version + 1) + ".");
+          setDraftNotice("Added text from " + fileName + " in revision " + (revision.version + 1) + ".");
           setImportOpen(false);
         }} />}
       {recovery && <Modal title="Unsaved draft" onClose={() => setRecovery(false)}>
@@ -562,6 +605,22 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
         </div>
       </Modal>}
       {etta && <Modal title={<><EttaAvatar size={32} />Ask Etta</>} onClose={() => setEtta(false)}>{ettaBody}</Modal>}
+      {suggestionsOpen && <WritingSuggestionsList projectId={id} version={savedRevision} onClose={() => setSuggestionsOpen(false)}
+        onReview={(saved) => {
+          setSuggestionsOpen(false);
+          setWritingReview({ selection: { original: saved.original, section: saved.section,
+            version: saved.draft_version, span: saved.span, abstracts: [] }, saved });
+        }} />}
+      {writingReview && <WritingSuggestionDialog projectId={id} selected={writingReview.selection} initialSuggestion={writingReview.saved}
+        canApply={status === "saved" && savedRevision === writingReview.selection.version} onClose={() => setWritingReview(null)}
+        onApply={(revision, edited) => {
+          acceptSavedRevision(revision);
+          setDraftNotice((edited ? "Applied edited suggestion" : "Applied Etta’s suggestion") + " in revision " + (revision.version + 1) + ".");
+          setWritingReview(null);
+        }} onReject={() => {
+          setDraftNotice("Suggestion rejected.");
+          setWritingReview(null);
+        }} />}
       {claimCheck && <ClaimCheck projectId={id} selected={claimCheck.selection} citations={citations} sources={auditSources}
         currentVersion={savedRevision} onClose={() => setClaimCheck(null)} />}
       {auditDraft && <CitationAudit projectId={id} draft={auditDraft} sources={auditSources} saved={status === "saved"}

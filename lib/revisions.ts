@@ -12,14 +12,20 @@ export type CommitResult =
   | { status: "saved"; version: number }
   | { status: "conflict" | "invalid-source" | "not-found" | "missing-revision" | "invalid" };
 
-const summaries = "version,citation_style,origin,restored_from,created_at,research_manuscript_import_applications(import_id)";
+const summaries = "version,citation_style,origin,restored_from,created_at,research_manuscript_import_applications(import_id),research_writing_suggestions(id,proposal,applied_text)";
 const pageSize = 25;
-type ImportLink = { research_manuscript_import_applications?: { import_id: string } | { import_id: string }[] | null };
+type SuggestionLink = { id: string; proposal: string; applied_text: string };
+type RevisionLinks = {
+  research_manuscript_import_applications?: { import_id: string } | { import_id: string }[] | null;
+  research_writing_suggestions?: SuggestionLink | SuggestionLink[] | null;
+};
 
-function includeImport<T extends RevisionSummary>(row: T & ImportLink) {
-  const { research_manuscript_import_applications: linked, ...revision } = row;
-  const application = Array.isArray(linked) ? linked[0] : linked;
-  return { ...revision, import_id: application?.import_id };
+function includeLinks<T extends RevisionSummary>(row: T & RevisionLinks) {
+  const { research_manuscript_import_applications: imports, research_writing_suggestions: suggestions, ...revision } = row;
+  const application = Array.isArray(imports) ? imports[0] : imports;
+  const suggestion = Array.isArray(suggestions) ? suggestions[0] : suggestions;
+  return { ...revision, import_id: application?.import_id,
+    suggestion: suggestion ? { id: suggestion.id, edited: suggestion.proposal !== suggestion.applied_text } : undefined };
 }
 
 function baseline(project: Project): RevisionSummary {
@@ -32,7 +38,7 @@ export async function listRevisions(session: Session, project: Project, before?:
     .eq("project_id", project.id).eq("owner_id", session.id).order("version", { ascending: false }).limit(pageSize + 1);
   const { data, error } = await (before === undefined ? query : query.lt("version", before));
   if (error) throw error;
-  const revisions = (data as unknown as (RevisionSummary & ImportLink)[]).map(includeImport);
+  const revisions = (data as unknown as (RevisionSummary & RevisionLinks)[]).map(includeLinks);
   if (before === undefined && !revisions.length) {
     return { revisions: [baseline(project)], next: null };
   }
@@ -43,8 +49,8 @@ export async function readRevision(session: Session, project: Project, version: 
   const { data, error } = await session.client.from("research_project_revisions").select(summaries + ",document")
     .eq("project_id", project.id).eq("owner_id", session.id).eq("version", version).maybeSingle();
   if (error) throw error;
-  const row = data as unknown as (DraftRevision & ImportLink) | null;
-  const revision = row ? includeImport(row) : version === project.draft_version ? { ...baseline(project), document: project.draft } : null;
+  const row = data as unknown as (DraftRevision & RevisionLinks) | null;
+  const revision = row ? includeLinks(row) : version === project.draft_version ? { ...baseline(project), document: project.draft } : null;
   return revision ? { ...revision, document: withPathwayOutline(revision.document, project.pathway, project.mode) } : null;
 }
 
