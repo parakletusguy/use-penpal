@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { strFromU8, unzipSync } from "fflate";
 import { SaxesParser } from "saxes";
+import { extractText, getDocumentProxy } from "unpdf";
 import { assessExportReadiness, formatReadinessReport } from "../lib/export-readiness.ts";
+import { defaultExportSettings, exportFilename } from "../lib/export-settings.ts";
 import { renderManuscriptDocx } from "../lib/manuscript-docx.ts";
 import { formatExportWarnings, normalizeManuscript, prepareManuscriptExport } from "../lib/manuscript-export.ts";
 import { extractManuscript } from "../lib/manuscript-extraction.ts";
+import { pdfFontWarning, renderManuscriptPdf } from "../lib/manuscript-pdf.ts";
 import { startManuscript } from "../lib/outline.ts";
 import type { DraftRevision } from "../lib/revision-model.ts";
 import type { ReviewFinding, ReviewReport } from "../lib/review-model.ts";
@@ -135,4 +138,58 @@ test("readiness is revision-bound and calls for confirmation only after complete
   assert.equal(readiness.eligible, true);
   assert.match(formatReadinessReport(exported, readiness, false), /Revision 4 · Saved .* · Draft/);
   assert.match(formatReadinessReport(exported, readiness, true), /Revision 4 · Saved .* · Verified ready/);
+});
+
+test("PDF and editable DOCX share the selected revision, page size, citations, and optional content", async () => {
+  const document: Draft = { type: "doc", content: [...draft.content, { type: "paragraph", content: [
+    { type: "text", text: "Échantillon · Àjọṣepọ̀ · Μελέτη · Данные" },
+  ] }] };
+  const saved = { ...revision, document };
+  const settings = { ...defaultExportSettings, pageSize: "letter" as const, authorLine: "Ada Example",
+    aiStatement: "Etta helped organise the literature review. The author checked the citations.", evidenceAudit: true };
+  const manuscript = prepareManuscriptExport(project, saved, normalizeManuscript(document, project), [verified, manual], [], settings);
+  assert.equal(pdfFontWarning(manuscript), undefined);
+  assert.equal(exportFilename(manuscript.filename, "pdf"), "Access & evidence – Étude - revision 4.pdf");
+  const pdf = await getDocumentProxy(new Uint8Array(await renderManuscriptPdf(manuscript)));
+  try {
+    const text = (await extractText(pdf, { mergePages: true })).text;
+    const entry = await pdf.getMetadata();
+    const page = await pdf.getPage(1);
+    assert.deepEqual(page.view.slice(2), [612, 792]);
+    assert.match(JSON.stringify(entry.info), /Revision 4/);
+    assert.ok((await page.getAnnotations()).some((annotation) => annotation.dest === "PenPalRef1" || annotation.dest === "PenPalRef2"));
+    const docx = unzipSync(renderManuscriptDocx(manuscript));
+    const xml = strFromU8(docx["word/document.xml"]);
+    for (const phrase of ["Ada Example", "Example, 2024", "AI-use statement", "The author checked the citations.", "Evidence audit",
+      "Metadata and identifier", "Rural finance study", "[Unresolved citation]", "Échantillon", "Àjọṣepọ̀", "Μελέτη", "Данные"]) {
+      assert.ok(text.normalize("NFC").includes(phrase.normalize("NFC")), "PDF text missing " + phrase);
+      assert.ok(xml.includes(phrase), "DOCX text missing " + phrase);
+    }
+    assert.match(xml, /<w:pgSz w:w="12240" w:h="15840"\/>/);
+    assert.match(xml, /<w:tbl>.*<w:tblHeader\/>/s);
+    assert.match(strFromU8(docx["docProps/core.xml"]), /<cp:revision>4<\/cp:revision>/);
+    assert.match(text, /Revision 4 · Page 1 of \d/);
+  } finally { await pdf.loadingTask.destroy(); }
+});
+
+test("long evidence tables retain their last rows, repeat headings, and report characters missing from PDF fonts", async () => {
+  const sources: SavedSource[] = Array.from({ length: 42 }, (_, index) => ({ ...verified,
+    id: `b42538a7-9156-4b4a-90b3-${String(index).padStart(12, "0")}`,
+    title: `Field study ${String(index + 1).padStart(2, "0")} on access to rural financial institutions`,
+  }));
+  const document: Draft = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Research notes 研究" },
+    ...sources.map(({ id }) => ({ type: "citation" as const, attrs: { sourceId: id } }))] }] };
+  const manuscript = prepareManuscriptExport(project, { ...revision, document }, normalizeManuscript(document, project), sources,
+    [], { ...defaultExportSettings, evidenceAudit: true });
+  assert.equal(pdfFontWarning(manuscript)?.title, "PDF font coverage");
+  const pdf = await getDocumentProxy(new Uint8Array(await renderManuscriptPdf(manuscript)));
+  try {
+    const { text } = await extractText(pdf, { mergePages: false });
+    const auditPages = text.filter((page) => page.includes("Cited source"));
+    assert.ok(auditPages.length > 1);
+    assert.match(auditPages.at(-1)!, /Field study 42/);
+    assert.equal(auditPages.join(" ").match(/Verified\s+2026-12-04/g)?.length, sources.length);
+    assert.match(text[0], /Research notes \[U\+7814\]\[U\+7A76\]/);
+    assert.match(strFromU8(unzipSync(renderManuscriptDocx(manuscript))["word/document.xml"]), /Research notes 研究/);
+  } finally { await pdf.loadingTask.destroy(); }
 });

@@ -1,22 +1,28 @@
 import { auditCitations, toAuditSource, type DoiCheck } from "./citation-audit.ts";
 import { formatCitations } from "./citations.ts";
 import type { ExportReadiness } from "./export-readiness.ts";
+import { defaultExportSettings, type ExportSettings } from "./export-settings.ts";
 import { outlineOf, withPathwayOutline } from "./outline.ts";
 import type { DraftRevision } from "./revision-model.ts";
-import { citedSourceIds, draftSchema, type CitationStyle, type Draft, type Project, type SavedSource } from "./workflow.ts";
+import type { ReviewReport } from "./review-model.ts";
+import { citedSourceIds, draftSchema, verificationLabels, type CitationStyle, type Draft, type Project, type SavedSource } from "./workflow.ts";
 
-type ExportRun = { text: string; bold?: boolean; italic?: boolean; reference?: string };
-type ExportBlock = { kind: "title" | "heading" | "subheading" | "body" | "reference"; runs: ExportRun[]; bookmark?: string };
+export type ExportRun = { text: string; bold?: boolean; italic?: boolean; reference?: string };
+type TextBlock = { kind: "title" | "heading" | "subheading" | "body" | "reference"; runs: ExportRun[]; bookmark?: string };
+export type ExportTable = { kind: "table"; headers: [string, string, string]; rows: Array<[string, string, string]> };
+type ExportBlock = TextBlock | ExportTable;
+export const auditColumnWidths = [0.44, 0.32, 0.24] as const;
 export type ExportWarning = { title: string; message: string; severity: "review" | "attention" };
 type ExportProject = Pick<Project, "title" | "pathway" | "mode">;
 type NormalizedManuscript = { document: Draft; recovered: boolean };
 export type ManuscriptExport = {
   title: string; version: number; savedAt: string; style: CitationStyle; filename: string;
+  pageSize: ExportSettings["pageSize"];
   outline: Array<{ id: string; title: string; level: number }>;
   referenceCount: number; warnings: ExportWarning[]; blocks: ExportBlock[];
 };
 export type ManuscriptExportPreview = Omit<ManuscriptExport, "blocks"> & {
-  fingerprint: string; readiness: Omit<ExportReadiness, "findings">;
+  fingerprint: string; readiness: Omit<ExportReadiness, "findings">; pdfAvailable: boolean;
 };
 
 const invalidXml = /[^\u0009\u000A\u000D\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu;
@@ -74,7 +80,8 @@ function filenameFor(title: string, version: number) {
 }
 
 export function prepareManuscriptExport(project: ExportProject, revision: DraftRevision,
-  normalized: NormalizedManuscript, sources: SavedSource[], checks: DoiCheck[] = []): ManuscriptExport {
+  normalized: NormalizedManuscript, sources: SavedSource[], checks: DoiCheck[] = [],
+  settings: ExportSettings = defaultExportSettings, review?: ReviewReport | null): ManuscriptExport {
   const { document, recovered } = normalized;
   const cited = new Set(citedSourceIds(document));
   const used = sources.filter(({ id }) => cited.has(id));
@@ -109,6 +116,8 @@ export function prepareManuscriptExport(project: ExportProject, revision: DraftR
   }
   const title = text(project.title);
   const blocks: ExportBlock[] = [{ kind: "title", runs: [{ text: title }] }];
+  if (settings.authorLine) blocks.push({ kind: "body", runs: [{ text: text(settings.authorLine), italic: true }] });
+  const outline = outlineOf(document).map(({ id, title, level }) => ({ id, title: text(title), level }));
   const referenceSection = document.content.findIndex((block) => block.type === "sectionHeading" && block.attrs.id === "references");
   const nextSection = referenceSection < 0 ? -1 : document.content.findIndex((block, index) =>
     index > referenceSection && block.type === "sectionHeading" && block.attrs.level === 1);
@@ -137,11 +146,39 @@ export function prepareManuscriptExport(project: ExportProject, revision: DraftR
     }
   });
   if (nextSection === -1) appendReferences();
+  if (settings.aiStatement) {
+    outline.push({ id: "export-ai-use", title: "AI-use statement", level: 1 });
+    blocks.push({ kind: "heading", runs: [{ text: "AI-use statement" }] },
+      { kind: "body", runs: [{ text: text(settings.aiStatement) }] });
+  }
+  if (settings.evidenceAudit) {
+    outline.push({ id: "export-evidence-audit", title: "Evidence audit", level: 1 });
+    blocks.push({ kind: "heading", runs: [{ text: "Evidence audit" }] }, { kind: "body", runs: [{
+      text: `Revision ${revision.version + 1}. This appendix records cited source metadata and manuscript review findings.`,
+    }] });
+    if (used.length) blocks.push({ kind: "table", headers: ["Cited source", "Metadata and identifier", "Recorded dates"], rows: used.map((source) => [
+      text([source.title, source.year].filter(Boolean).join(" · ")),
+      text([source.provider === "manual" ? "User-supplied" : verificationLabels[source.verification], source.doi ?? source.workId].filter(Boolean).join("\n")),
+      text([source.retrievedAt && "Retrieved " + source.retrievedAt.slice(0, 10), source.verifiedAt && "Verified " + source.verifiedAt.slice(0, 10)].filter(Boolean).join("\n")),
+    ]) });
+    else blocks.push({ kind: "body", runs: [{ text: "No saved sources are linked in this revision." }] });
+    const findings = review?.findings.filter(({ category }) => category === "citations" || category === "evidence");
+    if (findings?.length) {
+      blocks.push({ kind: "subheading", runs: [{ text: "Citation and evidence findings" }] });
+      for (const finding of findings) {
+        const where = [finding.location?.section?.title, finding.location?.paragraph && `Paragraph ${finding.location.paragraph}`].filter(Boolean).join(" · ");
+        blocks.push({ kind: "body", runs: [{ text: text(finding.title + (where ? " · " + where : "")), bold: true },
+          { text: text("\n" + finding.rationale + " " + finding.fix) }] });
+      }
+    } else blocks.push({ kind: "body", runs: [{ text: review ? "No citation or evidence findings were recorded by these checks."
+      : "Review findings were unavailable for this export." }] });
+    if (review?.limited) blocks.push({ kind: "body", runs: [{ text: "The review reached a limit or encountered unsupported text." }] });
+  }
   if (replacedCharacters) warnings.push({ title: "Characters replaced", severity: "attention",
-    message: "Some characters that Word cannot store were replaced with the replacement symbol." });
+    message: "Some characters that the export formats cannot store were replaced with the replacement symbol." });
   return {
     title, version: revision.version, savedAt: revision.created_at, style: revision.citation_style,
-    filename: filenameFor(title, revision.version), outline: outlineOf(document).map(({ id, title, level }) => ({ id, title: text(title), level })),
+    filename: filenameFor(title, revision.version), pageSize: settings.pageSize, outline,
     referenceCount: references.length, warnings, blocks,
   };
 }

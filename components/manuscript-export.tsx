@@ -1,40 +1,47 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import Link from "next/link";
 import { Download } from "lucide-react";
 import { Modal } from "@/components/primitives";
 import { requestJson } from "@/lib/api-client";
+import { defaultExportSettings, exportFilename, exportPageSizes, type ExportFormat } from "@/lib/export-settings";
 import type { ManuscriptExportPreview } from "@/lib/manuscript-export";
 import { citationStyleLabels, projectPath } from "@/lib/workflow";
 
-type DownloadFormat = "docx" | "warnings" | "readiness";
-
-const downloadNames = { docx: "DOCX", warnings: "Warning", readiness: "Readiness report" };
+const downloadNames = { docx: "DOCX", pdf: "PDF", warnings: "Warning", readiness: "Readiness report" };
+const jsonHeaders = { "Content-Type": "application/json" };
 
 export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClose }: {
   projectId: string; version: number; pendingEdits: boolean; onClose: () => void;
 }) {
   const path = "/api/projects/" + projectId + "/export?version=" + version;
+  const optionsId = useId();
   const [preview, setPreview] = useState<ManuscriptExportPreview>();
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [refresh, setRefresh] = useState(0);
-  const [busy, setBusy] = useState<DownloadFormat>();
+  const [busy, setBusy] = useState<ExportFormat>();
   const [changed, setChanged] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
-  const verified = Boolean(preview?.readiness.eligible && confirmed && !changed);
+  const [settings, setSettings] = useState(defaultExportSettings);
+  const [applied, setApplied] = useState(defaultExportSettings);
+  const settingsBody = JSON.stringify(applied);
+  const settingsChanged = JSON.stringify(settings) !== settingsBody;
+  const verified = Boolean(preview?.readiness.eligible && confirmed && !changed && !settingsChanged);
+  const downloadDisabled = Boolean(busy) || changed || settingsChanged;
 
   useEffect(() => {
     const controller = new AbortController();
     void requestJson<ManuscriptExportPreview>(path, {
+      method: "POST", body: settingsBody, headers: jsonHeaders,
       signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
     }).then((data) => { if (!controller.signal.aborted) setPreview(data); })
       .catch((failure: unknown) => {
         if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "The export could not be previewed.");
       });
     return () => controller.abort();
-  }, [path, refresh]);
+  }, [path, refresh, settingsBody]);
 
   function retryPreview() {
     setError("");
@@ -45,15 +52,15 @@ export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClo
     setRefresh((count) => count + 1);
   }
 
-  async function download(format: DownloadFormat) {
-    if (busy || changed || !preview) return;
+  async function download(format: ExportFormat) {
+    if (downloadDisabled || !preview) return;
     setBusy(format);
     setError("");
     setNotice("");
     try {
       const approval = verified && format !== "warnings" ? "&ready=1" : "";
       const response = await fetch(path + "&format=" + format + "&preview=" + preview.fingerprint + approval,
-        { signal: AbortSignal.timeout(20_000) });
+        { method: "POST", body: settingsBody, headers: jsonHeaders, signal: AbortSignal.timeout(30_000) });
       if (!response.ok) {
         if (response.status === 409) setChanged(true);
         const failure: { error?: string } | null = await response.json().catch(() => null);
@@ -62,7 +69,7 @@ export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClo
       const file = URL.createObjectURL(await response.blob());
       const link = document.createElement("a");
       link.href = file;
-      link.download = format === "docx" ? preview.filename : preview.filename.replace(/\.docx$/, ` - ${format}.txt`);
+      link.download = exportFilename(preview.filename, format);
       document.body.append(link);
       link.click();
       link.remove();
@@ -83,40 +90,74 @@ export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClo
       {(!preview || changed) && <button className="text-button inline-link" type="button" onClick={retryPreview}>Refresh preview</button>}
     </div>}
     {notice && <p className="notice" role="status">{notice}</p>}
-    {preview && <div className="form-stack">
-      <div className="export-summary">
+    <div className="form-stack">
+      {preview && <div className="export-summary">
         <h3>{preview.title}</h3>
         <p>Revision {preview.version + 1} · {citationStyleLabels[preview.style]} · {verified ? "Verified ready" : "Draft"}</p>
         <p>{preview.referenceCount} {preview.referenceCount === 1 ? "cited reference" : "cited references"}</p>
-      </div>
-      {preview.outline.length > 0 && <details className="panel detail-panel export-details" open>
-        <summary>Manuscript outline</summary>
-        <ul>{preview.outline.map(({ id, title, level }, index) => <li key={id + "-" + index} className={level === 2 ? "export-subheading" : undefined}>{title}</li>)}</ul>
-      </details>}
-      {preview.warnings.length ? <details className="panel detail-panel export-details" open>
-        <summary>{preview.warnings.length} {preview.warnings.length === 1 ? "export warning" : "export warnings"}</summary>
-        <ul>{preview.warnings.map(({ title, message }, index) => <li key={index}><strong>{title}</strong><p>{message}</p></li>)}</ul>
-      </details> : <p>No citation or formatting warnings were detected for this export.</p>}
-      <details className="panel detail-panel export-details" open>
-        <summary>Readiness checklist</summary>
-        <ul>{preview.readiness.checks.map(({ label, detail, passed }) => <li key={label}>
-          <strong>{passed ? "Passed" : "Needs attention"} · {label}</strong><p>{detail}</p>
-        </li>)}</ul>
-        {preview.readiness.eligible ? <label className="export-confirmation">
-          <input type="checkbox" checked={confirmed} disabled={Boolean(busy) || changed} onChange={(event) => setConfirmed(event.target.checked)} />
-          I reviewed the checklist for this saved revision.
-        </label> : <p className="export-confirmation"><Link className="inline-link" href={projectPath(projectId, "review")}>Open current manuscript review</Link></p>}
-        <p className="profile-field-note">Readiness reflects PenPal’s manuscript checks.</p>
+      </div>}
+      <details className="panel detail-panel export-details">
+        <summary>Page and appendix options</summary>
+        <div className="form-stack export-options">
+          <div className="field">
+            <label htmlFor={optionsId + "-paper"}>Page size</label>
+            <select id={optionsId + "-paper"} value={settings.pageSize} disabled={Boolean(busy)} onChange={(event) => {
+              const pageSize = event.target.value;
+              if (pageSize === "a4" || pageSize === "letter") setSettings((previous) => ({ ...previous, pageSize }));
+            }}>{Object.entries(exportPageSizes).map(([size, { label }]) => <option value={size} key={size}>{label}</option>)}</select>
+          </div>
+          <div className="field">
+            <label htmlFor={optionsId + "-author"}>Author line (optional)</label>
+            <input id={optionsId + "-author"} maxLength={240} disabled={Boolean(busy)} value={settings.authorLine}
+              onChange={(event) => setSettings((previous) => ({ ...previous, authorLine: event.target.value }))} />
+          </div>
+          <div className="field">
+            <label htmlFor={optionsId + "-disclosure"}>AI-use statement (optional)</label>
+            <textarea id={optionsId + "-disclosure"} rows={3} maxLength={2400} disabled={Boolean(busy)} value={settings.aiStatement}
+              onChange={(event) => setSettings((previous) => ({ ...previous, aiStatement: event.target.value }))} />
+          </div>
+          <label className="export-confirmation"><input type="checkbox" checked={settings.evidenceAudit} disabled={Boolean(busy)}
+            onChange={(event) => setSettings((previous) => ({ ...previous, evidenceAudit: event.target.checked }))} />Include evidence audit</label>
+          <div><button className="button secondary" type="button" disabled={!settingsChanged || Boolean(busy)} onClick={() => {
+            setApplied(settings);
+            retryPreview();
+          }}>Update preview</button></div>
+        </div>
       </details>
-      <div className="dialog-actions">
-        {preview.warnings.length > 0 && <button className="button secondary" type="button" disabled={Boolean(busy) || changed}
-          onClick={() => void download("warnings")}>Download warnings</button>}
-        <button className="button secondary" type="button" disabled={Boolean(busy) || changed}
-          onClick={() => void download("readiness")}>{busy === "readiness" ? "Preparing report…" : "Download readiness report"}</button>
-        <button className="button primary" type="button" disabled={Boolean(busy) || changed} onClick={() => void download("docx")}>
-          <Download size={17} aria-hidden="true" />{busy === "docx" ? "Preparing DOCX…" : verified ? "Download DOCX" : "Download draft DOCX"}
-        </button>
-      </div>
-    </div>}
+      {preview && <>
+        <p>{exportPageSizes[preview.pageSize].label} · 1-inch margins</p>
+        {preview.outline.length > 0 && <details className="panel detail-panel export-details" open>
+          <summary>Manuscript outline</summary>
+          <ul>{preview.outline.map(({ id, title, level }, index) => <li key={id + "-" + index} className={level === 2 ? "export-subheading" : undefined}>{title}</li>)}</ul>
+        </details>}
+        {preview.warnings.length ? <details className="panel detail-panel export-details" open>
+          <summary>{preview.warnings.length} {preview.warnings.length === 1 ? "export warning" : "export warnings"}</summary>
+          <ul>{preview.warnings.map(({ title, message }, index) => <li key={index}><strong>{title}</strong><p>{message}</p></li>)}</ul>
+        </details> : <p>No citation or formatting warnings were detected for this export.</p>}
+        <details className="panel detail-panel export-details" open>
+          <summary>Readiness checklist</summary>
+          <ul>{preview.readiness.checks.map(({ label, detail, passed }) => <li key={label}>
+            <strong>{passed ? "Passed" : "Needs attention"} · {label}</strong><p>{detail}</p>
+          </li>)}</ul>
+          {preview.readiness.eligible ? <label className="export-confirmation">
+            <input type="checkbox" checked={confirmed && !settingsChanged} disabled={downloadDisabled} onChange={(event) => setConfirmed(event.target.checked)} />
+            I reviewed the checklist for this saved revision.
+          </label> : <p className="export-confirmation"><Link className="inline-link" href={projectPath(projectId, "review")}>Open current manuscript review</Link></p>}
+          <p className="profile-field-note">Readiness reflects PenPal’s manuscript checks.</p>
+        </details>
+        <div className="dialog-actions">
+          {preview.warnings.length > 0 && <button className="button secondary" type="button" disabled={downloadDisabled}
+            onClick={() => void download("warnings")}>Download warnings</button>}
+          <button className="button secondary" type="button" disabled={downloadDisabled}
+            onClick={() => void download("readiness")}>{busy === "readiness" ? "Preparing report…" : "Download readiness report"}</button>
+          <button className="button primary" type="button" disabled={downloadDisabled} onClick={() => void download("docx")}>
+            <Download size={17} aria-hidden="true" />{busy === "docx" ? "Preparing DOCX…" : verified ? "Download DOCX" : "Download draft DOCX"}
+          </button>
+          <button className="button secondary" type="button" disabled={downloadDisabled || !preview.pdfAvailable} onClick={() => void download("pdf")}>
+            <Download size={17} aria-hidden="true" />{busy === "pdf" ? "Preparing PDF…" : verified ? "Download PDF" : "Download draft PDF"}
+          </button>
+        </div>
+      </>}
+    </div>
   </Modal>;
 }

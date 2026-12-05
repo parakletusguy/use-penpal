@@ -1,5 +1,6 @@
 import { strToU8, zipSync } from "fflate";
-import { exportableText, type ManuscriptExport } from "./manuscript-export.ts";
+import { exportPageSizes } from "./export-settings.ts";
+import { auditColumnWidths, exportableText, type ExportRun, type ExportTable, type ManuscriptExport } from "./manuscript-export.ts";
 
 const main = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const relType = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -40,7 +41,7 @@ const footer = declaration + `<w:ftr xmlns:w="${main}">
   </w:p>
 </w:ftr>`;
 
-function runXml(run: ManuscriptExport["blocks"][number]["runs"][number]) {
+function runXml(run: ExportRun) {
   const properties = (run.bold ? "<w:b/>" : "") + (run.italic ? "<w:i/>" : "");
   const content = run.text.split(/(\r\n|[\r\n\t])/).filter(Boolean).map((part) => {
     if (part === "\t") return "<w:tab/>";
@@ -51,15 +52,31 @@ function runXml(run: ManuscriptExport["blocks"][number]["runs"][number]) {
   return run.reference ? `<w:hyperlink w:anchor="${escapeXml(run.reference)}">${runMarkup}</w:hyperlink>` : runMarkup;
 }
 
+function tableXml(table: ExportTable, width: number) {
+  const columns = auditColumnWidths.map((fraction) => Math.round(width * fraction));
+  const rows = [table.headers, ...table.rows].map((cells, index) => {
+    const header = index === 0;
+    return `<w:tr><w:trPr><w:cantSplit/>${header ? "<w:tblHeader/>" : ""}</w:trPr>${cells.map((text, column) =>
+      `<w:tc><w:tcPr><w:tcW w:w="${columns[column]}" w:type="dxa"/>${header ? '<w:shd w:fill="EDF4F1"/>' : ""}</w:tcPr>`
+      + `<w:p><w:pPr><w:spacing w:after="80" w:line="260" w:lineRule="auto"/></w:pPr>${runXml({ text, bold: header })}</w:p></w:tc>`
+    ).join("")}</w:tr>`;
+  }).join("");
+  return `<w:tbl><w:tblPr><w:tblW w:w="${width}" w:type="dxa"/><w:tblBorders><w:bottom w:val="single" w:sz="4" w:color="9EB1A9"/>`
+    + '<w:insideH w:val="single" w:sz="4" w:color="D3DED9"/></w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr>'
+    + '<w:tblGrid>' + columns.map((column) => `<w:gridCol w:w="${column}"/>`).join("") + '</w:tblGrid>' + rows + '</w:tbl>';
+}
+
 export function renderManuscriptDocx(manuscript: ManuscriptExport) {
+  const page = exportPageSizes[manuscript.pageSize];
   const body = manuscript.blocks.map((block, index) => {
+    if (block.kind === "table") return tableXml(block, page.width - 2880);
     const content = block.runs.map(runXml).join("");
     const marked = block.bookmark ? `<w:bookmarkStart w:id="${index + 1}" w:name="${escapeXml(block.bookmark)}"/>${content}<w:bookmarkEnd w:id="${index + 1}"/>` : content;
     return `<w:p><w:pPr><w:pStyle w:val="${paragraphStyles[block.kind]}"/></w:pPr>${marked}</w:p>`;
   }).join("");
   const document = declaration + `<w:document xmlns:w="${main}" xmlns:r="${relType}">
     <w:body>${body}<w:sectPr><w:footerReference w:type="default" r:id="rIdFooter"/>
-      <w:pgSz w:w="11906" w:h="16838"/>
+      <w:pgSz w:w="${page.width}" w:h="${page.height}"/>
       <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>
       <w:pgNumType w:start="1"/>
     </w:sectPr></w:body>

@@ -400,6 +400,8 @@ p.search-permission { color: var(--muted); font-size: .9rem; }
 .export-details ul { padding-inline-start: 1.15rem; margin-block: .65rem 0; overflow-wrap: anywhere; }
 .export-details li + li { margin-top: .35rem; }
 .export-confirmation { display: flex; align-items: baseline; gap: .5rem; margin-block: .65rem; }
+.export-options { margin-top: .8rem; gap: .9rem; }
+.export-options .export-confirmation { margin-block: 0; }
 .export-subheading { margin-inline-start: 1rem; }
 .import-upload, .import-review, .import-archive { margin-block-start: .9rem; }
 .import-file { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .55rem; align-items: start; }
