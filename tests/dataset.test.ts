@@ -136,13 +136,43 @@ test("dataset originals are immutable and revisions support owner-only history a
   assert.deepEqual(await save(owner, 2, 13, settings, 1), { status: "saved", version: 3 });
   assert.equal((await db.query<{ sha: string }>("select encode(original,'hex') as sha from public.research_datasets")).rows[0].sha,
     Buffer.from(sampleBytes).toString("hex"));
+  const parameters = { procedure: "descriptive", variables: [2] };
+  const begin = async (user: string, run: number, version = 3) => (await db.query<{ status: string }>(
+    "select public.begin_research_analysis($1,$2,$3,$4,$5,$6) as status", [user, project, dataset, uuid(run), version, parameters]
+  )).rows[0].status;
+  const finish = async (user: string, run: number) => (await db.query<{ written: boolean }>(
+    "select public.finish_research_analysis($1,$2,$3,$4,'completed',$5,$6) as written",
+    [user, project, dataset, uuid(run), { dataset: { id: dataset, revision: 3 } }, { status: "completed", metrics: { mean: 250 } }]
+  )).rows[0].written;
+  assert.equal(await begin(other, 20), "not-found");
+  assert.equal(await begin(owner, 20, 9), "not-found");
+  assert.equal(await begin(owner, 20), "started");
+  assert.equal(await begin(owner, 20), "existing");
+  assert.equal(await begin(owner, 20, 2), "conflict");
+  assert.equal(await begin(owner, 21), "busy");
+  assert.equal(await finish(other, 20), false);
+  assert.equal(await finish(owner, 20), true);
+  assert.equal(await finish(owner, 20), false);
+  assert.equal(await begin(owner, 21), "started");
+  await db.exec("reset role");
+  await db.query("update public.research_analysis_runs set created_at = clock_timestamp() - interval '2 minutes' where id=$1", [uuid(21)]);
+  await db.exec("set role service_role");
+  assert.equal(await finish(owner, 21), false);
+  assert.equal(await begin(owner, 22), "started");
+  assert.equal((await db.query<{ error_code: string }>("select error_code from public.research_analysis_runs where id=$1", [uuid(21)])).rows[0].error_code,
+    "expired");
   await db.exec("reset role; set role authenticated");
   await db.query("select set_config('request.jwt.claim.sub',$1,false)", [other]);
   assert.deepEqual((await db.query("select id from public.research_datasets")).rows, []);
   assert.deepEqual((await db.query("select version from public.research_dataset_revisions")).rows, []);
+  assert.deepEqual((await db.query("select id from public.research_analysis_runs")).rows, []);
   await db.query("select set_config('request.jwt.claim.sub',$1,false)", [owner]);
   assert.deepEqual((await db.query("select version from public.research_dataset_revisions order by version")).rows,
     [{ version: 1 }, { version: 2 }, { version: 3 }]);
   await assert.rejects(db.query("select original from public.research_datasets"), { code: "42501" });
   await assert.rejects(save(owner, 3, 14), { code: "42501" });
+  assert.deepEqual((await db.query("select dataset_revision,result->'metrics' as metrics from public.research_analysis_runs where status='completed'")).rows,
+    [{ dataset_revision: 3, metrics: { mean: 250 } }]);
+  await assert.rejects(begin(owner, 23), { code: "42501" });
+  await assert.rejects(finish(owner, 22), { code: "42501" });
 });

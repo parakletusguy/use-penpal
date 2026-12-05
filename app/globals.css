@@ -382,6 +382,12 @@ p.search-permission { color: var(--muted); font-size: .9rem; }
 .dataset-table :is(th, td) { text-align: start; vertical-align: top; padding: .6rem .75rem; border-bottom: 1px solid var(--line); }
 .dataset-table thead { background: var(--selected); }
 .dataset-table td { min-width: 8rem; max-width: 20rem; overflow-wrap: anywhere; white-space: pre-wrap; }
+.dataset-table caption { text-align: start; color: var(--ink); font-weight: 750; padding: .6rem .75rem; }
+.analysis-bars { display: grid; gap: .55rem; list-style: none; margin: 0; padding: 0; }
+.analysis-bars li { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(1rem, 2fr) max-content; gap: .5rem; align-items: center; overflow-wrap: anywhere; }
+.analysis-bar { min-height: .65rem; border-radius: .2rem; background: linear-gradient(to right, var(--action) var(--bar-width), var(--selected) var(--bar-width)); }
+.analysis-scatter { position: relative; height: 12rem; border-inline-start: 1px solid var(--muted); border-block-end: 1px solid var(--muted); background: var(--selected); }
+.analysis-scatter i { position: absolute; width: .4rem; height: .4rem; border-radius: 50%; background: var(--action); transform: translate(-50%, 50%); }
 .methods-issues { color: var(--warning); padding-inline-start: 1.2rem; margin: .15rem 0; }
 [aria-label="Confirm methods plan"] h2 { display: flex; align-items: center; gap: .6rem; }
 .export-summary { display: grid; gap: .25rem; }

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Download, Upload } from "lucide-react";
+import { AnalysisWorkspace } from "@/components/analysis-workspace";
 import { requestJson } from "@/lib/api-client";
 import { datasetEditInput, datasetMaxBytes, datasetTypeLabels, datasetTypes,
   type DatasetColumnSetting, type DatasetSummary, type DatasetView } from "@/lib/dataset";
@@ -236,5 +237,6 @@ export function DatasetWorkspace({ projectId }: { projectId: string }) {
       </div>
       <RowsPreview view={inspected} />
     </section>}
+    {view && <AnalysisWorkspace key={view.dataset.id + ":" + view.revision} view={view} endpoint={endpoint} dirty={busy || changed} />}
   </section>;
 }

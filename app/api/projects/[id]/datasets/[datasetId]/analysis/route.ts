@@ -1,0 +1,85 @@
+import { after, NextResponse } from "next/server";
+import { encodeAnalysisJob, packAnalysisJob } from "@/lib/analysis-job";
+import { analysisRunInput } from "@/lib/analysis-run";
+import { beginAnalysis, executeAnalysis, listAnalysisRuns, readAnalysisRun, type AnalysisScope } from "@/lib/analysis-run-store";
+import { analysisWorkerConfig } from "@/lib/analysis-worker";
+import { readBoundedUpload } from "@/lib/bounded-upload";
+import { readDatasetForAnalysis } from "@/lib/datasets";
+import { ownsProject } from "@/lib/repository";
+import { getSession } from "@/lib/supabase";
+import { projectIdSchema } from "@/lib/workflow";
+
+export const maxDuration = 60;
+type Context = { params: Promise<{ id: string; datasetId: string }> };
+const headers = { "Cache-Control": "private, no-store" };
+const reply = (body: object, status = 200) => NextResponse.json(body, { status, headers });
+const missing = () => reply({ error: "Dataset or analysis run not found." }, 404);
+const unavailable = () => reply({ error: "The analysis service is temporarily unavailable." }, 503);
+
+async function scopeFor({ params }: Context): Promise<AnalysisScope | Response> {
+  const { id: projectId, datasetId } = await params;
+  if (![projectId, datasetId].every((id) => projectIdSchema.safeParse(id).success)) return missing();
+  const session = await getSession();
+  if (!session) return reply({ error: "Sign in again to open this project’s analysis runs." }, 401);
+  return await ownsProject(session, projectId) ? { session, projectId, datasetId } : missing();
+}
+
+export async function GET(request: Request, context: Context) {
+  try {
+    const scope = await scopeFor(context);
+    if (scope instanceof Response) return scope;
+    const query = new URL(request.url).searchParams;
+    const id = query.get("run");
+    if (id === null) {
+      const offset = query.get("offset") ?? "0";
+      if (!/^\d{1,6}$/.test(offset)) return reply({ error: "Choose a valid history page." }, 400);
+      return reply({ ...await listAnalysisRuns(scope, Number(offset)), available: Boolean(analysisWorkerConfig()) });
+    }
+    if (!projectIdSchema.safeParse(id).success) return missing();
+    const run = await readAnalysisRun(scope, id);
+    if (!run) return missing();
+    if (query.get("download") === "manifest") {
+      if (!run.manifest || !run.result) return missing();
+      const manifest = { runId: run.id, savedAt: run.finished_at, ...run.manifest, warnings: run.result.warnings };
+      return new Response(JSON.stringify(manifest, null, 2) + "\n", { headers: { ...headers, "Content-Type": "application/json",
+        "Content-Disposition": `attachment; filename="analysis-${id}-manifest.json"`, "X-Content-Type-Options": "nosniff" } });
+    }
+    return reply({ run });
+  } catch { return unavailable(); }
+}
+
+export async function POST(request: Request, context: Context) {
+  if (request.headers.get("sec-fetch-site") === "cross-site") return reply({ error: "This request must come from PenPal." }, 403);
+  if (request.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() !== "application/json") {
+    return reply({ error: "Send the analysis settings as JSON." }, 415);
+  }
+  try {
+    const scope = await scopeFor(context);
+    if (scope instanceof Response) return scope;
+    const worker = analysisWorkerConfig();
+    if (!worker) return unavailable();
+    const bytes = await readBoundedUpload(request, 24_000);
+    if (!bytes) return reply({ error: "The analysis settings are too large." }, 413);
+    let raw: unknown;
+    try { raw = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); }
+    catch { return reply({ error: "Check the analysis settings and try again." }, 400); }
+    const input = analysisRunInput.safeParse(raw);
+    if (!input.success) return reply({ error: "Choose a supported procedure and valid columns." }, 400);
+    const ready = await readDatasetForAnalysis(scope, input.data.revision);
+    if (!ready) return missing();
+    let job, body;
+    try {
+      job = packAnalysisJob(ready.dataset, input.data.revision, ready.content, ready.settings, input.data.parameters);
+      body = encodeAnalysisJob(job);
+    }
+    catch (fault) { return reply({ error: fault instanceof Error ? fault.message : "Choose valid analysis columns." }, 422); }
+    const status = await beginAnalysis(scope, input.data);
+    if (status === "not-found") return missing();
+    if (status === "invalid") return reply({ error: "Check the saved revision and analysis settings." }, 422);
+    if (status === "busy") return reply({ error: "Another analysis is running. Wait for it to finish before starting a new run." }, 409);
+    if (status === "conflict") return reply({ error: "This run identifier already has different settings." }, 409);
+    const id = input.data.id;
+    if (status === "started") after(() => executeAnalysis(scope, id, worker, job, body));
+    return reply({ id }, 202);
+  } catch { return unavailable(); }
+}

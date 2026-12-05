@@ -72,6 +72,13 @@ async function listVersions({ session, projectId, datasetId }: Scope) {
   return data as DatasetRevision[];
 }
 
+export async function readDatasetForAnalysis(scope: Scope, version: number) {
+  const [record, saved] = await Promise.all([readDataset(scope), version === 0 ? null : readRevision(scope, version)]);
+  if (!record || (version > 0 && !saved)) return null;
+  const { content, ...dataset } = record;
+  return { dataset, content, settings: saved?.settings ?? originalDatasetSettings(content) };
+}
+
 export async function readDatasetView(scope: Scope, version?: number, previewSettings?: DatasetColumnSetting[]): Promise<DatasetView | null> {
   const [record, history] = await Promise.all([readDataset(scope), listVersions(scope)]);
   if (!record) return null;
