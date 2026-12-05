@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { strFromU8, unzipSync } from "fflate";
 import { SaxesParser } from "saxes";
+import { assessExportReadiness, formatReadinessReport } from "../lib/export-readiness.ts";
 import { renderManuscriptDocx } from "../lib/manuscript-docx.ts";
 import { formatExportWarnings, normalizeManuscript, prepareManuscriptExport } from "../lib/manuscript-export.ts";
 import { extractManuscript } from "../lib/manuscript-extraction.ts";
 import { startManuscript } from "../lib/outline.ts";
 import type { DraftRevision } from "../lib/revision-model.ts";
+import type { ReviewFinding, ReviewReport } from "../lib/review-model.ts";
 import { pathwayIds, type Draft, type SavedSource } from "../lib/workflow.ts";
 
 const verifiedId = "30d880a6-0a2c-483e-a404-0189759ea54b";
@@ -101,4 +103,36 @@ test("legacy unsupported content stays visible with a separate warning", () => {
   assert.match(xml, /Retain this cell\uFFFD/);
   assert.equal(exported.warnings[0].title, "Unsupported formatting");
   assert.ok(exported.warnings.some(({ title }) => title === "Characters replaced"));
+});
+
+test("a critical finding blocks readiness after acknowledgement while draft export and its report remain available", () => {
+  const critical: ReviewFinding = { key: "citation-1", category: "citations", severity: "critical", title: "Source missing",
+    rationale: "The source is missing.", fix: "Restore the source.", location: { section: { id: "context", title: "Local context" }, paragraph: 1 } };
+  const review: ReviewReport = { version: revision.version, profileVersion: 1, limited: false, findings: [critical],
+    decisions: [{ finding_key: critical.key, state: "acknowledged", note: "Fix later", version: 1, updated_at: date }] };
+  const exported = prepareManuscriptExport(project, revision, normalizeManuscript(draft, project), [verified, manual]);
+  const readiness = assessExportReadiness(revision.version, review, exported.warnings, true);
+  assert.equal(readiness.eligible, false);
+  assert.equal(readiness.checks.find(({ label }) => label === "Critical findings")?.passed, false);
+  assert.match(formatReadinessReport(exported, readiness, true), /Revision 4 · Saved .* · Draft/);
+  assert.match(formatReadinessReport(exported, readiness, false), /Source missing · Citation risk · acknowledged · Local context · Paragraph 1/);
+  assert.ok(unzipSync(renderManuscriptDocx(exported))["word/document.xml"]);
+});
+
+test("readiness is revision-bound and calls for confirmation only after complete checks", () => {
+  const major: ReviewFinding = { key: "methods-1", category: "methods", severity: "major", title: "Check earlier wording",
+    rationale: "The terms may differ.", fix: "Compare the two sections." };
+  const clean: ReviewReport = { version: revision.version, profileVersion: 2, limited: false, findings: [], decisions: [] };
+  const exported = prepareManuscriptExport(project, revision, normalizeManuscript(draft, project), []);
+  assert.equal(assessExportReadiness(revision.version, null, [], true).eligible, false);
+  assert.equal(assessExportReadiness(revision.version - 1, clean, [], true).eligible, false);
+  assert.equal(assessExportReadiness(revision.version, { ...clean, limited: true }, [], true).eligible, false);
+  assert.equal(assessExportReadiness(revision.version, clean, [], false).eligible, false);
+  assert.equal(assessExportReadiness(revision.version, { ...clean, findings: [major] }, [], true).eligible, false);
+  assert.equal(assessExportReadiness(revision.version, clean, [{ title: "Unsupported formatting", message: "Review the document.", severity: "attention" }], true).eligible, false);
+  const reviewed = { ...clean, findings: [major], decisions: [{ finding_key: major.key, state: "resolved" as const, note: "", version: 1, updated_at: date }] };
+  const readiness = assessExportReadiness(revision.version, reviewed, [], true);
+  assert.equal(readiness.eligible, true);
+  assert.match(formatReadinessReport(exported, readiness, false), /Revision 4 · Saved .* · Draft/);
+  assert.match(formatReadinessReport(exported, readiness, true), /Revision 4 · Saved .* · Verified ready/);
 });

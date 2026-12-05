@@ -68,6 +68,8 @@ Choose **Review manuscript** in Write to inspect findings for the latest saved d
 
 **Export manuscript** previews a saved revision before downloading an editable DOCX. Export the current saved draft from **Write** or choose a past revision in **Revision history**. DOCX uses A4 pages with automatic page numbers, retains heading levels and supported inline formatting, and links formatted citations to the generated reference list. Export warnings can be downloaded separately.
 
+The export preview includes a downloadable readiness checklist for the selected revision. Draft DOCX remains available with open findings. Confirm the checklist to use the **Verified ready** label for this export after critical issues are corrected, major findings have a review decision, and the checks complete. If the saved evidence changes while the dialog is open, refresh before downloading.
+
 Under **Document requirements**, upload a programme guide or journal instructions and cite the rule’s page or section. Apply the rule to the entire manuscript or an outline section. Saved profile revisions retain earlier wording and links to the original private files.
 
 **Citation audit** shows unresolved citations, adjacent repeats, possible duplicate references, incomplete bibliography fields, and unused saved references. It links to the affected citation or source. Existing unresolved citations stay in the draft with warnings during subsequent saves. **Check DOI links** checks cited identifiers in the saved revision against the DOI resolver and saves definitive results. PenPal leaves publisher and other site links untested.

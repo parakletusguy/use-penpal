@@ -1,5 +1,6 @@
 import { auditCitations, toAuditSource, type DoiCheck } from "./citation-audit.ts";
 import { formatCitations } from "./citations.ts";
+import type { ExportReadiness } from "./export-readiness.ts";
 import { outlineOf, withPathwayOutline } from "./outline.ts";
 import type { DraftRevision } from "./revision-model.ts";
 import { citedSourceIds, draftSchema, type CitationStyle, type Draft, type Project, type SavedSource } from "./workflow.ts";
@@ -14,7 +15,9 @@ export type ManuscriptExport = {
   outline: Array<{ id: string; title: string; level: number }>;
   referenceCount: number; warnings: ExportWarning[]; blocks: ExportBlock[];
 };
-export type ManuscriptExportPreview = Omit<ManuscriptExport, "blocks"> & { fingerprint: string };
+export type ManuscriptExportPreview = Omit<ManuscriptExport, "blocks"> & {
+  fingerprint: string; readiness: Omit<ExportReadiness, "findings">;
+};
 
 const invalidXml = /[^\u0009\u000A\u000D\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu;
 export const exportableText = (value: string) => value.replace(invalidXml, "\uFFFD");

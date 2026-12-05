@@ -1,6 +1,7 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import { readDoiChecks } from "@/lib/citation-links";
+import type { DoiCheck } from "@/lib/citation-audit";
 import { listClaimAssessments } from "@/lib/claim-assessments";
 import { normalizeManuscript } from "@/lib/manuscript-export";
 import { reviewManuscript } from "@/lib/manuscript-review";
@@ -8,17 +9,19 @@ import { listCitedSources } from "@/lib/repository";
 import { profileBaseline, readProfileRevision } from "@/lib/research-profiles";
 import type { ReviewDecision, ReviewDecisionInput, ReviewReport } from "@/lib/review-model";
 import { writer, type getSession } from "@/lib/supabase";
-import { citedSourceIds, type Project } from "@/lib/workflow";
+import { citedSourceIds, type Project, type SavedSource } from "@/lib/workflow";
 
 type Session = NonNullable<Awaited<ReturnType<typeof getSession>>>;
 type SaveResult = { status: "saved"; decision: ReviewDecision } | { status: "conflict" | "not-found" | "invalid" };
+type ReviewEvidence = { normalized: ReturnType<typeof normalizeManuscript>; sources: SavedSource[]; checks: DoiCheck[] };
 
-export async function buildReview(session: Session, project: Project) {
-  const { document, recovered } = normalizeManuscript(project.draft, project);
+export async function buildReview(session: Session, project: Project, evidence?: ReviewEvidence) {
+  const { document, recovered } = evidence?.normalized ?? normalizeManuscript(project.draft, project);
   const claimLimit = 100;
   const [profile, sources, checks, claims] = await Promise.all([
-    readProfileRevision(session, project.id), listCitedSources(session, project.id, citedSourceIds(document)),
-    readDoiChecks(session, project.id), listClaimAssessments(session, project.id, { draftVersion: project.draft_version, limit: claimLimit + 1 }),
+    readProfileRevision(session, project.id), evidence?.sources ?? listCitedSources(session, project.id, citedSourceIds(document)),
+    evidence?.checks ?? readDoiChecks(session, project.id),
+    listClaimAssessments(session, project.id, { draftVersion: project.draft_version, limit: claimLimit + 1 }),
   ]);
   const canonical = profile ?? profileBaseline(project);
   const result = reviewManuscript(document, canonical.profile, project.mode, sources, checks, claims.slice(0, claimLimit));
@@ -30,8 +33,8 @@ export async function buildReview(session: Session, project: Project) {
     version: project.draft_version, profileVersion: canonical.version };
 }
 
-export async function readReviewReport(session: Session, project: Project): Promise<ReviewReport> {
-  const report = await buildReview(session, project);
+export async function readReviewReport(session: Session, project: Project, evidence?: ReviewEvidence): Promise<ReviewReport> {
+  const report = await buildReview(session, project, evidence);
   const batches: string[][] = [];
   const keys = report.findings.map(({ key }) => key);
   for (let offset = 0; offset < keys.length; offset += 36) batches.push(keys.slice(offset, offset + 36));
