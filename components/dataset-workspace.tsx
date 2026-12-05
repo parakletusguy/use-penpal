@@ -209,7 +209,10 @@ export function DatasetWorkspace({ projectId }: { projectId: string }) {
     {view && inspected && settings[column] && <section className="panel detail-panel form-stack" aria-label="Dataset inspection">
       <header className="heading-actions"><div><h2>{view.dataset.file_name}</h2>
         <p>{view.dataset.sheet_name ? view.dataset.sheet_name + " · " : ""}{revisionLabel(view.revision)}{preview ? " · Unsaved preview" : ""}</p></div>
-        <a className="button secondary" href={endpoint + "?download=1"}><Download size={17} aria-hidden="true" />Download original</a>
+        <div className="project-action-buttons">
+          <a className="button secondary" href={endpoint + "?download=1"}><Download size={17} aria-hidden="true" />Download original</a>
+          <a className="button secondary" href={endpoint + "?download=cleaned&version=" + view.revision}>Download cleaned CSV</a>
+        </div>
       </header>
       <details className="export-details"><summary>Dataset provenance</summary>
         <dl className="profile-snapshot"><div><dt>Original SHA-256</dt><dd>{view.dataset.sha256}</dd></div>

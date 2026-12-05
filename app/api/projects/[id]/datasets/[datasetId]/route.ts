@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
+import { cleanedDatasetCsv, streamExport } from "@/lib/analysis-export";
 import { readBoundedUpload } from "@/lib/bounded-upload";
 import { datasetEditInput } from "@/lib/dataset";
-import { originalDataset, readDatasetView, saveDatasetRevision } from "@/lib/datasets";
+import { originalDataset, readDatasetForAnalysis, readDatasetView, saveDatasetRevision } from "@/lib/datasets";
 import { ownsProject } from "@/lib/repository";
 import { getSession } from "@/lib/supabase";
 import { projectIdSchema } from "@/lib/workflow";
@@ -35,6 +36,15 @@ export async function GET(request: Request, context: Context) {
     const value = query.get("version");
     if (value !== null && (!/^\d{1,10}$/.test(value) || Number(value) > 2_000_000_000)) {
       return reply({ error: "Choose a saved cleaning revision." }, 400);
+    }
+    if (query.get("download") === "cleaned") {
+      if (value === null) return reply({ error: "Choose a saved cleaning revision." }, 400);
+      const source = await readDatasetForAnalysis(scope, Number(value));
+      if (!source) return missing();
+      const csv = cleanedDatasetCsv(source.content, source.settings);
+      return new Response(streamExport(csv), { headers: { ...headers, "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": `attachment; filename="dataset-${scope.datasetId}-revision-${Number(value)}.csv"`,
+        "X-Content-Type-Options": "nosniff" } });
     }
     const view = await readDatasetView(scope, value === null ? undefined : Number(value));
     return view ? reply({ view }) : missing();

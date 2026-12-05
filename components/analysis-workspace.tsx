@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { EttaAvatar } from "@/components/primitives";
+import { analysisMetricLabels, explainAnalysis, formatAnalysisMetric, formatAnalysisNumber as numeric } from "@/lib/analysis-explanation";
 import { analysisParameters, type AnalysisParameters } from "@/lib/analysis-job";
 import { procedureLabels, type AnalysisRun, type AnalysisRunSummary } from "@/lib/analysis-run";
 import { requestJson } from "@/lib/api-client";
@@ -13,16 +15,7 @@ const procedures = Object.keys(procedureLabels) as Procedure[];
 const stateLabels = { running: "Running", completed: "Completed", blocked: "Blocked", failed: "Failed" } as const;
 const revisionLabel = (revision: number) => revision ? "Dataset revision " + revision : "Original dataset settings";
 const timestamp = (time: string) => new Date(time).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-const number = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 7 });
-const numeric = (value: number) => value !== 0 && Math.abs(value) < 0.0001 ? value.toExponential(5) : number.format(value);
 const message = (fault: unknown) => fault instanceof Error ? fault.message : "This analysis request could not be completed.";
-const metrics: Record<string, string> = {
-  mean: "Mean", median: "Median", sd: "Sample standard deviation", min: "Minimum", max: "Maximum", q1: "First quartile",
-  q3: "Third quartile", distinctValues: "Distinct values", chiSquare: "Chi-square", degreesOfFreedom: "Degrees of freedom",
-  pValue: "p-value", cramersV: "Cramér’s V", t: "t-statistic", meanDifference: "Mean difference", ciLower: "95% CI lower bound",
-  ciUpper: "95% CI upper bound", r: "Pearson r", slope: "Slope", intercept: "Intercept", rSquared: "R²",
-  slopeSE: "Slope standard error", residualSD: "Residual standard deviation",
-};
 
 function Chart({ chart }: { chart: NonNullable<RunResult["chart"]> }) {
   if (chart.type === "scatter") {
@@ -52,21 +45,26 @@ function Chart({ chart }: { chart: NonNullable<RunResult["chart"]> }) {
 
 function RunDetails({ run, path, disabled, onRerun }: { run: AnalysisRun; path: string; disabled: boolean; onRerun: () => void }) {
   const { result, manifest } = run;
+  const explanation = explainAnalysis(run);
   return <section className="panel detail-panel form-stack" aria-label="Analysis run">
     <header className="heading-actions"><div>
       <h3>{procedureLabels[run.parameters.procedure]}</h3><p>{revisionLabel(run.dataset_revision)} · {timestamp(run.created_at)}</p>
     </div><strong role="status">{stateLabels[run.status]}</strong></header>
     {run.status === "failed" && <p className="notice warning">{run.error_code === "expired" ? "The run expired before a result was recorded." : "The worker could not complete this run."}</p>}
     {result && manifest && <>
-      {result.blockedReason && <p className="notice warning">{result.blockedReason.message}</p>}
+      {explanation.length > 0 && <section className="panel detail-panel form-stack" aria-label="Etta’s explanation">
+        <h4 className="analysis-explanation-heading"><EttaAvatar />Etta’s explanation</h4>
+        {explanation.map((line) => <p key={line}>{line}</p>)}
+        <a href={`#analysis-provenance-${run.id}`} className="inline-link">View run provenance</a>
+      </section>}
       {result.warnings.map(({ code, message }) => <p className="notice warning" key={code}>{message}</p>)}
       <dl className="profile-snapshot methods-mapping">
         <div><dt>Records used</dt><dd>{result.counts.usedRows} of {result.counts.totalRows}</dd></div>
         <div><dt>Missing records excluded</dt><dd>{result.counts.missingRows}</dd></div>
         <div><dt>Invalid records excluded</dt><dd>{result.counts.invalidRows}</dd></div>
         {result.counts.otherGroupRows > 0 && <div><dt>Other groups excluded</dt><dd>{result.counts.otherGroupRows}</dd></div>}
-        {Object.entries(result.metrics).map(([key, value]) => <div key={key}><dt>{metrics[key] ?? key}</dt>
-          <dd>{value === null ? "Unavailable" : key === "pValue" && value === 0 ? "Below numeric precision" : numeric(value)}</dd></div>)}
+        {Object.entries(result.metrics).map(([key, value]) => <div key={key}><dt>{analysisMetricLabels[key] ?? key}</dt>
+          <dd>{formatAnalysisMetric(key, value)}</dd></div>)}
       </dl>
       {result.tables.map((table) => <div className="dataset-grid-scroll" role="region" aria-label={table.title} tabIndex={0} key={table.id}>
         <table className="dataset-table"><caption>{table.title}</caption><thead><tr>{table.columns.map((name, index) => <th key={index} scope="col">{name}</th>)}</tr></thead>
@@ -74,7 +72,7 @@ function RunDetails({ run, path, disabled, onRerun }: { run: AnalysisRun; path: 
             {typeof cell === "number" ? numeric(cell) : cell ?? "Unavailable"}</td>)}</tr>)}</tbody></table>
       </div>)}
       {result.chart && <Chart chart={result.chart} />}
-      <details className="export-details"><summary>Assumptions and provenance</summary>
+      <details className="export-details" id={`analysis-provenance-${run.id}`}><summary>Assumptions and provenance</summary>
         <ul>{result.assumptions.map((item) => <li key={item}>{item}</li>)}</ul>
         <dl className="profile-snapshot">
           <div><dt>Run ID</dt><dd>{run.id}</dd></div><div><dt>Columns</dt><dd>{manifest.columns.map(({ name }) => name).join(" · ")}</dd></div>
@@ -86,8 +84,9 @@ function RunDetails({ run, path, disabled, onRerun }: { run: AnalysisRun; path: 
         </dl>
       </details>
     </>}
-    <div className="project-action-buttons">
+    <div className="project-action-buttons analysis-export-actions">
       {run.manifest && <a className="button secondary" href={`${path}?run=${run.id}&download=manifest`}>Download run manifest</a>}
+      {run.manifest && <a className="button secondary" href={`${path}?run=${run.id}&download=package`}>Download reproducibility package</a>}
       {run.status !== "running" && <button className="button secondary" type="button" disabled={disabled} onClick={onRerun}>Rerun same settings</button>}
     </div>
   </section>;

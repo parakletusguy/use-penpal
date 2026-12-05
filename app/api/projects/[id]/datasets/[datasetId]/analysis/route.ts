@@ -1,4 +1,7 @@
 import { after, NextResponse } from "next/server";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { analysisManifest, AnalysisArchiveConflict, buildAnalysisArchive, streamExport } from "@/lib/analysis-export";
 import { encodeAnalysisJob, packAnalysisJob } from "@/lib/analysis-job";
 import { analysisRunInput } from "@/lib/analysis-run";
 import { beginAnalysis, executeAnalysis, listAnalysisRuns, readAnalysisRun, type AnalysisScope } from "@/lib/analysis-run-store";
@@ -39,13 +42,28 @@ export async function GET(request: Request, context: Context) {
     const run = await readAnalysisRun(scope, id);
     if (!run) return missing();
     if (query.get("download") === "manifest") {
-      if (!run.manifest || !run.result) return missing();
-      const manifest = { runId: run.id, savedAt: run.finished_at, ...run.manifest, warnings: run.result.warnings };
+      const manifest = analysisManifest(run);
+      if (!manifest) return missing();
       return new Response(JSON.stringify(manifest, null, 2) + "\n", { headers: { ...headers, "Content-Type": "application/json",
         "Content-Disposition": `attachment; filename="analysis-${id}-manifest.json"`, "X-Content-Type-Options": "nosniff" } });
     }
+    if (query.get("download") === "package") {
+      if (!run.manifest || !run.result) return missing();
+      if (run.manifest.runnerVersion !== "1.0.0") return reply({ error: "The Python script for this runner version is unavailable." }, 409);
+      const source = await readDatasetForAnalysis(scope, run.dataset_revision);
+      if (!source) return missing();
+      const [runner, requirements] = await Promise.all([
+        readFile(join(process.cwd(), "workers", "analysis", "runner.py")),
+        readFile(join(process.cwd(), "workers", "analysis", "requirements.txt")),
+      ]);
+      const archive = buildAnalysisArchive(run, source, { runner, requirements });
+      return new Response(streamExport(archive), { headers: { ...headers, "Content-Type": "application/zip",
+        "Content-Disposition": `attachment; filename="analysis-${id}.zip"`, "X-Content-Type-Options": "nosniff" } });
+    }
     return reply({ run });
-  } catch { return unavailable(); }
+  } catch (error) {
+    return error instanceof AnalysisArchiveConflict ? reply({ error: error.message }, 409) : unavailable();
+  }
 }
 
 export async function POST(request: Request, context: Context) {
