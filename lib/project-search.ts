@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { tablePlainText } from "./manuscript-table.ts";
 import { draftVersionSchema, projectIdSchema, type Draft } from "./workflow.ts";
 
 export const projectSearchKinds = ["all", "draft", "sources", "notes"] as const;
@@ -47,7 +48,8 @@ export function findDraftSections(document: Draft, query: string): ProjectSearch
       continue;
     }
     if (bodyMatches.has(heading.id)) continue;
-    const body = (block.content ?? []).map((node) => node.type === "text" ? node.text : " ").join("");
+    const body = block.type === "manuscriptTable" ? tablePlainText(block.attrs)
+      : (block.content ?? []).map((node) => node.type === "text" ? node.text : " ").join("");
     if (compact(body).toLowerCase().includes(needle)) {
       bodyMatches.set(heading.id, { kind: "draft", id: heading.id, title: heading.title,
         excerpt: projectSearchExcerpt(body, query) });

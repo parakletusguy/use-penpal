@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { manuscriptTableAttrs, type ManuscriptTableAttrs } from "./manuscript-table.ts";
 import { draftSchema, draftVersionSchema, type Draft, type DraftSection } from "./workflow.ts";
 
 export const manuscriptMaxBytes = 3 * 1024 * 1024;
@@ -18,7 +19,7 @@ export const purposeLabels: Record<GuidePurpose, string> = {
   "programme-guide": "Programme guide", "journal-instructions": "Journal instructions",
 };
 export type ImportState = "ready" | "partial" | "needs-text" | "failed" | "archived";
-export type ImportedSection = { heading: string; paragraphs: string[] };
+export type ImportedSection = { heading: string; paragraphs: string[]; tables?: { afterParagraphs: number; table: ManuscriptTableAttrs }[] };
 export type ImportExtraction = { state: Exclude<ImportState, "archived">; sections: ImportedSection[]; notices: string[] };
 export type ManuscriptImportSummary = {
   id: string; file_name: string; format: ManuscriptFormat; size_bytes: number; purpose: FilePurpose;
@@ -58,6 +59,19 @@ function toParagraph(text: string): Draft["content"][number] {
   return { type: "paragraph", content };
 }
 
+export function importedBlocks(section: ImportedSection): Draft["content"] {
+  const after = new Map<number, Draft["content"]>();
+  for (const entry of section.tables ?? []) {
+    const parsed = manuscriptTableAttrs.safeParse(entry.table);
+    if (!parsed.success) continue;
+    const index = Math.max(0, Math.min(section.paragraphs.length, entry.afterParagraphs));
+    const list = after.get(index) ?? [];
+    list.push({ type: "manuscriptTable", attrs: parsed.data });
+    after.set(index, list);
+  }
+  return [...(after.get(0) ?? []), ...section.paragraphs.flatMap((text, index) => [toParagraph(text), ...(after.get(index + 1) ?? [])])];
+}
+
 export function appendImportedSections(
   document: Draft, sections: ImportedSection[], mapping: ImportTarget[], operationId: string,
 ) {
@@ -68,14 +82,14 @@ export function appendImportedSections(
 
   for (const [index, target] of mapping.entries()) {
     if (target.kind === "skip") continue;
-    const paragraphs = sections[index].paragraphs.map(toParagraph);
+    const blocks = importedBlocks(sections[index]);
     if (target.kind === "new") {
       newSections.push({ type: "sectionHeading", attrs: { id: "import-" + operationId + "-" + index, title: target.title, level: 1 } },
-        ...paragraphs);
+        ...blocks);
     } else {
       if (!ids.has(target.id)) return null;
       const existing = destinations.get(target.id) ?? [];
-      destinations.set(target.id, [...existing, ...paragraphs]);
+      destinations.set(target.id, [...existing, ...blocks]);
     }
   }
   const content: Draft["content"] = [];

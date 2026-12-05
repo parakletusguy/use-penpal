@@ -10,9 +10,11 @@ import { formatExportWarnings, normalizeManuscript, prepareManuscriptExport } fr
 import { extractManuscript } from "../lib/manuscript-extraction.ts";
 import { pdfFontWarning, renderManuscriptPdf } from "../lib/manuscript-pdf.ts";
 import { startManuscript } from "../lib/outline.ts";
+import { findDraftSections } from "../lib/project-search.ts";
 import type { DraftRevision } from "../lib/revision-model.ts";
 import type { ReviewFinding, ReviewReport } from "../lib/review-model.ts";
-import { pathwayIds, type Draft, type SavedSource } from "../lib/workflow.ts";
+import { readWritingSelection } from "../lib/writing-suggestions.ts";
+import { citedSourceIds, draftSchema, pathwayIds, type Draft, type SavedSource } from "../lib/workflow.ts";
 
 const verifiedId = "30d880a6-0a2c-483e-a404-0189759ea54b";
 const manualId = "beb298ae-80a0-4c5c-b93f-b7172da0ffc4";
@@ -191,5 +193,27 @@ test("long evidence tables retain their last rows, repeat headings, and report c
     assert.equal(auditPages.join(" ").match(/Verified\s+2026-12-04/g)?.length, sources.length);
     assert.match(text[0], /Research notes \[U\+7814\]\[U\+7A76\]/);
     assert.match(strFromU8(unzipSync(renderManuscriptDocx(manuscript))["word/document.xml"]), /Research notes 研究/);
+  } finally { await pdf.loadingTask.destroy(); }
+});
+
+test("manuscript tables remain between saved paragraphs and round-trip through editable DOCX and PDF", async () => {
+  const table = { type: "manuscriptTable" as const, attrs: { caption: "Responses by district", firstRowHeader: true,
+    rows: [["District", "Sample"], ["North bank", "38"], ["South ridge", "42"]] } };
+  const following = { type: "paragraph" as const, content: [{ type: "text" as const, text: "The rural sample combined both districts." }] };
+  const document: Draft = { ...draft, content: [...draft.content.slice(0, 3), table, following, ...draft.content.slice(3)] };
+  assert.equal(draftSchema.safeParse(document).success, true);
+  assert.equal(draftSchema.safeParse({ type: "doc", content: [{ ...table, attrs: { ...table.attrs, rows: [["A", "B"], ["C"]] } }] }).success, false);
+  assert.deepEqual(citedSourceIds(document), citedSourceIds(draft));
+  assert.equal(readWritingSelection(document, { paragraph: 1, from: 0, to: 16 })?.original, "The rural sample");
+  assert.equal(findDraftSections(document, "South ridge")[0].title, "Local context");
+  const manuscript = prepareManuscriptExport(project, { ...revision, document }, normalizeManuscript(document, project), [verified, manual]);
+  const parsed = await extractManuscript(renderManuscriptDocx(manuscript), "docx");
+  assert.equal(parsed.state, "ready");
+  const exported = parsed.sections.find(({ heading }) => heading === "Local context");
+  assert.deepEqual(exported?.tables, [{ afterParagraphs: 1, table: table.attrs }]);
+  const pdf = await getDocumentProxy(new Uint8Array(await renderManuscriptPdf(manuscript)));
+  try {
+    const { text } = await extractText(pdf, { mergePages: true });
+    assert.match(text, /Responses by district.*North bank.*38.*South ridge.*42.*The rural sample/s);
   } finally { await pdf.loadingTask.destroy(); }
 });

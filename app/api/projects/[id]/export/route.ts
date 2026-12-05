@@ -8,6 +8,7 @@ import { defaultExportSettings, exportFilename, exportFormats, exportSettingsSch
 import { docxContentType, renderManuscriptDocx } from "@/lib/manuscript-docx";
 import { formatExportWarnings, normalizeManuscript, prepareManuscriptExport } from "@/lib/manuscript-export";
 import { pdfFontWarning, renderManuscriptPdf } from "@/lib/manuscript-pdf";
+import { tablePlainText } from "@/lib/manuscript-table";
 import { getProject, listCitedSources } from "@/lib/repository";
 import { readReviewReport } from "@/lib/review-store";
 import { readRevision } from "@/lib/revisions";
@@ -55,8 +56,8 @@ async function runExport(request: Request, { params }: Context, settings: Export
       pdfAvailable = false;
       manuscript.warnings.push({ title: "PDF temporarily unavailable", severity: "review", message: "Download the editable DOCX or try the PDF again later." });
     }
-    const hasText = normalized.document.content.some((block) => block.type === "paragraph" && block.content?.some((node) =>
-      node.type === "text" && /[\p{L}\p{N}]/u.test(node.text)));
+    const hasText = normalized.document.content.some((block) => block.type === "manuscriptTable" ? /[\p{L}\p{N}]/u.test(tablePlainText(block.attrs))
+      : block.type === "paragraph" && block.content?.some((node) => node.type === "text" && /[\p{L}\p{N}]/u.test(node.text)));
     const readiness = assessExportReadiness(revision.version, review, manuscript.warnings, hasText);
     const { eligible, profileVersion, checks: checklist } = readiness;
     const fingerprint = createHash("sha256").update(JSON.stringify([project.id, manuscript, readiness, pdfAvailable])).digest("hex");

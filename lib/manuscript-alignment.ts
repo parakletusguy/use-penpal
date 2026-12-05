@@ -63,6 +63,7 @@ export function checkManuscriptAlignment(document: Draft, profile: ResearchProfi
       if (block.attrs.level === 1) parent = section;
       continue;
     }
+    if (block.type !== "paragraph") continue;
     paragraph++;
     const text = (block.content ?? []).map((node) => node.type === "text" ? node.text : node.type === "hardBreak" ? "\n" : "").join("");
     const lines = text.split("\n");

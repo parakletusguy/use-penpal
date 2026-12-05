@@ -74,6 +74,25 @@ test("confirmed mapping appends selected text, skips other sections and preserve
   assert.equal(appendImportedSections(base, drafts, [{ kind: "section", id: "missing" }, { kind: "skip" }, { kind: "skip" }], operation), null);
 });
 
+test("DOCX import preserves table order, flags merged cells, and maps tables into the draft", async () => {
+  const para = (text: string, style = "") => `<w:p>${style ? `<w:pPr><w:pStyle w:val="${style}"/></w:pPr>` : ""}<w:r><w:t>${text}</w:t></w:r></w:p>`;
+  const original = `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+    ${para("Results", "Heading1")}${para("Before the table.")}${para("District sampling", "Caption")}
+    <w:tbl><w:tr><w:trPr><w:tblHeader/></w:trPr><w:tc>${para("District")}</w:tc><w:tc>${para("Sample")}</w:tc></w:tr>
+    <w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr>${para("All districts")}</w:tc></w:tr></w:tbl>
+    ${para("After the table.")}</w:body></w:document>`;
+  const imported = await extractManuscript(zipSync({ "word/document.xml": encode(original) }), "docx");
+  assert.equal(imported.state, "partial");
+  assert.ok(imported.notices.some((notice) => notice.includes("Merged Word cells")));
+  const document = appendImportedSections(startManuscript("masters", "completed"), imported.sections, [{ kind: "section", id: "results" }], operation);
+  assert.ok(document);
+  const position = document.content.findIndex(({ type }) => type === "manuscriptTable");
+  assert.deepEqual(document.content[position], { type: "manuscriptTable", attrs: { caption: "District sampling", firstRowHeader: true,
+    rows: [["District", "Sample"], ["All districts", ""]] } });
+  assert.match(JSON.stringify(document.content[position - 1]), /Before the table/);
+  assert.match(JSON.stringify(document.content[position + 1]), /After the table/);
+});
+
 test("archives protect original bytes and mapping produces one project-owned revision", async (t) => {
   const db = new PGlite();
   t.after(() => db.close());

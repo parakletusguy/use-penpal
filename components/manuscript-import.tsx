@@ -2,9 +2,10 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Download, Upload } from "lucide-react";
+import { ManuscriptTableContent } from "@/components/manuscript-table";
 import { Modal } from "@/components/primitives";
 import { requestJson } from "@/lib/api-client";
-import { guessImportMapping, manuscriptMaxBytes,
+import { guessImportMapping, importedBlocks, manuscriptMaxBytes,
   type ImportTarget, type ManuscriptImport, type ManuscriptImportSummary } from "@/lib/manuscript-import";
 import type { DraftRevision } from "@/lib/revision-model";
 import type { DraftSection } from "@/lib/workflow";
@@ -136,11 +137,15 @@ export function ManuscriptImportDialog({ projectId, version, outline, canApply, 
         <p>Imported citations are plain text. Link them to saved sources in PenPal as you review the draft.</p>
         <ol className="import-sections">{manuscript.sections.map((section, index) => {
           const target = mapping[index];
+          const tables = section.tables?.length ?? 0;
           return <li key={index} className="panel import-section">
             <div>
               <h4>{section.heading}</h4>
-              <details><summary>{section.paragraphs.length} {section.paragraphs.length === 1 ? "paragraph" : "paragraphs"}</summary>
-                {section.paragraphs.map((text, paragraph) => <p key={paragraph}>{text}</p>)}
+              <details><summary>{section.paragraphs.length} {section.paragraphs.length === 1 ? "paragraph" : "paragraphs"}
+                {tables ? ` · ${tables} ${tables === 1 ? "table" : "tables"}` : ""}</summary>
+                {importedBlocks(section).map((block, position) => block.type === "manuscriptTable"
+                  ? <ManuscriptTableContent table={block.attrs} key={position} />
+                  : block.type === "paragraph" && <p key={position}>{block.content?.map((node) => node.type === "text" ? node.text : "\n").join("")}</p>)}
               </details>
             </div>
             <div className="form-stack">

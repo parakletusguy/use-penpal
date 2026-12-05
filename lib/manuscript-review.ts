@@ -20,6 +20,7 @@ const externalEmpiricalClaim = /\b(?:stud(?:y|ies)|research|survey|trial)\b.{0,1
 function manuscriptRows(document: Draft) {
   const rows: Row[] = [];
   const sections: Section[] = [];
+  const sectionsWithTables = new Set<string>();
   let section: Section | null = null;
   let chapter: Section | null = null;
   for (const block of document.content) {
@@ -27,17 +28,20 @@ function manuscriptRows(document: Draft) {
       section = { id: block.attrs.id, title: block.attrs.title };
       if (block.attrs.level === 1) chapter = section;
       sections.push(section);
-    } else {
+    } else if (block.type === "paragraph") {
       const nodes = block.content ?? [];
       rows.push({ number: rows.length + 1, section, chapter,
         text: nodes.map((node) => node.type === "text" ? node.text : node.type === "hardBreak" ? "\n" : "\ufffc").join(""),
         sources: nodes.flatMap((node) => node.type === "citation" ? [node.attrs.sourceId] : []) });
+    } else if (block.attrs.rows.some((row) => row.some((cell) => /[\p{L}\p{N}]/u.test(cell)))) {
+      if (section) sectionsWithTables.add(section.id);
+      if (chapter) sectionsWithTables.add(chapter.id);
     }
   }
-  return { rows, sections };
+  return { rows, sections, sectionsWithTables };
 }
 
-function structure(rows: Row[], sections: Section[], mode: StudyMode): Candidate[] {
+function structure(rows: Row[], sections: Section[], sectionsWithTables: Set<string>, mode: StudyMode): Candidate[] {
   const intro = sections.find(({ id, title }) => id === "introduction" || /\bintroduction\b/iu.test(title));
   const methods = sections.find(({ id, title }) => id === "methods" || /^(?:research design|methodology|methods)$/iu.test(title));
   const results = sections.find(({ id }) => id === "results" || id === "synthesis");
@@ -51,7 +55,8 @@ function structure(rows: Row[], sections: Section[], mode: StudyMode): Candidate
       fix: "Present the findings aligned to the research objectives in the results section." }] : []),
   ] as const;
   for (const { target, category, title, fix } of planned) {
-    if (target && rows.some((row) => (row.section?.id === target.id || row.chapter?.id === target.id) && /[\p{L}\p{N}]/u.test(row.text))) continue;
+    if (target && (sectionsWithTables.has(target.id) || rows.some((row) => (row.section?.id === target.id || row.chapter?.id === target.id)
+      && /[\p{L}\p{N}]/u.test(row.text)))) continue;
     findings.push({ category, severity: "major", title, rationale: "The saved revision has no substantive text under this section.", fix,
       location: { paragraph: null, section: target ?? null } });
   }
@@ -138,8 +143,8 @@ function internalOverlap(rows: Row[]) {
 
 export function reviewManuscript(document: Draft, profile: ResearchProfile, mode: StudyMode,
   sources: SavedSource[], doiChecks: DoiCheck[], claims: ClaimAssessment[]) {
-  const { rows, sections } = manuscriptRows(document);
-  const findings: Candidate[] = structure(rows, sections, mode);
+  const { rows, sections, sectionsWithTables } = manuscriptRows(document);
+  const findings: Candidate[] = structure(rows, sections, sectionsWithTables, mode);
   const alignment = checkManuscriptAlignment(document, profile, mode);
   for (const finding of alignment.findings) findings.push({ category: finding.kind === "tense" ? "methods" : "consistency", severity: "major",
     title: finding.title, rationale: finding.message + (finding.profileText ? " Recorded wording: " + finding.profileText : ""),

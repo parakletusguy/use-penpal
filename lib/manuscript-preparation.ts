@@ -34,6 +34,7 @@ export function collectPreparationContext(draft: Draft, version: number, revisio
       if (block.attrs.level === 1) parent = block;
       continue;
     }
+    if (block.type !== "paragraph") continue;
     paragraph++;
     if (!canUseFindings || !section || ![section, parent].some((heading) => heading &&
       (findingSectionIds.has(heading.attrs.id) || findingSectionName.test(heading.attrs.title)))) continue;

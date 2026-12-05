@@ -1,9 +1,11 @@
 import { unzipSync } from "fflate";
 import { SaxesParser } from "saxes";
+import { manuscriptTableAttrs, tableMaxCaptionLength, tableMaxColumns, tablePlainText, type ManuscriptTableAttrs } from "./manuscript-table.ts";
 import { manuscriptMaxCharacters, manuscriptMaxParagraphs, manuscriptMaxSections,
   type ImportExtraction, type ImportedSection, type ManuscriptFormat } from "./manuscript-import.ts";
 
-type TextBlock = { text: string; heading?: boolean };
+type TextBlock = { text: string; heading?: boolean; caption?: boolean };
+type ExtractedBlock = TextBlock | { table: ManuscriptTableAttrs };
 const maxDocumentXml = 2 * 1024 * 1024;
 const maxPdfPages = 60;
 const wordNamespaces = new Set([
@@ -43,7 +45,7 @@ function plainBlocks(text: string): TextBlock[] {
   return blocks;
 }
 
-function wordBlocks(bytes: Uint8Array): TextBlock[] {
+function wordBlocks(bytes: Uint8Array): { blocks: ExtractedBlock[]; notices: string[] } {
   const path = "word/document.xml";
   const archive = unzipSync(bytes, { filter: (entry) => {
     if (entry.name !== path) return false;
@@ -54,12 +56,33 @@ function wordBlocks(bytes: Uint8Array): TextBlock[] {
   if (!document || document.length > maxDocumentXml) throw new Error("No readable Word document was found.");
   const xml = new TextDecoder("utf-8", { fatal: true }).decode(document);
   const parser = new SaxesParser({ xmlns: true });
-  const blocks: TextBlock[] = [];
+  const blocks: ExtractedBlock[] = [];
+  const notices = new Set<string>();
   let inBody = false;
   let foundDocument = false;
   let paragraph: TextBlock | undefined;
   let inText = false;
   let deleted = 0;
+  let tableDepth = 0;
+  let table: ManuscriptTableAttrs | undefined;
+  let row: string[] | undefined;
+  let cell: string[] | undefined;
+  let span = 1;
+  function addTable(table: ManuscriptTableAttrs) {
+    const columns = table.rows.reduce((largest, values) => Math.max(largest, values.length), 0);
+    const padded = columns <= tableMaxColumns ? table.rows.map((values) =>
+      [...values, ...Array.from({ length: columns - values.length }, () => "")]) : table.rows;
+    const before = blocks.at(-1);
+    const caption = before && "text" in before && before.caption && clean(before.text).length <= tableMaxCaptionLength ? clean(before.text) : "";
+    const parsed = manuscriptTableAttrs.safeParse({ ...table, caption, rows: padded });
+    if (parsed.success) {
+      if (caption) blocks.pop();
+      blocks.push({ table: parsed.data });
+    } else {
+      notices.add("Some Word tables exceeded the editable table limits and were included as text. Review the original for their layout.");
+      for (const values of table.rows) blocks.push({ text: values.join(" | ") });
+    }
+  }
   parser.on("doctype", () => { throw new Error("Document declarations are unsupported."); });
   parser.on("opentag", (tag) => {
     if (!wordNamespaces.has(tag.uri)) return;
@@ -69,11 +92,29 @@ function wordBlocks(bytes: Uint8Array): TextBlock[] {
     if (!inBody) return;
     if (name === "del") { deleted++; return; }
     if (deleted) return;
+    const attribute = (key: string) => Object.values(tag.attributes).find((value) => value.local === key && wordNamespaces.has(value.uri))?.value;
+    if (name === "tbl") {
+      if (tableDepth++ === 0) table = { caption: "", firstRowHeader: false, rows: [] };
+      else notices.add("Text from nested tables was placed in the containing cell.");
+    }
+    if (tableDepth === 1 && table) {
+      if (name === "tr") row = [];
+      else if (name === "tc") { cell = []; span = 1; }
+      else if (name === "gridSpan" && cell) {
+        span = Math.max(1, Math.min(Number.parseInt(attribute("val") ?? "1", 10) || 1, tableMaxColumns + 1));
+        if (span > 1) notices.add("Merged Word cells were expanded into a rectangular table. Review the cell layout.");
+      } else if (["vMerge", "hMerge"].includes(name) && cell) {
+        notices.add("Merged Word cells were expanded into a rectangular table. Review the cell layout.");
+      } else if (name === "tblHeader" && !table.rows.length && !["0", "false", "off"].includes(attribute("val") ?? "")) {
+        table.firstRowHeader = true;
+      }
+    }
     if (name === "p") paragraph = { text: "" };
     if (!paragraph) return;
     if (name === "pStyle") {
-      const style = Object.values(tag.attributes).find((attribute) => attribute.local === "val" && wordNamespaces.has(attribute.uri));
-      paragraph.heading = /^heading\s*[1-9]$/i.test(style?.value ?? "");
+      const style = attribute("val") ?? "";
+      paragraph.heading = /^heading\s*[1-9]$/i.test(style);
+      paragraph.caption = /^caption$/i.test(style);
     } else if (name === "t") inText = true;
     else if (name === "tab") paragraph.text += "\t";
     else if (name === "br" || name === "cr") paragraph.text += "\n";
@@ -86,25 +127,54 @@ function wordBlocks(bytes: Uint8Array): TextBlock[] {
     if (tag.local === "del") { deleted--; return; }
     if (deleted) return;
     if (tag.local === "t") inText = false;
-    if (tag.local === "p" && paragraph) { blocks.push(paragraph); paragraph = undefined; }
+    if (tag.local === "p" && paragraph) {
+      if (tableDepth && cell) cell.push(clean(paragraph.text));
+      else blocks.push(paragraph);
+      paragraph = undefined;
+    }
+    if (tableDepth === 1 && table) {
+      if (tag.local === "tc" && row && cell) {
+        row.push(cell.join("\n").trim(), ...Array.from({ length: span - 1 }, () => ""));
+        cell = undefined;
+      } else if (tag.local === "tr" && row) {
+        table.rows.push(row);
+        row = undefined;
+      }
+    }
+    if (tag.local === "tbl" && --tableDepth === 0 && table) {
+      addTable(table);
+      table = undefined;
+    }
     if (tag.local === "body") inBody = false;
   });
   parser.write(xml).close();
   if (!foundDocument) throw new Error("The archive does not contain a Word manuscript.");
-  return blocks;
+  return { blocks, notices: [...notices] };
 }
 
-function groups(blocks: TextBlock[]) {
+function groups(blocks: ExtractedBlock[]) {
   const sections: ImportedSection[] = [];
   let current: ImportedSection = { heading: "Unlabelled text", paragraphs: [] };
   let characters = 0;
   let paragraphs = 0;
   let partial = false;
+  const hasContent = () => current.paragraphs.length || current.tables?.length;
   for (const block of blocks) {
+    if ("table" in block) {
+      const tableCharacters = tablePlainText(block.table).length;
+      if (sections.length >= manuscriptMaxSections || paragraphs >= manuscriptMaxParagraphs || characters + tableCharacters > manuscriptMaxCharacters) {
+        partial = true;
+        continue;
+      }
+      (current.tables ??= []).push({ afterParagraphs: current.paragraphs.length, table: block.table });
+      paragraphs++;
+      characters += tableCharacters;
+      continue;
+    }
     const text = clean(block.text);
     if (!text) continue;
     if (block.heading && text.length <= 120) {
-      if (current.paragraphs.length) sections.push(current);
+      if (hasContent()) sections.push(current);
       current = { heading: text, paragraphs: [] };
       continue;
     }
@@ -117,7 +187,7 @@ function groups(blocks: TextBlock[]) {
     paragraphs++;
     characters += text.length;
   }
-  if (current.paragraphs.length) sections.push(current);
+  if (hasContent()) sections.push(current);
   return { sections, partial };
 }
 
@@ -148,10 +218,8 @@ async function pdfBlocks(bytes: Uint8Array) {
 
 export async function extractManuscript(bytes: Uint8Array, format: ManuscriptFormat): Promise<ImportExtraction> {
   try {
-    const extracted = format === "pdf" ? await pdfBlocks(bytes) : {
-      blocks: format === "docx" ? wordBlocks(bytes) : plainBlocks(new TextDecoder("utf-8", { fatal: true }).decode(bytes)),
-      notices: [],
-    };
+    const extracted = format === "pdf" ? await pdfBlocks(bytes) : format === "docx" ? wordBlocks(bytes)
+      : { blocks: plainBlocks(new TextDecoder("utf-8", { fatal: true }).decode(bytes)), notices: [] };
     const { sections, partial } = groups(extracted.blocks);
     const notices = [...extracted.notices];
     if (partial) notices.push("Some text exceeded the draft limits. Review the original and import large chapters in smaller files.");
@@ -162,7 +230,8 @@ export async function extractManuscript(bytes: Uint8Array, format: ManuscriptFor
       return { state: "needs-text", sections, notices };
     }
     const incomplete = notices.length > 0;
-    if (format !== "txt") notices.push("Imported content uses plain text. Review tables, figures, notes and formatting in the original.");
+    if (format === "docx") notices.push("Paragraphs and table cells use plain text. Review figures, notes and formatting in the original.");
+    if (format === "pdf") notices.push("Imported content uses plain text. Review tables, figures, notes and formatting in the original.");
     return { state: incomplete ? "partial" : "ready", sections, notices };
   } catch {
     return { state: "failed", sections: [], notices: [

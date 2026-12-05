@@ -1,6 +1,6 @@
 import { strToU8, zipSync } from "fflate";
 import { exportPageSizes } from "./export-settings.ts";
-import { auditColumnWidths, exportableText, type ExportRun, type ExportTable, type ManuscriptExport } from "./manuscript-export.ts";
+import { exportableText, exportTableWidths, type ExportRun, type ExportTable, type ManuscriptExport } from "./manuscript-export.ts";
 
 const main = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const relType = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -29,6 +29,8 @@ const styles = declaration + `<w:styles xmlns:w="${main}">
     <w:rPr><w:b/><w:color w:val="000000"/><w:sz w:val="27"/></w:rPr></w:style>
   <w:style w:type="paragraph" w:styleId="Bibliography"><w:name w:val="Bibliography"/><w:basedOn w:val="Normal"/><w:next w:val="Bibliography"/>
     <w:pPr><w:spacing w:after="110"/><w:ind w:left="360" w:hanging="360"/></w:pPr></w:style>
+  <w:style w:type="paragraph" w:styleId="Caption"><w:name w:val="Caption"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/>
+    <w:pPr><w:keepNext/><w:spacing w:before="140" w:after="100"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>
   <w:style w:type="paragraph" w:styleId="Footer"><w:name w:val="footer"/><w:basedOn w:val="Normal"/>
     <w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/></w:pPr>
     <w:rPr><w:sz w:val="20"/></w:rPr></w:style>
@@ -53,15 +55,17 @@ function runXml(run: ExportRun) {
 }
 
 function tableXml(table: ExportTable, width: number) {
-  const columns = auditColumnWidths.map((fraction) => Math.round(width * fraction));
-  const rows = [table.headers, ...table.rows].map((cells, index) => {
-    const header = index === 0;
+  const columns = exportTableWidths(table, width).map(Math.round);
+  const hasHeader = table.headers.length > 0;
+  const rows = (hasHeader ? [table.headers, ...table.rows] : table.rows).map((cells, index) => {
+    const header = hasHeader && index === 0;
     return `<w:tr><w:trPr><w:cantSplit/>${header ? "<w:tblHeader/>" : ""}</w:trPr>${cells.map((text, column) =>
       `<w:tc><w:tcPr><w:tcW w:w="${columns[column]}" w:type="dxa"/>${header ? '<w:shd w:fill="EDF4F1"/>' : ""}</w:tcPr>`
       + `<w:p><w:pPr><w:spacing w:after="80" w:line="260" w:lineRule="auto"/></w:pPr>${runXml({ text, bold: header })}</w:p></w:tc>`
     ).join("")}</w:tr>`;
   }).join("");
-  return `<w:tbl><w:tblPr><w:tblW w:w="${width}" w:type="dxa"/><w:tblBorders><w:bottom w:val="single" w:sz="4" w:color="9EB1A9"/>`
+  const caption = table.caption ? `<w:p><w:pPr><w:pStyle w:val="Caption"/></w:pPr>${runXml({ text: table.caption })}</w:p>` : "";
+  return caption + `<w:tbl><w:tblPr><w:tblW w:w="${width}" w:type="dxa"/><w:tblBorders><w:bottom w:val="single" w:sz="4" w:color="9EB1A9"/>`
     + '<w:insideH w:val="single" w:sz="4" w:color="D3DED9"/></w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr>'
     + '<w:tblGrid>' + columns.map((column) => `<w:gridCol w:w="${column}"/>`).join("") + '</w:tblGrid>' + rows + '</w:tbl>';
 }

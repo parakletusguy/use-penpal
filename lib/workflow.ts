@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { manuscriptTableBlock } from "./manuscript-table.ts";
 import { outlineTemplates, templatesFor } from "./outline.ts";
 
 export const pathways = [
@@ -149,13 +150,14 @@ const draftSection = z.strictObject({
 });
 export const draftSchema = z.strictObject({
   type: z.literal("doc"),
-  content: z.array(z.discriminatedUnion("type", [paragraph, draftSection])).min(1).max(375),
+  content: z.array(z.discriminatedUnion("type", [paragraph, draftSection, manuscriptTableBlock])).min(1).max(375),
 }).refine(({ content }) => {
   const ids = new Set<string>();
   let paragraphs = 0;
   let hasChapter = false;
   for (const block of content) {
     if (block.type === "paragraph") { paragraphs++; continue; }
+    if (block.type === "manuscriptTable") continue;
     if (ids.has(block.attrs.id) || (block.attrs.level === 2 && !hasChapter)) return false;
     ids.add(block.attrs.id);
     hasChapter = true;

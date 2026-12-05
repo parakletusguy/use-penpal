@@ -47,7 +47,7 @@ function scopeOf(document: Draft, span: WritingSpan) {
     if (block.type === "sectionHeading") {
       section = block.attrs.title;
       sectionId = block.attrs.id;
-    } else if (paragraph++ === span.paragraph) return { index, sectionId, section, nodes: block.content ?? [] };
+    } else if (block.type === "paragraph" && paragraph++ === span.paragraph) return { index, sectionId, section, nodes: block.content ?? [] };
   }
   return null;
 }

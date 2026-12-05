@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { CitationOption } from "./citations";
+import { tablePlainText } from "./manuscript-table.ts";
 import { citationStyleSchema, draftSchema, draftVersionSchema, type CitationStyle, type Draft } from "./workflow.ts";
 
 export type RevisionOrigin = "initial" | "manual" | "autosave" | "restored";
@@ -34,6 +35,7 @@ export type LocalDraft = z.infer<typeof localDraftSchema>;
 export function revisionLines(document: Draft, citations: ReadonlyMap<string, CitationOption>) {
   return document.content.flatMap((block) => {
     if (block.type === "sectionHeading") return [block.attrs.title];
+    if (block.type === "manuscriptTable") return [tablePlainText(block.attrs)];
     const text = block.content?.map((node) => {
       if (node.type === "text") return node.text;
       if (node.type === "hardBreak") return "\n";

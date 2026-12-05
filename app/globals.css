@@ -402,6 +402,14 @@ p.search-permission { color: var(--muted); font-size: .9rem; }
 .export-confirmation { display: flex; align-items: baseline; gap: .5rem; margin-block: .65rem; }
 .export-options { margin-top: .8rem; gap: .9rem; }
 .export-options .export-confirmation { margin-block: 0; }
+.manuscript-table-node { margin-block: 1rem; min-width: 0; }
+.manuscript-table-node > button { margin-top: .4rem; }
+.manuscript-table-scroll { max-width: 100%; overflow-x: auto; }
+.manuscript-data-table { width: 100%; border-collapse: collapse; }
+.manuscript-data-table caption { caption-side: top; text-align: left; font-weight: 600; margin-bottom: .4rem; overflow-wrap: anywhere; }
+.manuscript-data-table :is(th, td) { border: 1px solid var(--line); padding: .5rem; text-align: left; vertical-align: top; white-space: pre-wrap; overflow-wrap: anywhere; }
+.manuscript-data-table th { background: var(--selected); }
+.table-fields textarea { min-width: 7.25rem; width: 100%; resize: vertical; }
 .export-subheading { margin-inline-start: 1rem; }
 .import-upload, .import-review, .import-archive { margin-block-start: .9rem; }
 .import-file { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .55rem; align-items: start; }

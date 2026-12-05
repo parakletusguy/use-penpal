@@ -5,8 +5,9 @@ import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import { Node, type JSONContent } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
+import type { Node as EditorNode } from "@tiptap/pm/model";
 import { NodeSelection } from "@tiptap/pm/state";
-import { Bold, BookOpen, Check, Download, History, Italic, Quote, Save, SearchCheck } from "lucide-react";
+import { Bold, BookOpen, Check, Download, History, Italic, Quote, Save, SearchCheck, Table2 } from "lucide-react";
 import type { CitationOption } from "@/lib/citations";
 import { ProjectRequestError, projectRequest } from "@/lib/api-client";
 import type { AuditSource, CitationLocation } from "@/lib/citation-audit";
@@ -24,6 +25,8 @@ import type { DraftRevision, PendingSave } from "@/lib/revision-model";
 import { RevisionHistory } from "@/components/revision-history";
 import { ManuscriptImportDialog } from "@/components/manuscript-import";
 import { ManuscriptExportDialog } from "@/components/manuscript-export";
+import { ManuscriptTable, ManuscriptTableDialog } from "@/components/manuscript-table";
+import type { ManuscriptTableAttrs } from "@/lib/manuscript-table";
 import { ManuscriptAlignmentDialog } from "@/components/manuscript-alignment";
 import { ManuscriptPreparationDialog } from "@/components/manuscript-preparation";
 import { WritingSuggestionDialog, WritingSuggestionsList, type SelectedWriting } from "@/components/writing-suggestion";
@@ -127,6 +130,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
   const [alignmentVersion, setAlignmentVersion] = useState<number | null>(null);
   const [preparationVersion, setPreparationVersion] = useState<number | null>(null);
   const [importOpen, setImportOpen] = useState(false);
+  const [tableEdit, setTableEdit] = useState<{ position: number; document: EditorNode; table?: ManuscriptTableAttrs }>();
   const [draftNotice, setDraftNotice] = useState("");
   const [recovery, setRecovery] = useState(false);
   const [localStored, setLocalStored] = useState(true);
@@ -164,9 +168,12 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
   const citations = citationOptions[citationStyle];
   const options = optionsByStyle[citationStyle];
   const [presentation] = useState(() => createCitationPresentation(optionsByStyle, id, initialCitationStyle));
+  const [tableExtension] = useState(() => ManuscriptTable.configure({ onEdit: (editor, position, table) => {
+    setTableEdit({ position, document: editor.state.doc, table });
+  } }));
 
   const editor = useEditor({
-    extensions: [format, SectionHeading, presentation.extension],
+    extensions: [format, SectionHeading, presentation.extension, tableExtension],
     content: document,
     immediatelyRender: false,
     shouldRerenderOnTransaction: false,
@@ -194,6 +201,31 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
       }
     },
   });
+
+  function openTable() {
+    if (!editor) return;
+    const { $to, to } = editor.state.selection;
+    setTableEdit({ position: $to.depth ? $to.after(1) : to, document: editor.state.doc });
+  }
+
+  function saveTable(table: ManuscriptTableAttrs | null) {
+    if (!editor || !tableEdit || !editor.state.doc.eq(tableEdit.document)) return "The draft changed. Reopen the table to edit the current draft.";
+    const { position } = tableEdit;
+    const transaction = editor.state.tr;
+    if (tableEdit.table) {
+      if (table) transaction.setNodeMarkup(position, undefined, table);
+      else transaction.delete(position, position + 1);
+    } else if (table) {
+      const node = editor.schema.nodes.manuscriptTable.create(table);
+      transaction.insert(position, node);
+      if (position === tableEdit.document.content.size) transaction.insert(position + node.nodeSize, editor.schema.nodes.paragraph.create());
+    }
+    const candidate = draftSchema.safeParse(transaction.doc.toJSON());
+    if (!candidate.success || JSON.stringify(candidate.data).length > 195_000) return "The table does not fit the draft limits. Try fewer rows or shorter cells.";
+    editor.view.dispatch(transaction.scrollIntoView());
+    setTableEdit(undefined);
+    return null;
+  }
   const formatting = useEditorState({
     editor,
     selector: ({ editor }) => ({ bold: editor?.isActive("bold"), italic: editor?.isActive("italic") }),
@@ -589,6 +621,9 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
             <button className="button mint" type="button" disabled={!editor || status === "saving"} onClick={openPicker}>
               <Quote size={18} aria-hidden="true" />Insert citation
             </button>
+            <button className="button secondary" type="button" disabled={!editor || status === "saving"} onClick={openTable}>
+              <Table2 size={18} aria-hidden="true" />Insert table
+            </button>
             <button className="button secondary" type="button" disabled={!editor || status === "saving"}
               onMouseDown={(event) => event.preventDefault()} onClick={openClaimCheck}>
               <SearchCheck size={17} aria-hidden="true" />Check claim
@@ -628,6 +663,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
         }} />}
       {exportVersion !== null && <ManuscriptExportDialog key={exportVersion} projectId={id} version={exportVersion}
         pendingEdits={status !== "saved"} onClose={() => setExportVersion(null)} />}
+      {tableEdit && <ManuscriptTableDialog initial={tableEdit.table} onClose={() => setTableEdit(undefined)} onSave={saveTable} />}
       {alignmentVersion !== null && <ManuscriptAlignmentDialog key={alignmentVersion} projectId={id} version={alignmentVersion}
         onJump={(finding, version) => { setAlignmentVersion(null); jumpToSavedParagraph(finding.paragraph, version); }}
         onClose={() => setAlignmentVersion(null)} />}

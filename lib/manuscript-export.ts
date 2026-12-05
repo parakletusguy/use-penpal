@@ -2,6 +2,7 @@ import { auditCitations, toAuditSource, type DoiCheck } from "./citation-audit.t
 import { formatCitations } from "./citations.ts";
 import type { ExportReadiness } from "./export-readiness.ts";
 import { defaultExportSettings, type ExportSettings } from "./export-settings.ts";
+import { manuscriptTableBlock } from "./manuscript-table.ts";
 import { outlineOf, withPathwayOutline } from "./outline.ts";
 import type { DraftRevision } from "./revision-model.ts";
 import type { ReviewReport } from "./review-model.ts";
@@ -9,9 +10,13 @@ import { citedSourceIds, draftSchema, verificationLabels, type CitationStyle, ty
 
 export type ExportRun = { text: string; bold?: boolean; italic?: boolean; reference?: string };
 type TextBlock = { kind: "title" | "heading" | "subheading" | "body" | "reference"; runs: ExportRun[]; bookmark?: string };
-export type ExportTable = { kind: "table"; headers: [string, string, string]; rows: Array<[string, string, string]> };
+export type ExportTable = { kind: "table"; caption?: string; headers: string[]; rows: string[][]; fractions?: readonly number[] };
 type ExportBlock = TextBlock | ExportTable;
-export const auditColumnWidths = [0.44, 0.32, 0.24] as const;
+const auditColumnWidths = [0.44, 0.32, 0.24] as const;
+export function exportTableWidths(table: ExportTable, width: number) {
+  const columns = table.headers.length || table.rows[0]?.length || 1;
+  return table.fractions?.map((fraction) => width * fraction) ?? Array.from({ length: columns }, () => width / columns);
+}
 export type ExportWarning = { title: string; message: string; severity: "review" | "attention" };
 type ExportProject = Pick<Project, "title" | "pathway" | "mode">;
 type NormalizedManuscript = { document: Draft; recovered: boolean };
@@ -53,7 +58,10 @@ export function normalizeManuscript(document: unknown, project: ExportProject): 
   for (const item of input.content) {
     const node = blockObject(item);
     const attrs = blockObject(node?.attrs);
-    if (node?.type === "sectionHeading" && typeof attrs?.id === "string" && typeof attrs.title === "string") {
+    const table = node?.type === "manuscriptTable" ? manuscriptTableBlock.safeParse(item) : undefined;
+    if (table?.success) {
+      content.push(table.data);
+    } else if (node?.type === "sectionHeading" && typeof attrs?.id === "string" && typeof attrs.title === "string") {
       content.push({ type: "sectionHeading", attrs: { id: attrs.id, title: attrs.title, level: attrs.level === 2 ? 2 : 1 } });
     } else if (node?.type === "paragraph" && Array.isArray(node.content)) {
       const rebuilt = node.content.flatMap((inline): NonNullable<Extract<Draft["content"][number], { type: "paragraph" }>["content"]> => {
@@ -131,6 +139,10 @@ export function prepareManuscriptExport(project: ExportProject, revision: DraftR
     if (index === nextSection) appendReferences();
     if (block.type === "sectionHeading") {
       blocks.push({ kind: block.attrs.level === 1 ? "heading" : "subheading", runs: [{ text: text(block.attrs.title) }] });
+    } else if (block.type === "manuscriptTable") {
+      const { caption, firstRowHeader, rows } = block.attrs;
+      const values = rows.map((row) => row.map(text));
+      blocks.push({ kind: "table", caption: text(caption), headers: firstRowHeader ? values[0] : [], rows: firstRowHeader ? values.slice(1) : values });
     } else {
       const runs: ExportRun[] = (block.content ?? []).map((node) => {
         if (node.type === "hardBreak") return { text: "\n", bold: node.marks?.some(({ type }) => type === "bold"),
@@ -156,7 +168,7 @@ export function prepareManuscriptExport(project: ExportProject, revision: DraftR
     blocks.push({ kind: "heading", runs: [{ text: "Evidence audit" }] }, { kind: "body", runs: [{
       text: `Revision ${revision.version + 1}. This appendix records cited source metadata and manuscript review findings.`,
     }] });
-    if (used.length) blocks.push({ kind: "table", headers: ["Cited source", "Metadata and identifier", "Recorded dates"], rows: used.map((source) => [
+    if (used.length) blocks.push({ kind: "table", fractions: auditColumnWidths, headers: ["Cited source", "Metadata and identifier", "Recorded dates"], rows: used.map((source) => [
       text([source.title, source.year].filter(Boolean).join(" · ")),
       text([source.provider === "manual" ? "User-supplied" : verificationLabels[source.verification], source.doi ?? source.workId].filter(Boolean).join("\n")),
       text([source.retrievedAt && "Retrieved " + source.retrievedAt.slice(0, 10), source.verifiedAt && "Verified " + source.verifiedAt.slice(0, 10)].filter(Boolean).join("\n")),
