@@ -9,6 +9,7 @@ import { ProjectNotes } from "@/components/project-notes";
 import { ProjectSearchPanel } from "@/components/project-search-panel";
 import { MethodsPlanEditor } from "@/components/methods-workspace";
 import { DatasetWorkspace } from "@/components/dataset-workspace";
+import { ManuscriptReview } from "@/components/manuscript-review";
 import { formatCitationStyles } from "@/lib/citations";
 import { toAuditSource } from "@/lib/citation-audit";
 import { readEvidencePassage } from "@/lib/evidence";
@@ -26,11 +27,11 @@ type Props = {
   params: Promise<{ id: string }>;
   searchParams: Promise<{
     view?: string; source?: string; text?: string; passage?: string; section?: string; review?: string;
-    note?: string; notePage?: string; new?: string;
+    note?: string; notePage?: string; new?: string; paragraph?: string; reviewVersion?: string;
   }>;
 };
 
-const workspaceViews = ["literature", "write", "profile", "search", "notes", "methods", "data"] as const;
+const workspaceViews = ["literature", "write", "profile", "search", "notes", "methods", "data", "review"] as const;
 
 export default async function Workspace({ params, searchParams }: Props) {
   const [{ id }, search, session] = await Promise.all([params, searchParams, requireSession()]);
@@ -38,9 +39,9 @@ export default async function Workspace({ params, searchParams }: Props) {
   const view: WorkspaceView = workspaceViews.find((value) => value === search.view) ?? "overview";
   const showsProfile = view === "profile" || view === "write" || view === "overview";
   const [project, sources, savedProfile, reviews] = await Promise.all([
-    getProject(session, id), view === "profile" || view === "search" || view === "data" ? Promise.resolve([]) : listSources(session, id),
+    getProject(session, id), view === "profile" || view === "search" || view === "data" || view === "review" ? Promise.resolve([]) : listSources(session, id),
     showsProfile ? readProfileRevision(session, id) : Promise.resolve(null),
-    view === "search" || view === "notes" || view === "methods" || view === "data" ? Promise.resolve([]) : readProfileReviews(session, id),
+    view === "search" || view === "notes" || view === "methods" || view === "data" || view === "review" ? Promise.resolve([]) : readProfileReviews(session, id),
   ]);
   if (!project) notFound();
   const methods = view === "methods" ? await readMethodsWorkspace(session, project) : null;
@@ -61,12 +62,15 @@ export default async function Workspace({ params, searchParams }: Props) {
     ? text.success && passage.success ? await readEvidencePassage(session, id, selected.id, text.data, passage.data) : null
     : undefined;
   const notePage = typeof search.notePage === "string" && /^\d{1,5}$/.test(search.notePage) ? Number(search.notePage) : 0;
+  const requestedParagraph = typeof search.paragraph === "string" && /^[1-9]\d{0,2}$/.test(search.paragraph)
+    && typeof search.reviewVersion === "string" && /^\d{1,10}$/.test(search.reviewVersion)
+    ? { paragraph: Number(search.paragraph), version: Number(search.reviewVersion) } : undefined;
 
   return (
     <>
       <AppHeader email={session.email} title={project.title}
         section={{ overview: "Overview", literature: "Literature", write: "Write", profile: "Research profile",
-          search: "Search", notes: "Project notes", methods: "Methods", data: "Data" }[view]} />
+          search: "Search", notes: "Project notes", methods: "Methods", data: "Data", review: "Manuscript review" }[view]} />
       <div className="workspace">
         <WorkspaceNav projectId={id} view={view} />
         <main className="workspace-main">
@@ -86,12 +90,14 @@ export default async function Workspace({ params, searchParams }: Props) {
               document={manuscript} version={project.draft_version} initialCitationStyle={project.citation_style}
               profileTopic={profile.profile.topic} profileReviews={pending.filter(({ area }) => area !== "analysis").map(({ area }) => reviewLabels[area])}
               requestedSection={typeof search.section === "string" ? search.section.slice(0, 72) : undefined}
+              requestedParagraph={requestedParagraph}
               requestedAudit={search.review === "citations"}
               suggestionsAvailable={Boolean(process.env.OPENAI_API_KEY)}
               abstractSourceIds={sources.filter(({ abstract }) => Boolean(abstract?.trim())).map(({ id }) => id)}
               citationOptions={formatCitationStyles(sources)} auditSources={sources.map(toAuditSource)} />
             : view === "search" ? <ProjectSearchPanel key={id} projectId={id} />
             : view === "data" ? <DatasetWorkspace key={id} projectId={id} />
+            : view === "review" ? <ManuscriptReview key={id} projectId={id} />
             : view === "methods" && methods ? <MethodsPlanEditor key={id} projectId={id}
               initial={methods} initialQuotes={methodsQuotes} sources={sources.map(({ id, title }) => ({ id, title }))} />
             : view === "notes" && manuscript ? <ProjectNotes session={session} projectId={id} outline={outlineOf(manuscript)}
@@ -127,6 +133,7 @@ export default async function Workspace({ params, searchParams }: Props) {
                         <li><FileText size={17} aria-hidden="true" /><Link href={projectPath(id, "write")}>
                           Open draft{manuscript && " · " + outlineOf(manuscript).filter(({ level }) => level === 1).length + " chapters"}
                         </Link></li>
+                        <li><Link href={projectPath(id, "review")}>Review manuscript</Link></li>
                       </ul>
                     </section>
                   </div>

@@ -388,7 +388,10 @@ p.search-permission { color: var(--muted); font-size: .9rem; }
 .analysis-bar { min-height: .65rem; border-radius: .2rem; background: linear-gradient(to right, var(--action) var(--bar-width), var(--selected) var(--bar-width)); }
 .analysis-scatter { position: relative; height: 12rem; border-inline-start: 1px solid var(--muted); border-block-end: 1px solid var(--muted); background: var(--selected); }
 .analysis-scatter i { position: absolute; width: .4rem; height: .4rem; border-radius: 50%; background: var(--action); transform: translate(-50%, 50%); }
-.analysis-explanation-heading { display: flex; align-items: center; gap: .5rem; color: var(--ink); }
+.analysis-explanation-heading, .review-summary-heading { display: flex; align-items: center; gap: .5rem; color: var(--ink); }
+.review-location { gap: .45rem; }
+.review-location blockquote { border-inline-start: 2px solid var(--line); padding-inline: .75rem; margin: 0; }
+.manuscript-review :is(.inline-link, h2) { overflow-wrap: anywhere; }
 .analysis-export-actions .button { max-inline-size: 100%; min-inline-size: 0; white-space: normal; overflow-wrap: anywhere; text-align: center; }
 .methods-issues { color: var(--warning); padding-inline-start: 1.2rem; margin: .15rem 0; }
 [aria-label="Confirm methods plan"] h2 { display: flex; align-items: center; gap: .6rem; }

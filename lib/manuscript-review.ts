@@ -1,0 +1,193 @@
+import { createHash } from "node:crypto";
+import { auditCitations, toAuditSource, type DoiCheck } from "./citation-audit.ts";
+import { readClaimSpan, type ClaimAssessment } from "./claims.ts";
+import { checkManuscriptAlignment } from "./manuscript-alignment.ts";
+import type { ResearchProfile } from "./research-profile.ts";
+import type { ReviewFinding, ReviewLocation } from "./review-model.ts";
+import type { Draft, SavedSource, StudyMode } from "./workflow.ts";
+
+type Candidate = Omit<ReviewFinding, "key">;
+type Section = NonNullable<ReviewLocation["section"]>;
+type Row = { number: number; text: string; section: Section | null; chapter: Section | null; sources: string[] };
+const maxFindings = 100;
+const order = { critical: 0, major: 1, suggestion: 2 };
+const excerpt = (text: string) => text.length > 300 ? text.slice(0, 299).toWellFormed() + "…" : text;
+const location = (row: Row, text = row.text): ReviewLocation => ({ section: row.section, paragraph: row.number, excerpt: excerpt(text.trim()) });
+const norm = (text: string) => text.normalize("NFKC").trim().toLowerCase().replace(/\s+/gu, " ");
+const overstatement = /\b(?:proves? (?:that|beyond)|guarantees? (?:that|a)|definitively (?:causes?|establishes?))\b/iu;
+const externalEmpiricalClaim = /\b(?:stud(?:y|ies)|research|survey|trial)\b.{0,110}\b(?:found|reported|showed|demonstrated)\b.{0,110}\d/u;
+
+function manuscriptRows(document: Draft) {
+  const rows: Row[] = [];
+  const sections: Section[] = [];
+  let section: Section | null = null;
+  let chapter: Section | null = null;
+  for (const block of document.content) {
+    if (block.type === "sectionHeading") {
+      section = { id: block.attrs.id, title: block.attrs.title };
+      if (block.attrs.level === 1) chapter = section;
+      sections.push(section);
+    } else {
+      const nodes = block.content ?? [];
+      rows.push({ number: rows.length + 1, section, chapter,
+        text: nodes.map((node) => node.type === "text" ? node.text : node.type === "hardBreak" ? "\n" : "\ufffc").join(""),
+        sources: nodes.flatMap((node) => node.type === "citation" ? [node.attrs.sourceId] : []) });
+    }
+  }
+  return { rows, sections };
+}
+
+function structure(rows: Row[], sections: Section[], mode: StudyMode): Candidate[] {
+  const intro = sections.find(({ id, title }) => id === "introduction" || /\bintroduction\b/iu.test(title));
+  const methods = sections.find(({ id, title }) => id === "methods" || /^(?:research design|methodology|methods)$/iu.test(title));
+  const results = sections.find(({ id }) => id === "results" || id === "synthesis");
+  const theoretical = sections.some(({ id }) => id === "argument") && !methods;
+  const findings: Candidate[] = [];
+  const planned = [
+    { target: intro, category: "structure", title: "Introduction needs text", fix: "State the research problem, objective, and contribution in the opening section." },
+    ...(!theoretical ? [{ target: methods, category: "methods" as const, title: "Methods need text",
+      fix: "Describe the research design, how data or sources were selected, and the analysis procedure." }] : []),
+    ...(mode === "completed" && results ? [{ target: results, category: "structure" as const, title: "Results need text",
+      fix: "Present the findings aligned to the research objectives in the results section." }] : []),
+  ] as const;
+  for (const { target, category, title, fix } of planned) {
+    if (target && rows.some((row) => (row.section?.id === target.id || row.chapter?.id === target.id) && /[\p{L}\p{N}]/u.test(row.text))) continue;
+    findings.push({ category, severity: "major", title, rationale: "The saved revision has no substantive text under this section.", fix,
+      location: { paragraph: null, section: target ?? null } });
+  }
+  const limits = sections.find(({ id, title }) => id === "ethics" || /\blimitations?\b/iu.test(title));
+  if (mode === "completed" && !rows.some((row) => /\b(?:limitations?|study constraints?|limits? (?:the|our) (?:scope|findings|interpretation|generalizability))\b/iu.test(row.text)
+      || (row.section?.id === limits?.id && Boolean(limits && !/ethics/iu.test(limits.title)) && /[\p{L}\p{N}]/u.test(row.text)))) {
+    findings.push({ category: "limitations", severity: "major", title: "Limitations need a discussion",
+      rationale: "The saved revision has no clearly identified discussion of study limitations.",
+      fix: "Explain the limits of the design, data, and interpretation in the context of this study.",
+      location: { paragraph: null, section: limits ?? sections.find(({ id }) => id === "discussion") ?? null } });
+  }
+  return findings;
+}
+
+const factLine = /^\s*(objective(?:\s+\d{1,3})?|(?:total\s+)?sample size|research design|study design|data collection (?:period|start date|end date)|finding(?:\s+\d{1,3})?|(?:key\s+)?term|variable)\s*:\s*(\S.*?)\s*$/iu;
+const namedDefinition = /^(.{1,100}?)\s+(?:[–—=-])\s+(.+)$/u;
+function crossChapter(rows: Row[]): Candidate[] {
+  const recorded = new Map<string, { value: string; row: Row; line: string }>();
+  const findings: Candidate[] = [];
+  for (const row of rows) {
+    if (!row.chapter || ["references", "appendices"].includes(row.chapter.id)) continue;
+    for (const line of row.text.split("\n")) {
+      const match = factLine.exec(line);
+      if (!match) continue;
+      let label = norm(match[1]);
+      const raw = match[2];
+      let value = norm(raw);
+      if (label.endsWith("sample size")) {
+        const count = /^([\d,]+)(?:\s+(?:participants|respondents|observations|records|cases))?\.?$/iu.exec(raw);
+        if (!count) continue;
+        label = "sample size";
+        value = count[1].replace(/,/g, "");
+      } else if (label === "study design") label = "research design";
+      else if (label === "term" || label === "key term" || label === "variable") {
+        const definition = namedDefinition.exec(raw);
+        if (!definition) continue;
+        label = (label === "variable" ? "variable " : "term ") + norm(definition[1]);
+        value = norm(definition[2]);
+      }
+      const previous = recorded.get(label);
+      if (!previous) recorded.set(label, { value, row, line });
+      else if (previous.row.chapter?.id !== row.chapter.id && previous.value !== value) {
+        const name = label[0].toUpperCase() + label.slice(1);
+        findings.push({ category: "consistency", severity: "major", title: name + " differs across chapters",
+          rationale: "These chapters record different values or wording under the same label.",
+          fix: "Reconcile the two records or label the intended differences, such as planned and analysed samples.",
+          location: location(row, line), earlier: location(previous.row, previous.line) });
+      }
+    }
+  }
+  return findings;
+}
+
+function internalOverlap(rows: Row[]) {
+  const findings: Candidate[] = [];
+  const window = 12;
+  let scanned = 0;
+  type Match = { row: Row; words: RegExpMatchArray[]; start: number };
+  const seen = new Map<string, Match>();
+  for (const row of rows) {
+    if (!row.chapter || ["references", "appendices"].includes(row.chapter.id)) continue;
+    const words = [...row.text.matchAll(/[\p{L}\p{M}\p{N}]+/gu)];
+    scanned += words.length;
+    if (scanned > 30_000 || findings.length >= 20) return { findings, limited: true };
+    const tokens = words.map((item) => norm(item[0]));
+    for (let start = 0; start + window <= tokens.length; start++) {
+      const key = tokens.slice(start, start + window).join(" ");
+      const first = seen.get(key);
+      if (!first) { seen.set(key, { row, words, start }); continue; }
+      if (first.row.chapter?.id === row.chapter.id) continue;
+      const span = (items: RegExpMatchArray[], index: number, text: string) => {
+        const end = items[index + window - 1];
+        return text.slice(items[index].index, end.index! + end[0].length);
+      };
+      findings.push({ category: "overlap", severity: "suggestion", title: "Matching text across chapters",
+        rationale: "These manuscript passages share the same sequence of words.",
+        fix: "Check whether the repetition is useful, then consolidate or cross-reference the passages if appropriate.",
+        location: location(row, span(words, start, row.text)), earlier: location(first.row, span(first.words, first.start, first.row.text)) });
+      break;
+    }
+  }
+  return { findings, limited: false };
+}
+
+export function reviewManuscript(document: Draft, profile: ResearchProfile, mode: StudyMode,
+  sources: SavedSource[], doiChecks: DoiCheck[], claims: ClaimAssessment[]) {
+  const { rows, sections } = manuscriptRows(document);
+  const findings: Candidate[] = structure(rows, sections, mode);
+  const alignment = checkManuscriptAlignment(document, profile, mode);
+  for (const finding of alignment.findings) findings.push({ category: finding.kind === "tense" ? "methods" : "consistency", severity: "major",
+    title: finding.title, rationale: finding.message + (finding.profileText ? " Recorded wording: " + finding.profileText : ""),
+    fix: "Review the flagged wording alongside the saved research profile and edit the draft where needed.",
+    location: { section: finding.section, paragraph: finding.paragraph, excerpt: finding.excerpt } });
+  findings.push(...crossChapter(rows));
+  for (const row of rows) {
+    if (!row.chapter || ["references", "appendices"].includes(row.chapter.id)) continue;
+    if (overstatement.test(row.text)) findings.push({ category: "argument", severity: "major", title: "Claim strength needs review",
+      rationale: "This passage uses wording that implies certainty or causation.",
+      fix: "Check the study design and evidence. State the strength and scope that they support.", location: location(row) });
+    if (row.chapter.id === "literature" && !row.sources.length && externalEmpiricalClaim.test(row.text.toLowerCase())) {
+      findings.push({ category: "evidence", severity: "major", title: "Reported result has no citation",
+        rationale: "This literature passage reports a numerical finding without a project citation in the paragraph.",
+        fix: "Link a source that supports the figure and check that its population and units match.", location: location(row) });
+    }
+  }
+  const byId = new Map(sources.map((source) => [source.id, source]));
+  for (const issue of auditCitations(document, sources.map(toAuditSource), doiChecks)) {
+    if (issue.kind === "unused") continue;
+    const saved = issue.source ? byId.get(issue.source.id) : undefined;
+    const retracted = issue.kind === "publication-status" && (saved?.publicationStatus?.openAlex?.retracted
+      || saved?.publicationStatus?.crossref?.notices.some(({ kind }) => kind === "retraction"));
+    const row = issue.location ? rows[issue.location.paragraph] : rows.find(({ sources }) => issue.source && sources.includes(issue.source.id));
+    findings.push({ category: "citations", severity: issue.severity === "needs-source" || retracted ? "critical" : "major",
+      title: issue.title, rationale: issue.detail, fix: issue.fix, ...(row ? { location: location(row) } : {}),
+      ...(issue.source ? { source: { id: issue.source.id, title: issue.source.title } } : {}) });
+  }
+  for (const claim of claims) {
+    const row = rows[claim.paragraph_no];
+    const span = readClaimSpan(document, { paragraph: claim.paragraph_no, from: claim.span_start, to: claim.span_end });
+    if (!row || !span || span.text !== claim.claim || !span.sources.includes(claim.source_id)) continue;
+    const status = claim.reviewer_status ?? claim.status;
+    if (status !== "unsupported" && status !== "partial") continue;
+    const source = byId.get(claim.source_id);
+    findings.push({ category: "evidence", severity: claim.reviewer_status === "unsupported" ? "critical" : "major",
+      title: status === "unsupported" ? "Claim needs supporting evidence" : "Evidence supports part of the claim",
+      rationale: claim.reviewer_note ?? claim.rationale, fix: "Revise the claim to the scope of the evidence or choose a source that supports it.",
+      location: location(row, claim.claim), ...(source ? { source: { id: source.id, title: source.title } } : {}) });
+  }
+  const overlap = internalOverlap(rows);
+  findings.push(...overlap.findings);
+  const unique = new Map<string, ReviewFinding>();
+  for (const finding of findings) {
+    const key = createHash("sha256").update(JSON.stringify(finding)).digest("hex");
+    unique.set(key, { ...finding, key });
+  }
+  const ordered = [...unique.values()].sort((a, b) => order[a.severity] - order[b.severity]
+    || (a.location?.paragraph ?? 0) - (b.location?.paragraph ?? 0) || a.key.localeCompare(b.key));
+  return { findings: ordered.slice(0, maxFindings), limited: ordered.length > maxFindings || overlap.limited || alignment.limited };
+}

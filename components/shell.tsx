@@ -4,7 +4,7 @@ import { BookOpen, ClipboardList, LayoutDashboard, LockKeyhole, PenLine, Search,
 import { projectPath } from "@/lib/workflow";
 import { SignOutForm } from "@/components/sign-out-form";
 
-export type WorkspaceView = "overview" | "literature" | "write" | "profile" | "search" | "notes" | "methods" | "data";
+export type WorkspaceView = "overview" | "literature" | "write" | "profile" | "search" | "notes" | "methods" | "data" | "review";
 
 function Brand({ stacked }: { stacked: boolean }) {
   return (
@@ -49,7 +49,7 @@ export function WorkspaceNav({ projectId, view }: { projectId: string; view: Wor
       <p className="nav-heading">Workspace</p>
       {items.map(({ id, label, Icon }) => (
         <Link key={id} href={projectPath(projectId, id === "overview" ? undefined : id)}
-          aria-current={view === id ? "page" : (view === "profile" && id === "overview") || (view === "notes" && id === "search")
+          aria-current={view === id ? "page" : (view === "profile" && id === "overview") || (view === "notes" && id === "search") || (view === "review" && id === "write")
             ? "location" : undefined}>
           <Icon size={20} aria-hidden="true" /><span>{label}</span>
         </Link>

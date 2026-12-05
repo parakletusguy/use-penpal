@@ -11,9 +11,10 @@ type Session = NonNullable<Awaited<ReturnType<typeof getSession>>>;
 const table = "research_claim_assessments";
 const columns = "id,source_id,draft_version,paragraph_no,span_start,span_end,claim,text_id,passage_no,evidence_access,status,rationale,excerpt,model,assessment_version,reviewer_status,reviewer_note,review_version,created_at";
 
-export async function listClaimAssessments(session: Session, projectId: string) {
-  const { data, error } = await session.client.from(table).select(columns).eq("project_id", projectId)
-    .eq("owner_id", session.id).order("created_at", { ascending: false }).order("id").limit(50);
+export async function listClaimAssessments(session: Session, projectId: string, { draftVersion, limit = 50 }: { draftVersion?: number; limit?: number } = {}) {
+  const query = session.client.from(table).select(columns).eq("project_id", projectId).eq("owner_id", session.id);
+  if (draftVersion !== undefined) query.eq("draft_version", draftVersion);
+  const { data, error } = await query.order("created_at", { ascending: false }).order("id").limit(limit);
   if (error) throw error;
   return data as ClaimAssessment[];
 }

@@ -111,9 +111,9 @@ function createCitationPresentation(options: Record<CitationStyle, Map<string, C
 type SaveState = "saved" | "changed" | "saving" | "offline" | "failed" | "conflict";
 
 export function Writing({ id, ownerId, title, document, version, initialCitationStyle = defaultCitationStyle, citationOptions, auditSources,
-  profileTopic, profileReviews, requestedSection, requestedAudit, suggestionsAvailable, abstractSourceIds }: {
+  profileTopic, profileReviews, requestedSection, requestedParagraph, requestedAudit, suggestionsAvailable, abstractSourceIds }: {
   id: string; ownerId: string; title: string; document: Draft; version: number;
-  profileTopic: string; profileReviews: string[]; requestedSection?: string; requestedAudit: boolean;
+  profileTopic: string; profileReviews: string[]; requestedSection?: string; requestedParagraph?: { paragraph: number; version: number }; requestedAudit: boolean;
   initialCitationStyle?: CitationStyle;
   citationOptions: Record<CitationStyle, CitationOption[]>;
   auditSources: AuditSource[];
@@ -488,13 +488,14 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
 
   const openRequestedLocation = useEffectEvent(() => {
     if (requestedAudit) openCitationAudit();
+    else if (requestedParagraph) jumpToSavedParagraph(requestedParagraph.paragraph, requestedParagraph.version);
     else if (requestedSection) goToSection(requestedSection);
   });
   useEffect(() => {
-    if (!editor || (!requestedSection && !requestedAudit)) return;
+    if (!editor || (!requestedSection && !requestedParagraph && !requestedAudit)) return;
     const frame = window.requestAnimationFrame(() => openRequestedLocation());
     return () => window.cancelAnimationFrame(frame);
-  }, [editor, requestedSection, requestedAudit]);
+  }, [editor, requestedSection, requestedParagraph, requestedAudit]);
 
   const filtered = citations.filter(({ title }) => title.toLowerCase().includes(filter.trim().toLowerCase()));
   const preview = filtered.find((item) => item.id === chosen);
@@ -548,6 +549,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
           <button className="button secondary" type="button" onClick={() => setExportVersion(savedRevision)}>
             <Download size={17} aria-hidden="true" />Export manuscript
           </button>
+          <Link className="button secondary" href={projectPath(id, "review")}><SearchCheck size={17} aria-hidden="true" />Review manuscript</Link>
         </div>
       </header>
       {profileReviews.length > 0 && <p className="notice warning profile-banner">
