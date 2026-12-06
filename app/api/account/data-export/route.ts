@@ -18,7 +18,7 @@ export async function GET(request: Request) {
     if (!session) return reply("Sign in again to download your data.", 401);
     const { data: { user }, error: authError } = await session.client.auth.getUser();
     if (authError || user?.id !== session.id) return reply("Sign in again to download your data.", 401);
-    const { data, error } = await writer().rpc("read_research_data_snapshot", {
+    const { data, error } = await writer().rpc("read_research_privacy_snapshot", {
       p_owner_id: session.id, p_project_id: id,
     });
     if (error) return unavailable();

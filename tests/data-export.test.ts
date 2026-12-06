@@ -8,7 +8,7 @@ import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import { unzipSync } from "fflate";
 import { packageDataExport, type DataSnapshotResult } from "../lib/data-export.ts";
 
-test("account and project export preserve originals and keep other researchers' data out", async (t) => {
+test("privacy exports and deletion receipts stay owner-scoped, preserve originals, and allow a safe deletion retry", async (t) => {
   const db = new PGlite({ extensions: { vector, pg_trgm } });
   t.after(() => db.close());
   await db.exec(`create role anon; create role authenticated; create role service_role bypassrls;
@@ -73,4 +73,49 @@ test("account and project export preserve originals and keep other researchers' 
   assert.equal(project.data.account, null);
   assert.deepEqual(project.data.projects.map(({ project }) => project.id), [trashed]);
   assert.deepEqual(project.files.map(({ id }) => id), [fileId]);
+
+  const deletionId = uuid(10);
+  const requestDeletion = async (accountId: string, projectId: string, operationId = deletionId) => (await db.query<{ id: string | null }>(
+    "select public.request_research_project_deletion($1,$2,$3) as id", [accountId, projectId, operationId])).rows[0].id;
+  const processDeletion = async (accountId: string) => (await db.query<{ status: string }>(
+    "select public.process_research_project_deletion($1,$2) as status", [accountId, deletionId])).rows[0].status;
+  assert.equal(await requestDeletion(owner, foreign), null);
+  assert.equal(await requestDeletion(owner, trashed), deletionId);
+  assert.equal(await requestDeletion(owner, trashed, uuid(11)), deletionId);
+  assert.equal(await processDeletion(other), "not-found");
+  await db.exec("reset role");
+  await db.exec("create table block_deletion (project uuid references public.research_projects(id))");
+  await db.query("insert into block_deletion values($1)", [trashed]);
+  await db.exec("set role service_role");
+  assert.equal(await processDeletion(owner), "failed");
+  const unremoved = await snapshot(owner, trashed);
+  assert.equal(unremoved.status, "ready");
+  if (unremoved.status !== "ready") throw new Error("Failed removal must preserve the archive");
+  assert.equal(unremoved.files.length, 1);
+  await db.exec("reset role");
+  await db.exec("drop table block_deletion");
+  await db.exec("set role service_role");
+  assert.equal(await processDeletion(owner), "completed");
+  assert.equal(await processDeletion(owner), "completed");
+  assert.equal(await requestDeletion(owner, trashed), deletionId);
+  assert.deepEqual(await snapshot(owner, trashed), { status: "not-found" });
+  assert.equal((await snapshot(other, foreign)).status, "ready");
+  assert.equal((await db.query("select id from public.research_manuscript_imports where id=$1", [fileId])).rows.length, 0);
+  assert.equal((await db.query("select id from public.research_project_notes where id=$1", [draftId])).rows.length, 0);
+
+  await db.query("insert into public.research_feedback(owner_id,id,message) values ($1,$3,'My feedback'),($2,$3,'Private feedback')",
+    [owner,other,uuid(12)]);
+  const withPrivacy = (await db.query<{ export: DataSnapshotResult }>(
+    "select public.read_research_privacy_snapshot($1,null) as export", [owner])).rows[0].export;
+  if (withPrivacy.status !== "ready") throw new Error("Expected account archive with privacy history");
+  const privacy = withPrivacy.data.account?.privacy as { feedback: { message: string }[]; projectDeletionRequests: { id: string }[] };
+  assert.deepEqual(privacy.feedback.map(({ message }) => message), ["My feedback"]);
+  assert.deepEqual(privacy.projectDeletionRequests.map(({ id }) => id), [deletionId]);
+  await db.exec("set role authenticated");
+  await assert.rejects(() => processDeletion(owner), /permission denied/);
+  await assert.rejects(() => db.query("select message from public.research_feedback"), /permission denied/);
+  await db.query("select set_config('request.jwt.claim.sub',$1,false)", [other]);
+  assert.equal((await db.query("select id from public.research_project_deletion_requests")).rows.length, 0);
+  await db.query("select set_config('request.jwt.claim.sub',$1,false)", [owner]);
+  assert.deepEqual((await db.query("select id from public.research_project_deletion_requests")).rows, [{ id: deletionId }]);
 });
