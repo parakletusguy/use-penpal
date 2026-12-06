@@ -122,6 +122,8 @@ The report reads activity from consent through the cohort close or report time, 
 
 `npm test` exercises provider metadata and citation formatting, tracking of citation IDs, and owner isolation using the migration in embedded Postgres. Run `npm run lint`, `npm run typecheck`, and `npm run build` for application checks.
 
+For academic release evaluation, see the [200-task matrix and scoring guide](evals/README.md). The scorer reports coverage and the PRD quality gates from held-out reviewer records.
+
 ## Discovery jobs API
 
 - `POST /api/projects/{id}/discovery` accepts a client-generated job UUID and a `search` payload with the same fields as the existing Discover request. Repeating the UUID with the same project and search returns the existing job.
