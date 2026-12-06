@@ -9,10 +9,12 @@ import { ProjectNotes } from "@/components/project-notes";
 import { ProjectSearchPanel } from "@/components/project-search-panel";
 import { MethodsPlanEditor } from "@/components/methods-workspace";
 import { DatasetWorkspace } from "@/components/dataset-workspace";
+import { JournalMatching } from "@/components/journal-match";
 import { ManuscriptReview } from "@/components/manuscript-review";
 import { formatCitationStyles } from "@/lib/citations";
 import { toAuditSource } from "@/lib/citation-audit";
 import { readEvidencePassage } from "@/lib/evidence";
+import { initialJournalKeywords, savedManuscriptAbstract } from "@/lib/journal-match";
 import { readGuideSources } from "@/lib/manuscript-imports";
 import { readMethodsWorkspace } from "@/lib/methods-revisions";
 import { resolveMethodsQuotes } from "@/lib/methods-quotations";
@@ -27,7 +29,7 @@ type Props = {
   params: Promise<{ id: string }>;
   searchParams: Promise<{
     view?: string; source?: string; text?: string; passage?: string; section?: string; review?: string;
-    note?: string; notePage?: string; new?: string; paragraph?: string; reviewVersion?: string;
+    note?: string; notePage?: string; new?: string; paragraph?: string; reviewVersion?: string; tab?: string;
   }>;
 };
 
@@ -37,7 +39,8 @@ export default async function Workspace({ params, searchParams }: Props) {
   const [{ id }, search, session] = await Promise.all([params, searchParams, requireSession()]);
   if (!projectIdSchema.safeParse(id).success) notFound();
   const view: WorkspaceView = workspaceViews.find((value) => value === search.view) ?? "overview";
-  const showsProfile = view === "profile" || view === "write" || view === "overview";
+  const journalTab = view === "review" && search.tab === "journals";
+  const showsProfile = view === "profile" || view === "write" || view === "overview" || journalTab;
   const [project, sources, savedProfile, reviews] = await Promise.all([
     getProject(session, id), view === "profile" || view === "search" || view === "data" || view === "review" ? Promise.resolve([]) : listSources(session, id),
     showsProfile ? readProfileRevision(session, id) : Promise.resolve(null),
@@ -51,6 +54,7 @@ export default async function Workspace({ params, searchParams }: Props) {
     ? await readGuideSources(session, id, (profile.profile.citedRules ?? []).map(({ sourceId }) => sourceId)) : [];
   const pending = pendingProfileReviews(reviews);
   const manuscript = showsProfile || view === "notes" ? withPathwayOutline(project.draft, project.pathway, project.mode) : null;
+  const journalContext = journalTab && manuscript ? { title: project.title, topic: profile.profile.topic, abstract: savedManuscriptAbstract(manuscript) } : null;
   const currentPathway = pathways.find((item) => item.id === project.pathway) ?? pathways[0];
   const sourceId = projectIdSchema.safeParse(search.source);
   const listed = sources.find((item) => item.id === search.source);
@@ -97,7 +101,15 @@ export default async function Workspace({ params, searchParams }: Props) {
               citationOptions={formatCitationStyles(sources)} auditSources={sources.map(toAuditSource)} />
             : view === "search" ? <ProjectSearchPanel key={id} projectId={id} />
             : view === "data" ? <DatasetWorkspace key={id} projectId={id} />
-            : view === "review" ? <ManuscriptReview key={id} projectId={id} />
+            : view === "review" ? <>
+              <nav className="review-nav" aria-label="Manuscript review views">
+                <Link className="button secondary" href={projectPath(id, "review")} aria-current={!journalTab ? "page" : undefined}>Review findings</Link>
+                <Link className="button secondary" href={projectPath(id, "review") + "&tab=journals"} aria-current={journalTab ? "page" : undefined}>Journal match</Link>
+              </nav>
+              {journalContext ? <JournalMatching key={id + ":" + project.draft_version} projectId={id} title={project.title}
+                version={project.draft_version} keywords={initialJournalKeywords(journalContext)} hasAbstract={Boolean(journalContext.abstract)} />
+                : <ManuscriptReview key={id} projectId={id} />}
+            </>
             : view === "methods" && methods ? <MethodsPlanEditor key={id} projectId={id}
               initial={methods} initialQuotes={methodsQuotes} sources={sources.map(({ id, title }) => ({ id, title }))} />
             : view === "notes" && manuscript ? <ProjectNotes session={session} projectId={id} outline={outlineOf(manuscript)}
