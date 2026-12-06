@@ -1,8 +1,10 @@
 import Link from "next/link";
+import { AccountDeletionControl } from "@/components/account-deletion";
 import { AccountDataExport } from "@/components/account-data-export";
 import { PrivateFeedback, ProjectDeletion } from "@/components/privacy-requests";
 import { AppHeader } from "@/components/shell";
 import { readDeletionReceipts } from "@/lib/privacy-requests";
+import { accountDeletionEnabled } from "@/lib/account-deletion";
 import { requireSession } from "@/lib/supabase";
 
 async function listExportProjects({ client, id }: Awaited<ReturnType<typeof requireSession>>) {
@@ -32,6 +34,7 @@ export default async function PrivacySettings() {
       </header>
       <AccountDataExport projects={projects} />
       <ProjectDeletion projects={projects} initialReceipts={receipts} />
+      {accountDeletionEnabled() && <AccountDeletionControl />}
       <PrivateFeedback />
     </main>
   </>;

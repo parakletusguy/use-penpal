@@ -42,8 +42,6 @@ export async function POST(request: Request) {
   try {
     const session = await getSession();
     if (!session) return signedOut();
-    const { data: { user }, error: authError } = await session.client.auth.getUser();
-    if (authError || user?.id !== session.id) return signedOut();
     const bytes = await readBoundedUpload(request, 16_000);
     if (!bytes) return reply({ error: "The request exceeds the supported size." }, 413);
     let payload: unknown;

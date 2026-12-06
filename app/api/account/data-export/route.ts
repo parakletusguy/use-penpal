@@ -16,8 +16,6 @@ export async function GET(request: Request) {
   try {
     const session = await getSession();
     if (!session) return reply("Sign in again to download your data.", 401);
-    const { data: { user }, error: authError } = await session.client.auth.getUser();
-    if (authError || user?.id !== session.id) return reply("Sign in again to download your data.", 401);
     const { data, error } = await writer().rpc("read_research_privacy_snapshot", {
       p_owner_id: session.id, p_project_id: id,
     });
@@ -28,7 +26,7 @@ export async function GET(request: Request) {
       ? "This project exceeds the interactive export limit."
       : "This account exceeds the interactive export limit. Try exporting individual projects.", 413);
     if (snapshot?.status !== "ready") return unavailable();
-    const archive = packageDataExport(snapshot, user.email ?? "");
+    const archive = packageDataExport(snapshot, session.email);
     const name = id ? `penpal-project-${id}.zip` : "penpal-account-data.zip";
     return new Response(streamExport(archive), { headers: {
       ...headers, "Content-Type": "application/zip", "Content-Disposition": `attachment; filename="${name}"`,

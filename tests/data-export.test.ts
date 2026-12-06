@@ -8,7 +8,7 @@ import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import { unzipSync } from "fflate";
 import { packageDataExport, type DataSnapshotResult } from "../lib/data-export.ts";
 
-test("privacy exports and deletion receipts stay owner-scoped, preserve originals, and allow a safe deletion retry", async (t) => {
+test("privacy exports and project and account deletions preserve isolation, receipts, and safe retries", async (t) => {
   const db = new PGlite({ extensions: { vector, pg_trgm } });
   t.after(() => db.close());
   await db.exec(`create role anon; create role authenticated; create role service_role bypassrls;
@@ -118,4 +118,38 @@ test("privacy exports and deletion receipts stay owner-scoped, preserve original
   assert.equal((await db.query("select id from public.research_project_deletion_requests")).rows.length, 0);
   await db.query("select set_config('request.jwt.claim.sub',$1,false)", [owner]);
   assert.deepEqual((await db.query("select id from public.research_project_deletion_requests")).rows, [{ id: deletionId }]);
+
+  const receiptHash = digest(Buffer.from("test-only receipt"));
+  const claim = async (hash: string, attempt: string) => (await db.query<{ owner: string | null }>(
+    "select public.claim_research_account_deletion($1,$2) as owner", [hash, attempt])).rows[0].owner;
+  const finish = async (attempt: string, completed: boolean) => (await db.query<{ recorded: boolean }>(
+    "select public.finish_research_account_deletion($1,$2,$3) as recorded", [receiptHash, attempt, completed])).rows[0].recorded;
+  await assert.rejects(() => claim(receiptHash, uuid(13)), /permission denied/);
+  await assert.rejects(() => db.query("select * from public.research_account_deletions"), /permission denied/);
+  await db.exec("set role service_role");
+  await db.query("insert into public.research_account_deletions(receipt_hash,pending_owner_id) values ($1,$2)", [receiptHash,owner]);
+  assert.equal(await claim("f".repeat(64), uuid(13)), null);
+  assert.equal(await claim(receiptHash, uuid(13)), owner);
+  assert.equal(await claim(receiptHash, uuid(14)), null);
+  await db.query("update public.research_account_deletions set leased_until=clock_timestamp()-interval '1 second' where receipt_hash=$1", [receiptHash]);
+  assert.equal(await claim(receiptHash, uuid(14)), owner);
+  assert.equal(await finish(uuid(13), true), false);
+  assert.equal(await finish(uuid(14), false), true);
+  assert.equal(await claim(receiptHash, uuid(15)), owner);
+
+  // Simulate the hard delete performed by Supabase Auth with the actual application foreign keys in place.
+  await db.exec("reset role");
+  await db.query("delete from auth.users where id=$1", [owner]);
+  await db.exec("set role service_role");
+  assert.equal(await finish(uuid(15), true), true);
+  const { rows: [completed] } = await db.query<{ pending_owner_id: string | null; completed_at: string | null }>(
+    "select pending_owner_id,completed_at from public.research_account_deletions where receipt_hash=$1", [receiptHash]);
+  assert.equal(completed.pending_owner_id, null);
+  assert.ok(completed.completed_at);
+  assert.equal(await claim(receiptHash, uuid(16)), null);
+  assert.deepEqual(await snapshot(owner, active), { status: "not-found" });
+  assert.equal((await snapshot(other, foreign)).status, "ready");
+  for (const table of ["research_datasets", "research_feedback", "research_project_deletion_requests"]) {
+    assert.equal((await db.query(`select owner_id from public.${table} where owner_id=$1`, [owner])).rows.length, 0);
+  }
 });
