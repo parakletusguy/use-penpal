@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { AppHeader } from "@/components/shell";
 import { readAccountUsage } from "@/lib/account-usage";
+import { hasBillingSubscription } from "@/lib/billing";
 import { discoveryAttemptLimit } from "@/lib/discovery-search";
 import { pilotEnabled, readPilotEnrollment } from "@/lib/pilot";
 import { requireSession } from "@/lib/supabase";
@@ -25,9 +26,10 @@ function QuotaWindow({ title, usage }: { title: string; usage: UsageWindow }) {
 
 export default async function AccountSettings() {
   const session = await requireSession();
-  const [usage, pilot] = await Promise.all([
+  const [usage, pilot, hasBilling] = await Promise.all([
     readAccountUsage(session.id).catch(() => null),
     readPilotEnrollment(session.id).catch(() => null),
+    hasBillingSubscription(session.id).catch(() => false),
   ]);
   const discoveryLimit = discoveryAttemptLimit();
   const usedFraction = ({ limit, reported, reserved, unconfirmed }: UsageWindow) => (reported + reserved + unconfirmed) / limit;
@@ -39,6 +41,7 @@ export default async function AccountSettings() {
         <div><h1>Plan and usage</h1><p>{session.email}</p></div>
         <div className="heading-actions">
           <Link className="button secondary" href="/app/settings/privacy">Data and privacy</Link>
+          {hasBilling && <Link className="button secondary" href="/app/settings/billing">Billing</Link>}
           {pilot && (pilotEnabled() || pilot.consentedAt) && <Link className="button secondary" href="/app/settings/pilot">TRCA pilot</Link>}
           <Link className="button secondary" href="/app">Your projects</Link>
         </div>
@@ -46,7 +49,7 @@ export default async function AccountSettings() {
       {usage ? <>
         <section className="panel detail-panel form-stack" aria-labelledby="plan-title">
           <div><h2 id="plan-title">{planNames[usage.plan]}</h2>
-            {usage.expiresAt && <p>Access ends <time dateTime={usage.expiresAt}>{date.format(new Date(usage.expiresAt))} UTC</time>. Free access resumes after expiry.</p>}
+            {usage.expiresAt && <p>Current access ends <time dateTime={usage.expiresAt}>{date.format(new Date(usage.expiresAt))} UTC</time>.</p>}
           </div>
           <p>Paid checkout is unavailable.</p>
         </section>
