@@ -9,7 +9,7 @@ export default async function Login({ searchParams }: { searchParams: Promise<{ 
   return (
     <>
       <AppHeader />
-      <main className="login-wrap">
+      <main id="main-content" tabIndex={-1} className="login-wrap">
         <section className="panel login-card">
           <header className="page-heading">
             <h1>Sign in to PenPal</h1>

@@ -37,7 +37,7 @@ export function SignInForm() {
   return (
     <form key="email" className="form-stack" action={submit}>
       <label className="field">Email address
-        <input name="email" type="email" inputMode="email" autoComplete="email" required autoFocus />
+        <input name="email" type="email" inputMode="email" autoComplete="email" required />
       </label>
       {state && <p className="notice warning" role="status">{state.message}</p>}
       <button className="button primary" type="submit" disabled={pending}>

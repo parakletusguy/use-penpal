@@ -10,7 +10,7 @@ export default async function NewProject() {
   return (
     <>
       <AppHeader email={email} />
-      <main className="setup-wrap">
+      <main id="main-content" tabIndex={-1} className="setup-wrap">
         <Link href="/app" className="inline-link"><ArrowLeft size={17} aria-hidden="true" />Projects</Link>
         <ProjectForm id={randomUUID()} />
       </main>

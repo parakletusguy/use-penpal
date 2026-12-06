@@ -77,7 +77,7 @@ export default async function Workspace({ params, searchParams }: Props) {
           search: "Search", notes: "Project notes", methods: "Methods", data: "Data", review: "Manuscript review" }[view]} />
       <div className="workspace">
         <WorkspaceNav projectId={id} view={view} />
-        <main className="workspace-main">
+        <main id="main-content" tabIndex={-1} className="workspace-main">
           {view === "literature" ? <>
             {pending.some(({ area }) => area === "citations") && <p className="notice warning profile-banner">
               Research profile changes flagged citations and claims for review.{" "}

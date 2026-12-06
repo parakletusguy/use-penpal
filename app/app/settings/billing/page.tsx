@@ -8,7 +8,7 @@ export default async function BillingSettings() {
   const billing = await readAccountBilling(session.id).catch(() => undefined);
   return <>
     <AppHeader email={session.email} />
-    <main className="dashboard form-stack usage-settings">
+    <main id="main-content" tabIndex={-1} className="dashboard form-stack usage-settings">
       <header className="page-heading heading-actions">
         <div><h1>Billing</h1><p>Check your subscription and download payment records.</p></div>
         <Link className="button secondary" href="/app/settings">Plan and usage</Link>

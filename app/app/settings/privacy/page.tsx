@@ -27,7 +27,7 @@ export default async function PrivacySettings() {
   ]);
   return <>
     <AppHeader email={session.email} />
-    <main className="dashboard form-stack usage-settings">
+    <main id="main-content" tabIndex={-1} className="dashboard form-stack usage-settings">
       <header className="page-heading heading-actions">
         <div><h1>Data and privacy</h1><p>Download your data, manage project deletion, or send feedback.</p></div>
         <Link className="button secondary" href="/app/settings">Plan and usage</Link>

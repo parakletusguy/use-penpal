@@ -13,7 +13,7 @@ export default async function Projects({ searchParams }: { searchParams: Promise
   return (
     <>
       <AppHeader email={session.email} />
-      <main className="dashboard">
+      <main id="main-content" tabIndex={-1} className="dashboard">
         <header className="page-heading heading-actions">
           <div><h1>Your projects</h1><p>Open a private project to find sources or continue writing.</p></div>
           <Link className="button primary" href="/app/new"><Plus size={18} aria-hidden="true" />New project</Link>

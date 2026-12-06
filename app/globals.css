@@ -38,6 +38,19 @@ p { overflow-wrap: anywhere; }
 ::selection { background: #c1e7e2; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 
+.skip-link {
+  position: fixed;
+  z-index: 20;
+  inset-block-start: .75rem;
+  inset-inline-start: .75rem;
+  max-inline-size: calc(100% - 1.5rem);
+  padding: .6rem .85rem;
+  border-radius: .45rem;
+  background: var(--surface);
+  font-weight: 650;
+}
+.skip-link:not(:focus) { clip-path: inset(50%); }
+
 .topbar {
   min-height: 4rem;
   display: flex;

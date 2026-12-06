@@ -7,7 +7,7 @@ export const metadata: Metadata = { title: "Account deletion status · PenPal", 
 export default function DeletionStatusPage() {
   return <>
     <AppHeader title="Privacy" section="Account deletion" />
-    <main className="dashboard form-stack usage-settings">
+    <main id="main-content" tabIndex={-1} className="dashboard form-stack usage-settings">
       <header className="page-heading"><h1>Account deletion status</h1></header>
       <AccountDeletionStatus />
     </main>

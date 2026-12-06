@@ -23,14 +23,17 @@ function Brand({ stacked }: { stacked: boolean }) {
 
 export function AppHeader({ email, title, section }: { email?: string; title?: string; section?: string }) {
   return (
-    <header className="topbar">
-      <Brand stacked={email === undefined} />
-      <nav className="crumbs" aria-label="Current location">
-        {title ? <><span>{title}</span><span className="crumb-section" aria-current="page">{section}</span></>
-          : <span aria-current="page">Projects</span>}
-      </nav>
-      {email !== undefined && <SignOutForm email={email} />}
-    </header>
+    <>
+      <a className="skip-link" href="#main-content">Skip to main content</a>
+      <header className="topbar">
+        <Brand stacked={email === undefined} />
+        <nav className="crumbs" aria-label="Current location">
+          {title ? <><span>{title}</span><span className="crumb-section" aria-current="page">{section}</span></>
+            : <span aria-current="page">Projects</span>}
+        </nav>
+        {email !== undefined && <SignOutForm email={email} />}
+      </header>
+    </>
   );
 }
 

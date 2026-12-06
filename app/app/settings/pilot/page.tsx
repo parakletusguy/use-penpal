@@ -9,7 +9,7 @@ export default async function PilotSettings() {
   const enrollment = await readPilotEnrollment(session.id).catch(() => undefined);
   return <>
     <AppHeader email={session.email} />
-    <main className="dashboard form-stack usage-settings">
+    <main id="main-content" tabIndex={-1} className="dashboard form-stack usage-settings">
       <header className="page-heading heading-actions">
         <div><h1>TRCA pilot</h1><p>Try the literature and citation workflow and share your experience.</p></div>
         <Link className="button secondary" href="/app/settings">Plan and usage</Link>

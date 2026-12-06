@@ -36,7 +36,7 @@ export default async function AccountSettings() {
   const maxUse = usage ? Math.max(usedFraction(usage.day), usedFraction(usage.month)) : 0;
   return <>
     <AppHeader email={session.email} />
-    <main className="dashboard form-stack usage-settings">
+    <main id="main-content" tabIndex={-1} className="dashboard form-stack usage-settings">
       <header className="page-heading heading-actions">
         <div><h1>Plan and usage</h1><p>{session.email}</p></div>
         <div className="heading-actions">
