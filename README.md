@@ -98,6 +98,22 @@ When `OPENAI_API_KEY` is configured, a matrix editor can ask Etta to suggest a v
 
 To enable **Include matches by meaning** in a development environment, configure the server-only `OPENAI_API_KEY` and apply the pgvector migration. Each opted-in search sends its query and up to 24 passages that still need embeddings to OpenAI. The project keeps those embeddings for later searches and deletes them with their passages. Keyword results remain available when meaning search fails or its allowance is reached. The current semantic search allowance is 60 attempts per account per UTC day, with 10 seconds between attempts.
 
+## TRCA closed pilot
+
+On the approved pilot environment, provision each invitation in `research_pilot_enrollments` with the participant’s Auth user ID, the cohort `trca-january` or `trca-february`, and the agreed opening and closing timestamps. Keep entitlement grants separate. Enable `PENPAL_PILOT_ENABLED=1` to allow invited researchers to join through **Plan and usage → TRCA pilot** and rate Etta after a literature search returns results. An existing participant can withdraw after a pause or the cohort’s close. Their activity and rating are excluded from future reports, and account exports include their consent record.
+
+Run `select public.summarize_research_pilot('trca-january');` from the authorised database console for one cohort or pass `null` for both. The server returns aggregate counts from existing saved actions.
+
+| Measure | Counted activity |
+| --- | --- |
+| Seven-day activation | Eligible participants have a full seven observed days. An activated participant created one project, saved a source, and completed a literature search with results in that same project within seven days of consent. |
+| Evidence use | Of projects with a literature search that returned results, count those with a saved source-text excerpt or attachment during the observation period. |
+| Fourteen-day return | Eligible activated participants have a full fourteen observed days after activation. A return is a literature search with results, a saved source or source text, or a saved draft revision between 24 hours and fourteen days after activation. |
+| Satisfaction | Count optional ratings and how many are four or five. One response per participant counts. |
+| Usage | Report successful literature tasks and provider-reported token units separately. Use approved provider charges and workflow completion records to calculate cost per workflow during the pilot. |
+
+The report reads activity from consent through the cohort close or report time, whichever comes first. Deleting an underlying record removes it from subsequent reports. Record the report time, cohort and denominators alongside the observed task results and retention approvals in the release evidence.
+
 ## Verify
 
 `npm test` exercises provider metadata and citation formatting, tracking of citation IDs, and owner isolation using the migration in embedded Postgres. Run `npm run lint`, `npm run typecheck`, and `npm run build` for application checks.

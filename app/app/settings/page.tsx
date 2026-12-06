@@ -2,6 +2,7 @@ import Link from "next/link";
 import { AppHeader } from "@/components/shell";
 import { readAccountUsage } from "@/lib/account-usage";
 import { discoveryAttemptLimit } from "@/lib/discovery-search";
+import { pilotEnabled, readPilotEnrollment } from "@/lib/pilot";
 import { requireSession } from "@/lib/supabase";
 
 const number = new Intl.NumberFormat("en");
@@ -24,7 +25,10 @@ function QuotaWindow({ title, usage }: { title: string; usage: UsageWindow }) {
 
 export default async function AccountSettings() {
   const session = await requireSession();
-  const usage = await readAccountUsage(session.id).catch(() => null);
+  const [usage, pilot] = await Promise.all([
+    readAccountUsage(session.id).catch(() => null),
+    readPilotEnrollment(session.id).catch(() => null),
+  ]);
   const discoveryLimit = discoveryAttemptLimit();
   const usedFraction = ({ limit, reported, reserved, unconfirmed }: UsageWindow) => (reported + reserved + unconfirmed) / limit;
   const maxUse = usage ? Math.max(usedFraction(usage.day), usedFraction(usage.month)) : 0;
@@ -35,6 +39,7 @@ export default async function AccountSettings() {
         <div><h1>Plan and usage</h1><p>{session.email}</p></div>
         <div className="heading-actions">
           <Link className="button secondary" href="/app/settings/privacy">Data and privacy</Link>
+          {pilot && (pilotEnabled() || pilot.consentedAt) && <Link className="button secondary" href="/app/settings/pilot">TRCA pilot</Link>}
           <Link className="button secondary" href="/app">Your projects</Link>
         </div>
       </header>
