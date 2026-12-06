@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Bookmark, BookOpen, ChevronDown, ExternalLink, Info, Plus, Search } from "lucide-react";
 import { projectRequest } from "@/lib/api-client";
 import { projectPath, type DiscoveryRecord, type DuplicateReview, type EvidencePassage,
@@ -23,6 +23,7 @@ const metadata = (source: DiscoveryRecord) => [
 
 const retrievalDate = (value: string) =>
   new Date(value).toLocaleDateString("en-GB", { dateStyle: "medium", timeZone: "UTC" });
+const resultKey = (source: DiscoveryRecord) => "id" in source ? String(source.id) : source.doi ?? source.workId;
 
 function selectOptions(label: string, options: [string, string][], value: string, onChange: (value: string) => void) {
   return <label className="filter">
@@ -57,8 +58,21 @@ export function Literature({ projectId, title, initialSources, initialSource, in
   const [sourceError, setSourceError] = useState("");
   const saveBusy = useRef(false);
   const sourceHeading = useRef<HTMLHeadingElement>(null);
+  const listHeading = useRef<HTMLHeadingElement>(null);
+  const resultControlPrefix = useId();
+  const reviewOpener = useRef<string | null>(null);
+  const restoreListFocus = useRef(false);
 
-  useEffect(() => { sourceHeading.current?.focus({ preventScroll: true }); }, [selected]);
+  useEffect(() => {
+    if (selected) {
+      sourceHeading.current?.focus({ preventScroll: true });
+    } else if (restoreListFocus.current) {
+      restoreListFocus.current = false;
+      const opener = reviewOpener.current ? document.getElementById(reviewOpener.current) : null;
+      reviewOpener.current = null;
+      (opener ?? listHeading.current)?.focus();
+    }
+  }, [selected]);
 
   const starting = action?.kind === "start";
   const retrying = action?.kind === "retry";
@@ -132,7 +146,11 @@ export function Literature({ projectId, title, initialSources, initialSource, in
     const date = retrievalDate(entry.retrievedAt);
     return (
       <section>
-        <button className="text-button inline-link" onClick={() => { setSelected(null); setLinkedPassage(undefined); }} disabled={saving}>
+        <button className="text-button inline-link" type="button" onClick={() => {
+          restoreListFocus.current = true;
+          setSelected(null);
+          setLinkedPassage(undefined);
+        }} disabled={saving}>
           <ArrowLeft size={17} aria-hidden="true" />{tab === "find" ? "Search results" : tab === "evidence" ? "Find evidence" : "Saved sources"}
         </button>
         <header className="page-heading heading-actions source-heading">
@@ -221,7 +239,7 @@ export function Literature({ projectId, title, initialSources, initialSource, in
   return (
     <section>
       <header className="page-heading">
-        <h1>{tab === "matrix" ? "Literature matrix" : tab === "evidence" ? "Find evidence" : "Find literature"}</h1>
+        <h1 ref={listHeading} tabIndex={-1}>{tab === "matrix" ? "Literature matrix" : tab === "evidence" ? "Find evidence" : "Find literature"}</h1>
         <p>{tab === "matrix" ? "Compare study details across your saved sources." : tab === "evidence" ?
           "Search the text attached to this project’s saved sources." : "Search scholarly records for this project."}</p>
       </header>
@@ -328,7 +346,7 @@ export function Literature({ projectId, title, initialSources, initialSource, in
               </p>
               <ul>
                 {sourceList.map((source) => (
-                  <li className="panel source-card" key={"id" in source ? String(source.id) : source.doi ?? source.workId}>
+                  <li className="panel source-card" key={resultKey(source)}>
                     <span className="tile-icon"><BookOpen aria-hidden="true" size={20} /></span>
                     <div><h2>{source.title}</h2><p>{metadata(source)}</p>
                       <div className="badges"><AccessBadge abstract={source.abstract} />
@@ -339,7 +357,11 @@ export function Literature({ projectId, title, initialSources, initialSource, in
                           "verification" in source && <VerificationBadge status={(source as SavedSource).verification} />}
                       </div>
                     </div>
-                    <button className="button secondary" type="button" onClick={() => review(source)}>
+                    <button className="button secondary" type="button" id={resultControlPrefix + "-" + resultKey(source)}
+                      aria-label={`Review source ${source.title}`} onClick={(event) => {
+                        reviewOpener.current = event.currentTarget.id;
+                        review(source);
+                      }}>
                       Review source <ArrowRight aria-hidden="true" size={16} />
                     </button>
                   </li>
