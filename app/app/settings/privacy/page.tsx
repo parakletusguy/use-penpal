@@ -1,0 +1,31 @@
+import Link from "next/link";
+import { AccountDataExport } from "@/components/account-data-export";
+import { AppHeader } from "@/components/shell";
+import { requireSession } from "@/lib/supabase";
+
+async function listExportProjects({ client, id }: Awaited<ReturnType<typeof requireSession>>) {
+  const projects: Array<{ id: string; title: string; lifecycle: string }> = [];
+  const pageSize = 200;
+  for (let start = 0; ; start += pageSize) {
+    const { data, error } = await client.from("research_projects").select("id,title,lifecycle")
+      .eq("owner_id", id).order("title").order("id").range(start, start + pageSize - 1);
+    if (error) throw error;
+    projects.push(...data);
+    if (data.length < pageSize) return projects;
+  }
+}
+
+export default async function PrivacySettings() {
+  const session = await requireSession();
+  const projects = await listExportProjects(session).catch(() => null);
+  return <>
+    <AppHeader email={session.email} />
+    <main className="dashboard form-stack usage-settings">
+      <header className="page-heading heading-actions">
+        <div><h1>Data and privacy</h1><p>Download a copy of your research data.</p></div>
+        <Link className="button secondary" href="/app/settings">Plan and usage</Link>
+      </header>
+      <AccountDataExport projects={projects} />
+    </main>
+  </>;
+}

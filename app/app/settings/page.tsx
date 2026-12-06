@@ -33,7 +33,10 @@ export default async function AccountSettings() {
     <main className="dashboard form-stack usage-settings">
       <header className="page-heading heading-actions">
         <div><h1>Plan and usage</h1><p>{session.email}</p></div>
-        <Link className="button secondary" href="/app">Your projects</Link>
+        <div className="heading-actions">
+          <Link className="button secondary" href="/app/settings/privacy">Data and privacy</Link>
+          <Link className="button secondary" href="/app">Your projects</Link>
+        </div>
       </header>
       {usage ? <>
         <section className="panel detail-panel form-stack" aria-labelledby="plan-title">
