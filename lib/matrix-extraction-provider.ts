@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { MatrixField } from "./matrix-fields.ts";
+import type { ModelUsageGuard } from "./model-budget.ts";
 import { requestStructuredEvidence } from "./openai-structured.ts";
 
 const purpose: Record<MatrixField, string> = {
@@ -17,7 +18,7 @@ const selection = z.strictObject({
   quote: z.string().trim().min(1).max(400).nullable(),
 });
 
-export async function extractMatrixQuote(key: string, field: MatrixField, passages: string[], signal: AbortSignal) {
+export async function extractMatrixQuote(key: string, field: MatrixField, passages: string[], signal: AbortSignal, guard?: ModelUsageGuard) {
   const { value, tokens } = await requestStructuredEvidence(key, signal, {
     name: "matrix_excerpt",
     maxTokens: 400,
@@ -32,7 +33,7 @@ export async function extractMatrixQuote(key: string, field: MatrixField, passag
       type: "object", additionalProperties: false, required: ["passage", "quote"],
       properties: { passage: { type: ["integer", "null"] }, quote: { type: ["string", "null"] } },
     },
-  });
+  }, guard);
   const answer = selection.parse(value);
   if (answer.passage === null && answer.quote === null) return { excerpt: null, tokens };
   if (answer.passage === null || !answer.quote || !passages[answer.passage - 1]?.includes(answer.quote)) {

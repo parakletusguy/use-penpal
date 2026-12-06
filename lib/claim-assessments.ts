@@ -1,4 +1,6 @@
 import "server-only";
+import { modelBudget } from "@/lib/account-usage";
+import { ModelBudgetExceeded } from "@/lib/model-budget";
 import { assessClaimEvidence } from "@/lib/claim-provider";
 import { claimAssessmentVersion, readClaimSpan, type ClaimAssessment, type ClaimAssessmentInput, type ClaimReviewInput } from "@/lib/claims";
 import { readEvidencePassage } from "@/lib/evidence";
@@ -63,19 +65,17 @@ export async function checkClaim(session: Session, projectId: string, input: Cla
     const key = process.env.OPENAI_API_KEY;
     if (!key) return "unavailable" as const;
     signal.throwIfAborted();
-    const reserved = await writer().rpc("reserve_research_evidence_search", { p_owner_id: session.id });
-    if (reserved.error) throw reserved.error;
-    if (reserved.data !== true) return "limited" as const;
     const started = performance.now();
     try {
-      const result = await assessClaimEvidence(key, claim.text, body, access, signal);
+      const result = await assessClaimEvidence(key, claim.text, body, access, signal, modelBudget(session.id, "claim-check", signal));
       assessment = { status: result.status, rationale: result.rationale, excerpt: result.excerpt, model: evidenceWritingModel };
       console.info({ event: "etta.claim.assess", version: 1, model: evidenceWritingModel, outcome: result.status,
         tokens: result.tokens, elapsedMs: Math.round(performance.now() - started) });
-    } catch {
-      console.info({ event: "etta.claim.assess", version: 1, model: evidenceWritingModel, outcome: "unavailable",
+    } catch (error) {
+      const outcome = error instanceof ModelBudgetExceeded ? "limited" : "unavailable";
+      console.info({ event: "etta.claim.assess", version: 1, model: evidenceWritingModel, outcome,
         elapsedMs: Math.round(performance.now() - started) });
-      return "unavailable" as const;
+      return outcome;
     }
   }
   signal.throwIfAborted();

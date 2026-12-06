@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ModelUsageGuard } from "./model-budget.ts";
 import { requestStructuredEvidence } from "./openai-structured.ts";
 
 const reasons = {
@@ -12,7 +13,7 @@ const reasons = {
 const reasonKeys = Object.keys(reasons) as Array<keyof typeof reasons>;
 const output = z.strictObject({ reason: z.enum(reasonKeys), quote: z.string().trim().min(12).max(400).nullable() });
 
-export async function assessClaimEvidence(key: string, claim: string, evidence: string, access: string, signal: AbortSignal) {
+export async function assessClaimEvidence(key: string, claim: string, evidence: string, access: string, signal: AbortSignal, guard?: ModelUsageGuard) {
   const { value, tokens } = await requestStructuredEvidence(key, signal, {
     name: "claim_support",
     maxTokens: 400,
@@ -31,7 +32,7 @@ export async function assessClaimEvidence(key: string, claim: string, evidence: 
         reason: { type: "string", enum: reasonKeys }, quote: { type: ["string", "null"] },
       },
     },
-  });
+  }, guard);
   const answer = output.parse(value);
   if ((answer.reason !== "insufficient" && !answer.quote) || (answer.quote && !evidence.includes(answer.quote))) {
     throw new Error("The assessment did not return a quote from the supplied evidence.");

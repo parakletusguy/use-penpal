@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ModelUsageGuard } from "./model-budget.ts";
 import { requestStructuredEvidence } from "./openai-structured.ts";
 import { synthesisQuestions, synthesisThemes, type SynthesisGroup } from "./synthesis.ts";
 import type { EvidenceResult } from "./workflow.ts";
@@ -16,7 +17,7 @@ const output = z.strictObject({
   })).max(4),
 });
 
-export async function extractSynthesis(key: string, query: string, passages: EvidenceResult[], signal: AbortSignal) {
+export async function extractSynthesis(key: string, query: string, passages: EvidenceResult[], signal: AbortSignal, guard?: ModelUsageGuard) {
   const { value, tokens } = await requestStructuredEvidence(key, signal, {
     name: "thematic_synthesis",
     maxTokens: 1800,
@@ -56,7 +57,7 @@ export async function extractSynthesis(key: string, query: string, passages: Evi
         },
       },
     },
-  });
+  }, guard);
   const { themes } = output.parse(value);
   if (new Set(themes.map(({ theme }) => theme)).size !== themes.length) throw new Error("Duplicate evidence themes.");
   const groups: SynthesisGroup[] = themes.map(({ theme, excerpts, followUp }) => {

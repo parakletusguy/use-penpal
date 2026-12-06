@@ -1,4 +1,6 @@
 import "server-only";
+import { modelBudget } from "@/lib/account-usage";
+import { ModelBudgetExceeded } from "@/lib/model-budget";
 import { writer, type getSession } from "@/lib/supabase";
 import { embeddingModel, requestEmbeddings } from "@/lib/embedding-provider";
 import type { EvidencePassage, EvidenceResult, MeaningCoverage } from "@/lib/workflow";
@@ -47,14 +49,8 @@ export async function searchEvidenceByMeaning(session: Session, projectId: strin
     }
     signal.throwIfAborted();
     const admin = writer();
-    const reservation = await admin.rpc("reserve_research_evidence_search", { p_owner_id: session.id });
-    if (reservation.error) throw reservation.error;
-    if (reservation.data !== true) {
-      coverage = "limited";
-      return { coverage, results };
-    }
     const passages = (missing as EvidencePassage[]).slice(0, batchSize);
-    const generated = await requestEmbeddings(key, [query, ...passages.map(({ body }) => body)], signal);
+    const generated = await requestEmbeddings(key, [query, ...passages.map(({ body }) => body)], signal, modelBudget(session.id, "evidence-search", signal));
     tokens = generated.tokens;
     const [embedding, ...vectors] = generated.vectors;
     if (passages.length) {
@@ -71,8 +67,8 @@ export async function searchEvidenceByMeaning(session: Session, projectId: strin
     if (matched.error) throw matched.error;
     results = matched.data as EvidenceResult[];
     coverage = missing.length > batchSize ? "partial" : "complete";
-  } catch {
-    coverage = "unavailable";
+  } catch (error) {
+    coverage = error instanceof ModelBudgetExceeded ? "limited" : "unavailable";
   } finally {
     console.info({ event: "etta.evidence.meaning", model: embeddingModel, coverage, indexed, tokens,
       elapsedMs: Math.round(performance.now() - started) });

@@ -1,4 +1,6 @@
 import "server-only";
+import { modelBudget } from "@/lib/account-usage";
+import { ModelBudgetExceeded } from "@/lib/model-budget";
 import { matrixExtractionLimit, type MatrixEdit, type MatrixEntry, type MatrixField, type MatrixSuggestionResponse } from "@/lib/matrix-fields";
 import { extractMatrixQuote } from "@/lib/matrix-extraction-provider";
 import { evidenceWritingModel } from "@/lib/openai-structured";
@@ -74,22 +76,21 @@ export async function suggestMatrixField(session: Session, projectId: string, so
   const passages = await extractionPassages(session, projectId, sourceId, field, signal);
   if (!passages.length) return { suggestion: null, passagesReviewed: 0 };
   signal.throwIfAborted();
-  const reservation = await writer().rpc("reserve_research_evidence_search", { p_owner_id: session.id });
-  if (reservation.error) throw reservation.error;
-  if (reservation.data !== true) return "limited";
   const started = performance.now();
   let tokens: number | null = null;
   let outcome = "unavailable";
   try {
-    const result = await extractMatrixQuote(key, field, passages.map(({ body }) => body), signal);
+    const result = await extractMatrixQuote(key, field, passages.map(({ body }) => body), signal, modelBudget(session.id, "matrix-extraction", signal));
     tokens = result.tokens;
     const quote = result.excerpt;
     outcome = quote ? "suggested" : "no-match";
     if (!quote) return { suggestion: null, passagesReviewed: passages.length };
     const { text_id, passage_no, locator, kind } = passages[quote.index];
     return { suggestion: { excerpt: quote.quote, text_id, passage_no, locator, kind }, passagesReviewed: passages.length };
-  } catch {
-    return "unavailable";
+  } catch (error) {
+    const status = error instanceof ModelBudgetExceeded ? "limited" : "unavailable";
+    outcome = status;
+    return status;
   } finally {
     console.info({
       event: "etta.matrix.extract", version: 1, model: evidenceWritingModel, outcome,

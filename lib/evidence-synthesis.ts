@@ -1,5 +1,7 @@
 import "server-only";
-import { writer, type getSession } from "@/lib/supabase";
+import { modelBudget } from "@/lib/account-usage";
+import { ModelBudgetExceeded } from "@/lib/model-budget";
+import type { getSession } from "@/lib/supabase";
 import { evidenceWritingModel } from "@/lib/openai-structured";
 import { extractSynthesis } from "@/lib/synthesis-provider";
 import { synthesisPassageKey, type PassageRef, type SynthesisResponse } from "@/lib/synthesis";
@@ -45,22 +47,21 @@ export async function synthesiseEvidence(session: Session, projectId: string, qu
   const passages = await selectedPassages(session, projectId, refs, signal);
   if (!passages) return "missing";
   signal.throwIfAborted();
-  const reservation = await writer().rpc("reserve_research_evidence_search", { p_owner_id: session.id });
-  if (reservation.error) throw reservation.error;
-  if (reservation.data !== true) return "limited";
   const started = performance.now();
   let outcome = "unavailable";
   let tokens: number | null = null;
   try {
-    const result = await extractSynthesis(key, query, passages, signal);
+    const result = await extractSynthesis(key, query, passages, signal, modelBudget(session.id, "synthesis", signal));
     tokens = result.tokens;
     outcome = result.groups.length ? "grouped" : "no-match";
     return {
       themes: result.groups, passagesReviewed: passages.length,
       sourcesReviewed: new Set(passages.map(({ source_id }) => source_id)).size,
     };
-  } catch {
-    return "unavailable";
+  } catch (error) {
+    const status = error instanceof ModelBudgetExceeded ? "limited" : "unavailable";
+    outcome = status;
+    return status;
   } finally {
     console.info({ event: "etta.evidence.synthesis", version: 1, model: evidenceWritingModel, outcome,
       passages: passages.length, tokens, elapsedMs: Math.round(performance.now() - started) });

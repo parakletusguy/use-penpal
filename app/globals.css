@@ -55,6 +55,12 @@ p { overflow-wrap: anywhere; }
 .crumbs .crumb-section { color: var(--muted); flex-shrink: 0; font-weight: 500; }
 .crumb-section::before { content: "/"; margin-right: .85rem; color: var(--muted); }
 .account { margin-left: auto; display: flex; align-items: center; gap: .55rem; white-space: nowrap; }
+.usage-settings { max-width: 62rem; overflow-wrap: anywhere; }
+.usage-windows { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: 1rem; }
+.usage-window meter { width: 100%; height: .8rem; accent-color: var(--action); }
+.usage-window dl { display: grid; gap: .4rem; margin: 0; }
+.usage-window dl div { display: flex; justify-content: space-between; align-items: baseline; gap: .5rem; }
+.usage-window dd { margin: 0; font-variant-numeric: tabular-nums; }
 .avatar { display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: 100%; color: var(--action); background: var(--selected); font-size: .75rem; font-weight: 750; }
 .text-button { appearance: none; background: none; border: 0; color: var(--action); min-height: 2.75rem; padding: .35rem .45rem; font-weight: 650; }
 .text-button:hover { text-decoration: underline; }

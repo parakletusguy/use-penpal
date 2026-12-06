@@ -1,4 +1,6 @@
 import "server-only";
+import { modelBudget } from "@/lib/account-usage";
+import { ModelBudgetExceeded } from "@/lib/model-budget";
 import { evidenceWritingModel, requestStructuredEvidence } from "@/lib/openai-structured";
 import { withPathwayOutline } from "@/lib/outline";
 import { getSavedSource } from "@/lib/repository";
@@ -72,9 +74,6 @@ export async function generateWritingSuggestion(session: Session, project: Proje
   };
   signal.throwIfAborted();
   const admin = writer();
-  const reserved = await admin.rpc("reserve_research_evidence_search", { p_owner_id: session.id });
-  if (reserved.error) throw reserved.error;
-  if (reserved.data !== true) return "limited" as const;
 
   const started = performance.now();
   let tokens: number | null = null;
@@ -90,7 +89,7 @@ export async function generateWritingSuggestion(session: Session, project: Proje
         "If an abstract was supplied and directly informed the wording, provide a short exact quotation from it, otherwise return a null evidenceQuote.",
       ],
       input: { selection: selection.original.trim(), context, sourceTitles: sources.map(({ title }) => title), abstract: abstract ?? null },
-    });
+    }, modelBudget(session.id, "writing-suggestion", signal));
     tokens = response.tokens;
     const suggestion = validateWritingOutput(response.value, selection.original, abstract);
     if (!suggestion) { outcome = "no-change"; return "no-change" as const; }
@@ -111,8 +110,10 @@ export async function generateWritingSuggestion(session: Session, project: Proje
     if (error) throw error;
     outcome = "staged";
     return data;
-  } catch {
-    return "unavailable" as const;
+  } catch (error) {
+    const unavailable = error instanceof ModelBudgetExceeded ? "limited" : "unavailable";
+    outcome = unavailable;
+    return unavailable;
   } finally {
     console.info({ event: "etta.writing.suggest", skill: writingSuggestionVersion, model: evidenceWritingModel,
       outcome, tokens, elapsedMs: Math.round(performance.now() - started) });
