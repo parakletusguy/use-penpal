@@ -53,7 +53,7 @@ test("profile revisions are owner-scoped, idempotent and flag only affected area
       select coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb $$;
     grant usage on schema auth to authenticated;
   `);
-  for (const name of ["20261127215105_first_research_workflow.sql", "20261203014111_project_citation_style.sql",
+  for (const name of ["20261127223611_first_research_workflow.sql", "20261203014111_project_citation_style.sql",
     "20261204062251_research_project_revisions.sql", "20261204064024_research_manuscript_imports.sql",
     "20261204072829_research_profile_revisions.sql", "20261204075134_research_document_rule_sources.sql"]) {
     await db.exec(await readFile(new URL("../supabase/migrations/" + name, import.meta.url), "utf8"));

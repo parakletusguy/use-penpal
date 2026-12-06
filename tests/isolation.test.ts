@@ -29,11 +29,11 @@ test("research rows are visible only to their owner and verification is a server
     $$;
     grant usage on schema auth to authenticated;
   `);
-  const migration = new URL("../supabase/migrations/20261127215105_first_research_workflow.sql", import.meta.url);
+  const migration = new URL("../supabase/migrations/20261127223611_first_research_workflow.sql", import.meta.url);
   await pg.exec(await readFile(migration, "utf8"));
-  const discoveryMigration = new URL("../supabase/migrations/20261202203142_research_discovery_jobs.sql", import.meta.url);
+  const discoveryMigration = new URL("../supabase/migrations/20261203011304_research_discovery_jobs.sql", import.meta.url);
   await pg.exec(await readFile(discoveryMigration, "utf8"));
-  const discoveryBudget = new URL("../supabase/migrations/20261203004501_discovery_attempt_budget.sql", import.meta.url);
+  const discoveryBudget = new URL("../supabase/migrations/20261203011312_discovery_attempt_budget.sql", import.meta.url);
   await pg.exec(await readFile(discoveryBudget, "utf8"));
   const doiMigration = new URL("../supabase/migrations/20261203012045_doi_source_identity.sql", import.meta.url);
   await pg.exec(await readFile(doiMigration, "utf8"));

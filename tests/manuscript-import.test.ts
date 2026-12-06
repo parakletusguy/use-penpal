@@ -104,7 +104,7 @@ test("archives protect original bytes and mapping produces one project-owned rev
     create function auth.jwt() returns jsonb language sql stable as $$ select '{}'::jsonb $$;
     grant usage on schema auth to authenticated;
   `);
-  for (const file of ["20261127215105_first_research_workflow.sql", "20261203014111_project_citation_style.sql",
+  for (const file of ["20261127223611_first_research_workflow.sql", "20261203014111_project_citation_style.sql",
     "20261204062251_research_project_revisions.sql", "20261204064024_research_manuscript_imports.sql"]) {
     await db.exec(await readFile(new URL("../supabase/migrations/" + file, import.meta.url), "utf8"));
   }

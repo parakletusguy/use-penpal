@@ -40,7 +40,7 @@ test("draft versions commit atomically, replay safely and restore earlier snapsh
     $$;
     grant usage on schema auth to authenticated;
   `);
-  for (const file of ["20261127215105_first_research_workflow.sql", "20261203014111_project_citation_style.sql",
+  for (const file of ["20261127223611_first_research_workflow.sql", "20261203014111_project_citation_style.sql",
     "20261204062251_research_project_revisions.sql"]) {
     await db.exec(await readFile(new URL("../supabase/migrations/" + file, import.meta.url), "utf8"));
   }
