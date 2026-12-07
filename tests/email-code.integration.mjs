@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { createServer } from "node:http";
-import { once } from "node:events";
 import test from "node:test";
-import next from "next";
+import { startEmailCodeSite } from "./support/email-code-site.mjs";
 
 const email = "penpal@example.test";
 const code = "012345";
@@ -25,21 +24,6 @@ function fixtureSession() {
   const signature = createHmac("sha256", "local-fixture").update(header + "." + payload).digest("base64url");
   return { access_token: [header, payload, signature].join("."), refresh_token: "fixture-refresh",
     expires_in: 3600, token_type: "bearer", user };
-}
-
-async function listen(t, server) {
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  t.after(() => {
-    server.closeAllConnections();
-    return new Promise((resolve) => server.close(resolve));
-  });
-  return "http://127.0.0.1:" + server.address().port;
-}
-
-function unescapeAttribute(value) {
-  return value.replace(/&quot;/g, '"').replace(/&#x27;/g, "'")
-    .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 }
 
 test("an accepted email code opens the protected workspace and persists on reload", { timeout: 30_000 }, async (t) => {
@@ -75,43 +59,7 @@ test("an accepted email code opens the protected workspace and persists on reloa
     respond(404, { msg: "Unknown fixture route" });
   });
 
-  process.env.NEXT_PUBLIC_SUPABASE_URL = await listen(t, auth);
-  process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = "fixture-publishable";
-  process.env.NODE_ENV = "production";
-  const app = next({ dev: false });
-  t.after(() => app.close());
-  const origin = await listen(t, createServer(app.getRequestHandler()));
-  process.env.APP_URL = origin;
-  await app.prepare();
-
-  const cookies = new Map();
-  async function request(path, form) {
-    const headers = new Headers();
-    headers.set("cookie", [...cookies].map(([key, value]) => key + "=" + value).join("; "));
-    if (form) headers.set("origin", origin);
-    const response = await fetch(origin + path, {
-      method: form ? "POST" : "GET", body: form, headers, redirect: "manual",
-    });
-    for (const cookie of response.headers.getSetCookie()) {
-      const pair = cookie.split(";")[0];
-      const delimiter = pair.indexOf("=");
-      cookies.set(pair.slice(0, delimiter), pair.slice(delimiter + 1));
-    }
-    return { status: response.status, location: response.headers.get("location"), html: await response.text() };
-  }
-
-  async function submit(page, fields) {
-    const form = new FormData();
-    for (const [input] of page.html.matchAll(/<input\b[^>]*>/g)) {
-      const name = input.match(/\bname="([^"]+)"/)?.[1];
-      if (name?.startsWith("$ACTION_")) {
-        form.append(name, unescapeAttribute(input.match(/\bvalue="([^"]*)"/)?.[1] ?? ""));
-      }
-    }
-    assert.ok([...form.keys()].some((key) => key.startsWith("$ACTION_REF_")), "Login has a server action");
-    for (const [name, value] of Object.entries(fields)) form.append(name, value);
-    return request("/login", form);
-  }
+  const { request, submit } = await startEmailCodeSite(t, auth);
 
   assert.equal((await request("/app")).location, "/login");
   let page = await submit(await request("/login"), { email });
