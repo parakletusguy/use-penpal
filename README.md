@@ -137,6 +137,15 @@ In the Supabase project used by the email-code build, enable the Email provider 
 
 Both templates render `{{ .Token }}` as text. The Magic link or OTP template applies to confirmed accounts. The Confirm sign up template applies when confirmations are enabled and the address is new or unconfirmed. Set `APP_URL` to the environment’s app origin and allowlist its `/auth/callback` URL in Supabase. A production build that still uses **Send sign-in link** needs a link-bearing email template on its Supabase project.
 
+When preview shares Supabase with a link-based production build, copy each current email body to a local UTF-8 HTML file before editing. Use the preview branch’s exact `APP_URL` to generate the shared templates. The following commands use the PenPal feature branch origin.
+
+```sh
+go run supabase/templates/preview.go https://use-penpal-git-feat-email-cod-0118ed-evanders-projects-83d1e543.vercel.app magic-link current-magic-link.html preview-magic-link.html
+go run supabase/templates/preview.go https://use-penpal-git-feat-email-cod-0118ed-evanders-projects-83d1e543.vercel.app confirmation current-confirmation.html preview-confirmation.html
+```
+
+Paste the generated bodies into their corresponding Supabase templates and keep the existing subjects. The exact preview callback gets a code. All other callbacks use the original body. Keep the original files to restore the previous templates if needed. Request a production sign-in email after saving and verify that its link still opens the workspace. [Supabase conditional email templates](https://supabase.com/docs/guides/auth/auth-email-templates)
+
 Verify delivery with a new test address and a confirmed test account. In each case, enter the six-digit code in PenPal, check that the workspace opens, and reload to verify the session persists. Supabase’s default SMTP only delivers to authorized project team addresses. A test address outside that set needs a configured SMTP provider. [Supabase passwordless email setup](https://supabase.com/docs/guides/auth/auth-email-passwordless) · [Supabase SMTP limits](https://supabase.com/docs/guides/auth/auth-smtp)
 
 ## Verify

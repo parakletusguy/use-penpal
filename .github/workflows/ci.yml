@@ -25,6 +25,7 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: node --test tests/email-code.integration.mjs
+      - run: go test supabase/templates/preview.go supabase/templates/preview_test.go
       - run: node --test workers/upload-scan/gateway.test.mjs
       - run: npm run typecheck
 
