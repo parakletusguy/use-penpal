@@ -38,3 +38,18 @@ jobs:
       - run: docker build --target verify workers/analysis
       - run: docker build --tag penpal-analysis-ci workers/analysis
       - run: sh workers/analysis/test-container.sh penpal-analysis-ci
+
+  upload-scanner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends clamav-daemon
+      - run: sh workers/upload-scan/test-clamd.sh
