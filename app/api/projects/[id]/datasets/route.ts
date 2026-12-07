@@ -5,6 +5,7 @@ import { DatasetImportError, readDatasetFile } from "@/lib/dataset-import";
 import { datasetFilename, listDatasets, storeDataset } from "@/lib/datasets";
 import { ownsProject } from "@/lib/repository";
 import { getSession } from "@/lib/supabase";
+import { uploadScanFailure } from "@/lib/upload-scan";
 import { projectIdSchema } from "@/lib/workflow";
 
 type Context = { params: Promise<{ id: string }> };
@@ -46,6 +47,9 @@ export async function POST(request: Request, { params }: Context) {
     if (!await ownsProject(session, id)) return missing();
     const body = await readBoundedUpload(request, datasetMaxBytes);
     if (!body) return tooLarge();
+    if (!body.length) return reply({ error: "Choose a dataset file with data to import." }, 415);
+    const scanFailure = await uploadScanFailure(body, request.signal);
+    if (scanFailure) return reply({ error: scanFailure.error }, scanFailure.status);
     const fileContent = readDatasetFile(body, file.format, rawSheet === null ? undefined : Number(rawSheet));
     if ("sheets" in fileContent) return reply(fileContent);
     request.signal.throwIfAborted();

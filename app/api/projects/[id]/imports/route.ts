@@ -5,6 +5,7 @@ import { archiveKinds, filePurposes, manuscriptMaxBytes } from "@/lib/manuscript
 import { listManuscriptImports, manuscriptFileName, storeManuscriptImport } from "@/lib/manuscript-imports";
 import { ownsProject } from "@/lib/repository";
 import { getSession } from "@/lib/supabase";
+import { uploadScanFailure } from "@/lib/upload-scan";
 import { projectIdSchema } from "@/lib/workflow";
 
 type Context = { params: Promise<{ id: string }> };
@@ -54,6 +55,9 @@ export async function POST(request: Request, { params }: Context) {
     if (!bytes.length || !matchesManuscriptFormat(bytes, file.format)) {
       return reply({ error: "The file is empty or its contents don’t match the selected format." }, 415);
     }
+    const scanFailure = await uploadScanFailure(bytes, request.signal);
+    if (scanFailure) return reply({ error: scanFailure.error }, scanFailure.status);
+    request.signal.throwIfAborted();
     const manuscript = await storeManuscriptImport(session, id, file, bytes, purpose);
     return manuscript ? reply({ manuscript }, 201) : reply({ error: "The import could not be saved. Retry the upload." }, 503);
   } catch {

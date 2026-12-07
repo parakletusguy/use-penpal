@@ -25,6 +25,7 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: node --test tests/email-code.integration.mjs
+      - run: node --test workers/upload-scan/gateway.test.mjs
       - run: npm run typecheck
 
   analysis-worker:

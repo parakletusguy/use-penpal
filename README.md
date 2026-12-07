@@ -118,6 +118,14 @@ Run `select public.summarize_research_pilot('trca-january');` from the authorise
 
 The report reads activity from consent through the cohort close or report time, whichever comes first. Deleting an underlying record removes it from subsequent reports. Record the report time, cohort and denominators alongside the observed task results and retention approvals in the release evidence.
 
+## File upload scanning
+
+PenPal scans manuscript, guide, ethics, and dataset files before storing the original or extracting research content. A blocked file is declined. If the scanner is unavailable or its reply cannot be verified, PenPal asks the researcher to retry. Existing saved files remain available through their project.
+
+Run `node workers/upload-scan/gateway.mjs` on a PenPal-managed host with ClamAV. Set `PENPAL_CLAMD_SOCKET` to the local `clamd` socket and set `PENPAL_UPLOAD_SCANNER_TOKEN` to the same private token used by the app. The gateway listens on loopback port 8091 by default. Set `PENPAL_UPLOAD_SCANNER_PORT` to use a different port. Configure automatic ClamAV signature updates and set `StreamMaxLength` and `MaxFileSize` to at least 3 MiB. Enable `AlertExceedsMax` and `AlertEncrypted` so files that exceed scan limits or cannot be inspected are declined. [ClamAV stream protocol](https://docs.clamav.net/manual/Usage/ClamdProtocol.html#instream)
+
+Set the app’s server-only `PENPAL_UPLOAD_SCANNER_URL` to the gateway’s `/v1/scan` endpoint. For hosted deployment, route it through an HTTPS reverse proxy on the scanner host, allow a 3 MiB request body, and disable request-body logging. The gateway accepts only authenticated binary requests. It returns the scanned file’s SHA-256 with the verdict so the app can match it to the file it submitted.
+
 ## Email sign-in setup
 
 In the Supabase project used by the email-code build, enable the Email provider and configure the two templates in **Authentication → Emails**.
