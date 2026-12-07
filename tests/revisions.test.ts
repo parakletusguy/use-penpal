@@ -8,6 +8,7 @@ import { compareRevisionLines } from "../lib/revision-model.ts";
 const owner = "25396854-6d9e-4a98-8fba-4a706fbe4cbf";
 const other = "ff173eaa-4b83-48b8-9d68-53b02a27b02e";
 const project = "639dd174-2504-4473-8741-8aad43a930e3";
+const legacyProject = "fd0e849b-44bb-4afb-9068-5f8c49b2d797";
 const orphan = "71f69eab-3ef9-41d9-b3ed-d451e4eb30c2";
 const operation = (id: number) => "10000000-0000-4000-8000-" + String(id).padStart(12, "0");
 const draft = (text: string, citations = 0): Draft => ({ type: "doc", content: [
@@ -41,7 +42,7 @@ test("draft versions commit atomically, replay safely and restore earlier snapsh
     grant usage on schema auth to authenticated;
   `);
   for (const file of ["20261127223611_first_research_workflow.sql", "20261203014111_project_citation_style.sql",
-    "20261204062251_research_project_revisions.sql"]) {
+    "20261204062251_research_project_revisions.sql", "20261207141126_require_saved_manuscript_revision.sql"]) {
     await db.exec(await readFile(new URL("../supabase/migrations/" + file, import.meta.url), "utf8"));
   }
   const original = draft("Original words", 1);
@@ -49,10 +50,20 @@ test("draft versions commit atomically, replay safely and restore earlier snapsh
   await db.query("insert into auth.users values ($1),($2)", [owner, other]);
   await db.query(`insert into public.research_projects(id,owner_id,title,pathway,mode,consent_version,draft,draft_version)
     values ($1,$2,'Research project','undergraduate','proposal','research-discovery-v1',$3,4)`, [project, owner, original]);
-  const save = async (who: string, version: number, id: number, origin: string, document: Draft | null, style: string | null, restore?: number) =>
+  const legacyDraft: Draft = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Legacy edit" }] }] };
+  await db.query(`insert into public.research_projects(id,owner_id,title,pathway,mode,consent_version)
+    values ($1,$2,'Legacy research project','undergraduate','proposal','research-discovery-v1')`, [legacyProject, owner]);
+  const save = async (who: string, version: number, id: number, origin: string, document: Draft | null, style: string | null, restore?: number, projectId = project) =>
     (await db.query<{ result: unknown }>("select public.commit_research_project_revision($1,$2,$3,$4,$5,$6,$7,$8) as result",
-      [who, project, version, operation(id), origin, document, style, restore ?? null])).rows[0].result;
+      [who, projectId, version, operation(id), origin, document, style, restore ?? null])).rows[0].result;
   await db.exec("set role service_role");
+  const legacySave = (id: string, version: number) => db.query(`update public.research_projects
+    set draft=$1, draft_version=$2 + 1, updated_at=now()
+    where id=$3 and owner_id=$4 and draft_version=$2 returning draft_version`, [legacyDraft, version, id, owner]);
+  assert.deepEqual((await legacySave(legacyProject, 0)).rows, [{ draft_version: 1 }]);
+  assert.deepEqual(await save(owner, 1, 4, "manual", legacyDraft, "apa", undefined, legacyProject), { status: "saved", version: 2 });
+  await assert.rejects(legacySave(legacyProject, 2), /must be saved with its revision/);
+  await assert.rejects(legacySave(project, 4), /must be saved with its revision/);
   assert.deepEqual(await save(other, 4, 1, "manual", edit, "apa"), { status: "not-found" });
   assert.deepEqual(await save(owner, 4, 1, "manual", draft("New orphan", 2), "apa"), { status: "invalid-source" });
   assert.deepEqual(await save(owner, 4, 1, "autosave", edit, "harvard1"), { status: "saved", version: 5 });
@@ -63,12 +74,13 @@ test("draft versions commit atomically, replay safely and restore earlier snapsh
   assert.deepEqual(await save(owner, 5, 2, "restored", null, null, 4), { status: "saved", version: 6 });
   assert.deepEqual(await save(owner, 5, 2, "restored", null, null, 4), { status: "saved", version: 6 });
   assert.deepEqual(await save(owner, 6, 3, "manual", draft("Repaired text with inherited orphan", 1), "apa"), { status: "saved", version: 7 });
-  assert.deepEqual((await db.query("select version,origin,restored_from,document,citation_style from public.research_project_revisions order by version")).rows,
+  await assert.rejects(legacySave(project, 7), /must be saved with its revision/);
+  assert.deepEqual((await db.query("select version,origin,restored_from,document,citation_style from public.research_project_revisions where project_id=$1 order by version", [project])).rows,
     [{ version: 4, origin: "initial", restored_from: null, document: original, citation_style: "apa" },
       { version: 5, origin: "autosave", restored_from: null, document: edit, citation_style: "harvard1" },
       { version: 6, origin: "restored", restored_from: 4, document: original, citation_style: "apa" },
       { version: 7, origin: "manual", restored_from: null, document: draft("Repaired text with inherited orphan", 1), citation_style: "apa" }]);
-  assert.deepEqual((await db.query("select draft, draft_version, citation_style from public.research_projects")).rows,
+  assert.deepEqual((await db.query("select draft, draft_version, citation_style from public.research_projects where id=$1", [project])).rows,
     [{ draft: draft("Repaired text with inherited orphan", 1), draft_version: 7, citation_style: "apa" }]);
   await assert.rejects(db.query("update public.research_project_revisions set origin = 'manual'"), /permission denied/);
 
@@ -76,6 +88,6 @@ test("draft versions commit atomically, replay safely and restore earlier snapsh
   await db.query("select set_config('request.jwt.claim.sub',$1,false)", [other]);
   assert.deepEqual((await db.query("select * from public.research_project_revisions")).rows, []);
   await db.query("select set_config('request.jwt.claim.sub',$1,false)", [owner]);
-  assert.equal((await db.query("select * from public.research_project_revisions")).rows.length, 4);
+  assert.equal((await db.query("select * from public.research_project_revisions")).rows.length, 6);
   await assert.rejects(save(owner, 7, 4, "manual", edit, "apa"), /permission denied/);
 });
