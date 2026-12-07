@@ -1,14 +1,23 @@
+import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
-import { ownsProject, saveSource, updateDraft } from "@/lib/repository";
-import { searchWorks } from "@/lib/providers";
+import { ownsProject, saveDoiSource, saveManualSource, saveSource } from "@/lib/repository";
+import { commitRevision } from "@/lib/revisions";
+import { dailyLimitMessage, discoveryRetryAfter, executeDiscoverySearch,
+  logDiscoveryQuota, reserveDiscoveryAttempt } from "@/lib/discovery-search";
+import { normalizeDoi } from "@/lib/providers";
 import { getSession } from "@/lib/supabase";
-import { draftInput, projectIdSchema, searchInput, sourceInput } from "@/lib/workflow";
+import { doiSourceInput, draftInput, manualSourceInput, projectIdSchema, searchInput, sourceInput } from "@/lib/workflow";
 
 export const runtime = "nodejs";
 type Context = { params: Promise<{ id: string }> };
 type Operation = "literature" | "draft";
 
 const fail = (error: string, status: number) => NextResponse.json({ error }, { status });
+function limitReached(traceId: string) {
+  logDiscoveryQuota({ traceId, attempt: 1 });
+  return NextResponse.json({ error: dailyLimitMessage, code: "discovery_quota_exhausted", retryable: false, traceId },
+    { status: 429, headers: { "Retry-After": String(discoveryRetryAfter()) } });
+}
 
 async function handle(request: Request, context: Context, operation: Operation) {
   if (request.headers.get("sec-fetch-site") === "cross-site") return fail("This request must come from PenPal.", 403);
@@ -32,25 +41,64 @@ async function handle(request: Request, context: Context, operation: Operation) 
     if (operation === "draft") {
       const draft = draftInput.safeParse(input);
       if (!draft.success) return fail("Use supported formatting and citations from this project.", 400);
-      const version = await updateDraft(session, id, draft.data.document, draft.data.version);
-      if (version === "invalid-source") return fail("One or more citations require a verified source from this project.", 422);
-      if (version === "conflict") return fail("This draft changed in another tab. Copy your edits before reloading.", 409);
-      return NextResponse.json({ version });
+      const saved = await commitRevision(session, id, draft.data);
+      if (saved.status === "saved") return NextResponse.json({ version: saved.version }, { headers: { "Cache-Control": "private, no-store" } });
+      if (saved.status === "invalid-source") return fail("One or more citations require a verified or user-supplied source from this project.", 422);
+      if (saved.status === "conflict") return fail("Another tab saved a newer revision. Your local edits are still available.", 409);
+      if (saved.status === "not-found") return fail("Project not found.", 404);
+      return fail("This save request could not be used.", 400);
     }
 
     const search = searchInput.safeParse(input);
     if (search.success) {
+      const traceId = randomUUID();
+      const trace = { traceId, attempt: 1 };
+      const reserved = await reserveDiscoveryAttempt(session.id);
+      if (request.signal.aborted) return new Response(null, { status: 499 });
+      if (!reserved) return limitReached(traceId);
+      const result = await executeDiscoverySearch(search.data, trace, request.signal);
+      if (request.signal.aborted) return new Response(null, { status: 499 });
+      if (result.results) return NextResponse.json(result);
+      return NextResponse.json({
+        error: "We couldn’t get results from the selected providers. Your search terms are still here.",
+        code: "discovery_provider_unavailable",
+        coverage: result.coverage,
+        retryable: true,
+        traceId,
+      }, { status: 503 });
+    }
+
+    const doiRequest = doiSourceInput.safeParse(input);
+    if (doiRequest.success) {
+      const doi = normalizeDoi(doiRequest.data.doi);
+      if (!doi) return fail("Enter a DOI such as 10.1596/978-1-4648-1897-4 or a doi.org link.", 400);
       try {
-        return NextResponse.json({ results: await searchWorks(search.data, request.signal) });
+        const source = await saveDoiSource(session, id, doi, request.signal, doiRequest.data.keepSeparateFrom);
+        if (source === "quota") return limitReached(randomUUID());
+        if (source === "conflict") return fail("An existing source has a different DOI for this record. Review it in Saved sources.", 409);
+        if (!source) return fail("Neither provider found this DOI. Check the identifier and try again.", 404);
+        return NextResponse.json(source);
       } catch {
-        return fail("OpenAlex is unavailable right now. Your search terms are still here.", 503);
+        if (request.signal.aborted) return new Response(null, { status: 499 });
+        return fail("PenPal couldn’t finish checking this DOI. Try again.", 503);
       }
+    }
+
+    if (input && typeof input === "object" && "action" in input && input.action === "save-manual") {
+      const manual = manualSourceInput.safeParse(input);
+      if (!manual.success) {
+        return fail(manual.error.issues.some((issue) => issue.path[0] === "url")
+          ? "Enter a complete HTTP or HTTPS link without credentials."
+          : "Review the title, authors, publication year and source details.", 400);
+      }
+      const source = await saveManualSource(session, id, manual.data);
+      return source ? NextResponse.json(source) : fail("Could not save this source. Try again.", 503);
     }
 
     const source = sourceInput.safeParse(input);
     if (!source.success) return fail("Enter a search of 2–220 characters or select a source.", 400);
-    const saved = await saveSource(session, id, source.data.workId, request.signal);
-    return saved ? NextResponse.json({ source: saved }) : fail("This source is no longer available.", 404);
+    const saved = await saveSource(session, id, source.data.workId, request.signal, source.data.keepSeparateFrom);
+    return saved ? NextResponse.json(saved) : fail("This source is no longer available.", 404);
   } catch {
     return fail(operation === "draft" ? "We couldn’t save your draft. Your changes are still here."
       : "We couldn’t complete that action. Please try again.", 503);

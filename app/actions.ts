@@ -6,21 +6,48 @@ import { createProject } from "@/lib/repository";
 import { requireSession, sessionClient } from "@/lib/supabase";
 import { projectInput, projectPath } from "@/lib/workflow";
 
-export type FormState = { message: string; success?: boolean } | null;
+type FormState = { message: string } | null;
+type SignInState =
+  | { step: "email"; message: string }
+  | { step: "code"; email: string; message: string; success?: boolean }
+  | null;
 
-export async function signIn(_state: FormState, form: FormData): Promise<FormState> {
-  const email = z.email().max(250).safeParse(String(form.get("email") ?? "").trim());
-  if (!email.success) return { message: "Enter a valid email address." };
+const signInEmail = z.email().max(250);
+
+export async function signIn(state: SignInState, form: FormData): Promise<SignInState> {
+  const intent = form.get("intent");
+  if (intent === "change-email") return null;
+
+  const email = signInEmail.safeParse(String(form.get("email") ?? "").trim());
+  if (!email.success) return { step: "email", message: "Enter a valid email address." };
+
+  const codeStep = { step: "code" as const, email: email.data };
+  if (intent === "verify") {
+    const token = String(form.get("code") ?? "").trim();
+    if (!/^\d{6}$/.test(token)) return { ...codeStep, message: "Enter the six-digit code from your email." };
+
+    const client = await sessionClient();
+    if (!client) return { ...codeStep, message: "Sign-in is not configured for this environment." };
+    const { data, error } = await client.auth.verifyOtp({ email: email.data, token, type: "email" });
+    if (error || !data.session) {
+      return { ...codeStep, message: "We couldn’t verify that code. Check your latest email or request a new code." };
+    }
+    redirect("/app");
+  }
+
   const client = await sessionClient();
   const origin = process.env.APP_URL ?? (process.env.NODE_ENV === "development" ? "http://localhost:3000" : "");
-  if (!client || !origin) return { message: "Sign-in is not configured for this environment." };
+  if (!client || !origin) return { step: "email", message: "Sign-in is not configured for this environment." };
 
   const { error } = await client.auth.signInWithOtp({
     email: email.data,
     options: { emailRedirectTo: new URL("/auth/callback", origin).toString() },
   });
-  return error ? { message: "We couldn’t send a sign-in link. Wait a moment and try again." }
-    : { message: "Check your inbox for a sign-in link. Open it in this browser.", success: true };
+  if (error) {
+    const message = "We couldn’t send a sign-in code. Wait a moment and try again.";
+    return state?.step === "code" ? { ...codeStep, message } : { step: "email", message };
+  }
+  return { ...codeStep, message: "Check your inbox for a six-digit sign-in code.", success: true };
 }
 
 export async function signOut() {
@@ -34,9 +61,9 @@ export async function submitProject(_state: FormState, form: FormData): Promise<
   const result = projectInput.safeParse(Object.fromEntries(form));
   if (!result.success) return { message: "Enter a 3–140 character title, choose a pathway, and confirm how search terms are shared." };
 
-  const { id, title, pathway, mode } = result.data;
+  const { id, title, pathway, mode, citation_style, template } = result.data;
   try {
-    await createProject(session, { id, title, pathway, mode });
+    await createProject(session, { id, title, pathway, mode, citation_style }, template);
   } catch {
     return { message: "We couldn’t create the project. Your choices are still here. Try again." };
   }

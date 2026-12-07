@@ -1,0 +1,85 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import { strToU8, unzipSync } from "fflate";
+import { AnalysisArchiveConflict, buildAnalysisArchive, cleanedDatasetCsv, streamExport } from "../lib/analysis-export.ts";
+import { explainAnalysis } from "../lib/analysis-explanation.ts";
+import { encodeAnalysisJob, packAnalysisJob } from "../lib/analysis-job.ts";
+import type { AnalysisRun } from "../lib/analysis-run.ts";
+import { readDatasetFile } from "../lib/dataset-import.ts";
+import { originalDatasetSettings, type DatasetSummary } from "../lib/dataset.ts";
+
+const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
+const original = strToU8('Amount,Code,Other\n2,001,=4+4\n3,002," spaced "\n4,003,x\n5,004,y\nNA,005,z\n');
+const parsed = readDatasetFile(original, "csv");
+assert.ok("content" in parsed);
+const { content } = parsed;
+const dataset: DatasetSummary = { id: "9aad7510-9764-477f-823a-000000000004", file_name: "data.csv", format: "csv",
+  sheet_name: null, size_bytes: original.length, sha256: digest(original), row_count: 5, column_count: 3, parser_version: 1,
+  created_at: "2026-12-05T00:00:00Z" };
+const settings = originalDatasetSettings(content);
+settings[0].missingTokens = ["NA"];
+settings[1].included = false;
+settings[2].trimText = true;
+
+test("cleaned CSV exports retained columns, blank unavailable values and safe spreadsheet text", async () => {
+  const bytes = cleanedDatasetCsv(content, settings);
+  assert.equal(text(bytes), '"Amount","Other"\r\n2,"\'=4+4"\r\n3,"spaced"\r\n4,"x"\r\n5,"y"\r\n,"z"\r\n');
+  const streamed = await new Response(streamExport(bytes)).arrayBuffer();
+  assert.deepEqual(new Uint8Array(streamed), bytes);
+  assert.ok(text(original).includes("Code"));
+});
+
+test("analysis archives bind the exact script, input and dependencies to the saved revision", async () => {
+  const runner = await readFile(new URL("../workers/analysis/runner.py", import.meta.url));
+  const requirements = await readFile(new URL("../workers/analysis/requirements.txt", import.meta.url));
+  const parameters = { variables: [1] as [number], procedure: "descriptive" as const };
+  const job = packAnalysisJob(dataset, 2, content, settings, parameters);
+  const run: AnalysisRun = {
+    id: "7ac1c30d-7928-4ef0-9c1f-905bda5b0b19", status: "completed", dataset_revision: 2, parameters,
+    created_at: "2026-12-05T00:00:00Z", finished_at: "2026-12-05T00:00:02Z", error_code: null,
+    manifest: { schemaVersion: 1, runnerVersion: "1.0.0", dataset: job.dataset, parameters, columns: job.columns,
+      packages: { python: "3.12.16", scipy: "1.18.1", numpy: "2.5.5" }, seed: null,
+      inputSha256: digest(encodeAnalysisJob(job)), runnerSha256: digest(runner), resultSha256: "a".repeat(64) },
+    result: { procedure: "descriptive", status: "completed", counts: { totalRows: 5, usedRows: 4, missingRows: 1, invalidRows: 0, otherGroupRows: 0 },
+      assumptions: ["The analysis uses complete cases."], warnings: [{ code: "incomplete-records", message: "One record was excluded." }],
+      metrics: { mean: 3.5, median: 3.5 }, tables: [{ id: "values", title: "Values", columns: ["Label", "Count"], rows: [["Available", 4]] }],
+      chart: null, blockedReason: null },
+  };
+  const source = { dataset, content, settings };
+  const archive = unzipSync(buildAnalysisArchive(run, source, { runner, requirements }));
+  const manifest = JSON.parse(text(archive["manifest.json"]));
+  assert.equal(manifest.runId, run.id);
+  assert.equal(manifest.dataset.revision, 2);
+  assert.equal(manifest.inputSha256, digest(archive["job.json"]));
+  assert.equal(manifest.runnerSha256, digest(archive["runner.py"]));
+  assert.deepEqual(JSON.parse(text(archive["results.json"])), run.result);
+  for (const [name, hash] of Object.entries(manifest.files)) assert.equal(digest(archive[name]), hash);
+  assert.equal(text(archive["table-1.csv"]), '"Label","Count"\r\n"Available",4\r\n');
+  assert.match(text(archive["report.md"]), /had a mean of 3\.5 and a median of 3\.5/);
+  assert.match(text(archive["report.md"]), /One record was excluded/);
+  assert.throws(() => buildAnalysisArchive(run, source, { runner: strToU8("different"), requirements }), AnalysisArchiveConflict);
+  assert.throws(() => buildAnalysisArchive(run, source, { runner, requirements: strToU8("numpy==2.5.4\nscipy==1.18.1") }), AnalysisArchiveConflict);
+  assert.throws(() => buildAnalysisArchive({ ...run, dataset_revision: 3 }, source, { runner, requirements }), AnalysisArchiveConflict);
+});
+
+test("Etta explains associations from saved measures and preserves blocked reasons", () => {
+  const parameters = { procedure: "pearson" as const, variables: [1, 2] as [number, number] };
+  const run = { id: dataset.id, parameters,
+    manifest: { schemaVersion: 1 as const, runnerVersion: "1.0.0", dataset: { id: dataset.id, revision: 1, sha256: dataset.sha256, parserVersion: 1 },
+      parameters, columns: [{ id: 1, name: "Hours", type: "number" as const }, { id: 2, name: "Score", type: "number" as const }],
+      packages: { python: "3.12.16", numpy: "2.5.5", scipy: "1.18.1" }, seed: null,
+      inputSha256: "a".repeat(64), runnerSha256: "b".repeat(64), resultSha256: "c".repeat(64) },
+    result: { status: "completed" as const, procedure: "pearson" as const,
+      counts: { totalRows: 10, usedRows: 8, missingRows: 2, invalidRows: 0, otherGroupRows: 0 },
+      metrics: { r: .72, pValue: .045, ciLower: .05, ciUpper: .94 }, warnings: [], assumptions: [], tables: [], chart: null, blockedReason: null } };
+  const lines = explainAnalysis(run);
+  assert.ok(lines.includes("The analysis used 8 of 10 records from the selected columns."));
+  assert.ok(lines.some((line) => line.includes("r = 0.72")));
+  assert.ok(lines.some((line) => line.includes("0.05 to 0.94")));
+  assert.ok(lines.some((line) => line.includes("linear association")));
+  assert.deepEqual(explainAnalysis({ ...run, result: { ...run.result, status: "blocked", metrics: {},
+    blockedReason: { code: "constant-values", message: "The second column needs variation." } } }).slice(1), ["The second column needs variation."]);
+});

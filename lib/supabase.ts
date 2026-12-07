@@ -28,11 +28,17 @@ export async function sessionClient() {
 export const getSession = cache(async () => {
   const client = await sessionClient();
   if (!client) return null;
-  const { data, error } = await client.auth.getClaims();
-  const claims = data?.claims;
-  if (error || typeof claims?.sub !== "string" || claims.is_anonymous === true) return null;
-  return { client, id: claims.sub, email: typeof claims.email === "string" ? claims.email : "" };
+  const { data: { user }, error } = await client.auth.getUser();
+  if (error || !user || user.is_anonymous === true) return null;
+  return { client, id: user.id, email: user.email ?? "" };
 });
+
+export function isolatedAuthClient() {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+  if (!url || !key) throw new Error("Auth is not configured.");
+  return createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+}
 
 export async function requireSession() {
   const session = await getSession();

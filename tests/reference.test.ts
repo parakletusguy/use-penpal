@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { formatCitations } from "../lib/citations.ts";
-import { assessMetadata, normalizeDoi, toDiscoveryRecord } from "../lib/providers.ts";
-import { citedSourceIds, draftInput } from "../lib/workflow.ts";
+import { formatCitationStyles, formatCitations } from "../lib/citations.ts";
+import { assessMetadata, mergeDiscoveryRecords, normalizeDoi, resolveDoi, searchCrossref, searchWorks, toDiscoveryRecord } from "../lib/providers.ts";
+import { citedSourceIds, draftInput, manualSourceInput, projectInput, searchInput, sourceTextInput, type SavedSource } from "../lib/workflow.ts";
 
 const RETRIEVED = "2026-11-27T00:00:00.000Z";
 const SOURCE_ID = "75f0ad65-c695-42dd-b36a-7847c3da2e5e";
@@ -26,11 +26,132 @@ const crossref = {
 };
 const record = toDiscoveryRecord(raw, RETRIEVED)!;
 
+test("source text requires provenance and an explicit rights attestation", () => {
+  const input = {
+    id: SOURCE_ID, kind: "full-text", locator: "Original document", body: "Summary\r\nSecond line.",
+    origin: { kind: "text-file", fileName: "source.TXT" }, originUrl: "https://example.org/report",
+    rightsBasis: "licence", rightsNote: "CC BY 4.0", attestation: "source-text-v1",
+  };
+  assert.equal(sourceTextInput.parse(input).body, "Summary\nSecond line.");
+  assert.equal(sourceTextInput.safeParse({ ...input, attestation: false }).success, false);
+  assert.equal(sourceTextInput.safeParse({ ...input, rightsNote: null }).success, false);
+  assert.equal(sourceTextInput.safeParse({ ...input, origin: { kind: "text-file", fileName: "../source.txt" } }).success, false);
+  assert.equal(sourceTextInput.safeParse({ ...input, originUrl: "javascript:alert(1)" }).success, false);
+  assert.equal(sourceTextInput.safeParse({ ...input, body: "invalid\0text" }).success, false);
+  assert.equal(sourceTextInput.safeParse({ ...input, body: "x".repeat(100_001) }).success, false);
+});
+
+test("Crossref discovery preserves bibliographic provenance while merging exact DOI matches", async (t) => {
+  const input = { action: "search", query: "financial inclusion", year: "2020", access: "all", publication: "book" } as const;
+  assert.equal(searchInput.parse(input).includeCrossref, undefined);
+  assert.equal(searchInput.safeParse({ ...input, includeCrossref: "yes" }).success, false);
+  const crossrefOnly = "10.1234/crossref-only";
+  const replies = [
+    Response.json({ message: { items: [
+      { ...crossref, DOI: doi.toUpperCase(), title: ["Conflicting title from Crossref"], abstract: "Publisher abstract" },
+      { ...crossref, DOI: crossrefOnly, title: ["Crossref-only record"] },
+    ] } }),
+    Response.json({ message: { items: [] } }),
+    Response.json({ message: { items: [{}] } }),
+    new Response(null, { status: 429 }),
+  ];
+  t.mock.method(globalThis, "fetch", async (url: URL) => {
+    assert.equal(url.hostname, "api.crossref.org");
+    assert.equal(url.pathname, "/works");
+    assert.equal(url.searchParams.get("query.bibliographic"), input.query);
+    assert.equal(url.searchParams.get("filter"), "from-pub-date:2020-01-01,type:book,type:monograph,type:edited-book,type:reference-book");
+    assert.equal(url.searchParams.get("select")?.includes("abstract"), false);
+    return replies.shift();
+  });
+  const statuses: number[] = [];
+  const results = await searchCrossref(input, undefined, (status) => statuses.push(status));
+  const [merged, exclusive] = mergeDiscoveryRecords([record], results);
+  assert.equal(merged.title, record.title);
+  assert.equal(merged.abstract, record.abstract);
+  assert.equal(merged.crossrefMatch?.title, "Conflicting title from Crossref");
+  assert.equal(merged.crossrefMatch?.url, "https://doi.org/" + doi);
+  assert.equal(exclusive.provider, "crossref");
+  assert.equal(exclusive.doi, crossrefOnly);
+  assert.equal(exclusive.abstract, null);
+  assert.equal(exclusive.publication, "World Bank");
+  assert.deepEqual(await searchCrossref(input), []);
+  await assert.rejects(searchCrossref(input), /no readable search records/);
+  await assert.rejects(searchCrossref(input, undefined, (status) => statuses.push(status)), /request failed/);
+  assert.deepEqual(statuses, [200, 429]);
+});
+
 test("normalizes DOI and reconstructs an abstract in its original order", () => {
   assert.equal(normalizeDoi(raw.doi), doi);
+  assert.equal(normalizeDoi("https://doi.org/10.1596%2F978-1-4648-1897-4?tracked=1"), doi);
+  assert.equal(normalizeDoi("https://doi.org/10.1596/%2e%2e/metadata"), null);
+  assert.equal(normalizeDoi("https://example.com/10.1596/978-1-4648-1897-4"), null);
   assert.equal(record.abstract, "Tracks financial access");
   assert.equal(toDiscoveryRecord({ ...raw, abstract_inverted_index: null }, RETRIEVED)?.abstract, null);
   assert.equal(toDiscoveryRecord({ ...raw, id: "https://example.com/W123" }, RETRIEVED), null);
+});
+
+test("DOI resolution requires corroboration and preserves partial provider coverage", async (t) => {
+  const missing = () => new Response(null, { status: 404 });
+  const unavailable = () => new Response(null, { status: 503 });
+  let openAlex = () => Response.json(raw);
+  let crossrefResponse = () => Response.json({ message: crossref });
+  t.mock.method(globalThis, "fetch", async (url: URL) => {
+    if (url.hostname === "api.openalex.org") {
+      assert.equal(url.pathname, "/works/doi:" + doi);
+      return openAlex();
+    }
+    assert.equal(url.hostname, "api.crossref.org");
+    assert.equal(url.pathname, "/works/" + doi);
+    return crossrefResponse();
+  });
+  const matching = await resolveDoi(doi);
+  assert.equal(matching?.record.workId, "W123");
+  assert.equal(matching?.verification.status, "verified");
+
+  crossrefResponse = () => Response.json({ message: { ...crossref, title: ["Different work"] } });
+  assert.equal((await resolveDoi(doi))?.verification.status, "conflict");
+  crossrefResponse = unavailable;
+  assert.equal((await resolveDoi(doi))?.verification.status, "unavailable");
+
+  crossrefResponse = () => Response.json({ message: crossref });
+  openAlex = missing;
+  const fallback = await resolveDoi(doi);
+  assert.equal(fallback?.record.provider, "crossref");
+  assert.equal(fallback?.record.workId, null);
+  assert.equal(fallback?.record.abstract, null);
+  assert.equal(fallback?.record.url, "https://doi.org/" + doi);
+  assert.deepEqual(fallback?.verification, { status: "unresolved", reference: null });
+  openAlex = unavailable;
+  assert.equal((await resolveDoi(doi))?.verification.status, "unavailable");
+
+  crossrefResponse = missing;
+  await assert.rejects(resolveDoi(doi), /could not resolve/i);
+  openAlex = missing;
+  assert.equal(await resolveDoi(doi), null);
+});
+
+test("discovery only reports an empty result for a valid empty provider response", async (t) => {
+  const search = { action: "search", query: "financial inclusion", year: "2020", access: "abstract", publication: "book" } as const;
+  const replies = [
+    Response.json({ results: [] }, { headers: { "X-RateLimit-Credits-Used": "12" } }),
+    Response.json({ results: [raw, { display_name: "Missing a work ID" }] }),
+    Response.json({ results: [{ display_name: "Missing a work ID" }] }),
+    Response.json({ error: "Unexpected shape" }),
+    new Response(null, { status: 404, headers: { "X-RateLimit-Credits-Used": "invalid" } }),
+  ];
+  t.mock.method(globalThis, "fetch", async (url: URL) => {
+    assert.equal(url.hostname, "api.openalex.org");
+    assert.equal(url.searchParams.get("search"), search.query);
+    assert.equal(url.searchParams.get("filter"), "from_publication_date:2020-01-01,has_abstract:true,type:book");
+    return replies.shift();
+  });
+  const reported: unknown[] = [];
+  assert.deepEqual(await searchWorks(search, undefined, (usage) => reported.push(usage)), []);
+  assert.equal((await searchWorks(search))[0]?.workId, "W123");
+  await assert.rejects(searchWorks(search), /no readable search records/i);
+  await assert.rejects(searchWorks(search), /invalid search response/i);
+  await assert.rejects(searchWorks(search, undefined, (usage) => reported.push(usage)), /invalid search response/i);
+  assert.deepEqual(reported, [{ httpStatus: 200, credits: 12 }, { httpStatus: 404, credits: null }]);
 });
 
 test("only matching provider-backed metadata produces a citation option", () => {
@@ -46,6 +167,49 @@ test("only matching provider-backed metadata produces a citation option", () => 
   assert.match(option.bibliography, /10\.1596\/978-1-4648-1897-4/);
   assert.deepEqual(formatCitations([{ ...record, id: SOURCE_ID, verification: "conflict",
     reference: null, verifiedAt: null }]), []);
+});
+
+test("manual references keep their provenance and format with or without optional metadata", () => {
+  const form = {
+    action: "save-manual", title: "  Community finance survey  ", authors: ["Example, Ada", "Research Council"],
+    manualType: "report", year: 2024, publication: "Research Institute", url: "https://example.org/report",
+  };
+  const input = manualSourceInput.parse(form);
+  assert.equal(input.title, "Community finance survey");
+  assert.equal(manualSourceInput.safeParse({ ...form, url: "javascript:alert(1)" }).success, false);
+  assert.equal(manualSourceInput.safeParse({ ...form, url: "https://user:password@example.org/" }).success, false);
+  assert.equal(manualSourceInput.safeParse({ ...form, verification: "verified" }).success, false);
+  const manual: SavedSource = {
+    ...input, provider: "manual", id: SOURCE_ID, workId: null, doi: null, abstract: null,
+    retrievedAt: RETRIEVED, verification: "unresolved", reference: null, verifiedAt: null,
+  };
+  const [complete] = formatCitations([manual]);
+  assert.equal(complete.id, SOURCE_ID);
+  assert.equal(complete.status, "user-supplied");
+  assert.match(complete.inline, /Example & Research Council, 2024/);
+  assert.match(complete.bibliography, /Research Institute/);
+  assert.match(complete.bibliography, /https:\/\/example\.org\/report/);
+  const [partial] = formatCitations([{ ...manual, authors: [], year: null, publication: null, url: null }]);
+  assert.match(partial.inline, /Community finance survey.*n\.d\./i);
+  assert.equal(formatCitations([{ ...manual, provider: "crossref" }]).length, 0);
+});
+
+test("the two named citation styles format the same stable source ID", () => {
+  const verified = assessMetadata(record, { ...crossref, author: crossref.author.slice(0, 2) });
+  const saved: SavedSource = { ...record, id: SOURCE_ID, verification: "verified",
+    reference: verified.reference, verifiedAt: RETRIEVED };
+  const { apa: [apa], harvard1: [harvard] } = formatCitationStyles([saved]);
+  assert.equal(apa.id, SOURCE_ID);
+  assert.equal(harvard.id, SOURCE_ID);
+  assert.match(apa.inline, /Demirgüç-Kunt & Klapper, 2022/);
+  assert.match(harvard.inline, /Demirgüç-Kunt and Klapper, 2022/);
+  assert.match(apa.bibliography, /https:\/\/doi\.org\//);
+  assert.match(harvard.bibliography, /Available at: https:\/\/doi\.org\//);
+
+  const project = { id: SOURCE_ID, title: "Research", pathway: "paper", mode: "proposal", consent: "on" };
+  assert.equal(projectInput.parse(project).citation_style, "apa");
+  assert.equal(projectInput.parse({ ...project, citation_style: "harvard1" }).citation_style, "harvard1");
+  assert.equal(projectInput.safeParse({ ...project, citation_style: "invented" }).success, false);
 });
 
 test("drafts retain a unique list of stable citation IDs and reject arbitrary nodes", () => {

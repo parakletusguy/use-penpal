@@ -1,15 +1,36 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import { Node, type JSONContent } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
-import { BadgeCheck, Bold, BookOpen, Check, Italic, Quote, Save, Sparkles } from "lucide-react";
+import type { Node as EditorNode } from "@tiptap/pm/model";
+import { NodeSelection } from "@tiptap/pm/state";
+import { Bold, BookOpen, Check, Download, History, Italic, Quote, Save, SearchCheck, Table2 } from "lucide-react";
 import type { CitationOption } from "@/lib/citations";
-import { projectRequest } from "@/lib/api-client";
-import { citedSourceIds, draftSchema, projectPath, sourcePath, type Draft } from "@/lib/workflow";
-import { EttaHeading, Modal } from "@/components/primitives";
+import { ProjectRequestError, projectRequest } from "@/lib/api-client";
+import type { AuditSource, CitationLocation } from "@/lib/citation-audit";
+import { readClaimSpan } from "@/lib/claims";
+import { citationStyleLabels, citedSourceIds, defaultCitationStyle, draftSchema,
+  projectPath, sourcePath, type CitationStyle, type Draft } from "@/lib/workflow";
+import { CitationStyleSelect, EttaAvatar, EttaHeading, Modal, UserSuppliedBadge, VerificationBadge } from "@/components/primitives";
+import { ClaimCheck, type SelectedClaim } from "@/components/claim-check";
+import { CitationAudit } from "@/components/citation-audit";
+import { ChapterOutline } from "@/components/chapter-outline";
+import { outlineEdit, SectionHeading } from "@/components/section-heading";
+import { outlineOf, reviseOutline, type OutlineChange } from "@/lib/outline";
+import { draftStoragePrefix, readLocalDraft, storeLocalDraft } from "@/lib/local-draft";
+import type { DraftRevision, PendingSave } from "@/lib/revision-model";
+import { RevisionHistory } from "@/components/revision-history";
+import { ManuscriptImportDialog } from "@/components/manuscript-import";
+import { ManuscriptExportDialog } from "@/components/manuscript-export";
+import { ManuscriptTable, ManuscriptTableDialog } from "@/components/manuscript-table";
+import type { ManuscriptTableAttrs } from "@/lib/manuscript-table";
+import { ManuscriptAlignmentDialog } from "@/components/manuscript-alignment";
+import { ManuscriptPreparationDialog } from "@/components/manuscript-preparation";
+import { WritingSuggestionDialog, WritingSuggestionsList, type SelectedWriting } from "@/components/writing-suggestion";
+import { readWritingSelection, type WritingSuggestion } from "@/lib/writing-suggestions";
 
 const format = StarterKit.configure({
   blockquote: false, bulletList: false, code: false, codeBlock: false,
@@ -18,8 +39,15 @@ const format = StarterKit.configure({
   underline: false, trailingNode: false,
 });
 
-function citationExtension(options: Map<string, CitationOption>, projectId: string) {
-  return Node.create({
+function createCitationPresentation(options: Record<CitationStyle, Map<string, CitationOption>>, projectId: string,
+  initialStyle: CitationStyle) {
+  let style = initialStyle;
+  const views = new Set<() => void>();
+  const lookup = (id: string) => options[style].get(id);
+  const linkAttributes = (source: CitationOption) => source.status === "user-supplied"
+    ? { title: "User-supplied citation", "aria-label": source.inline + " · User supplied" } : {};
+  const unresolved = "Unresolved citation";
+  const extension = Node.create({
     name: "citation",
     inline: true,
     group: "inline",
@@ -28,79 +56,453 @@ function citationExtension(options: Map<string, CitationOption>, projectId: stri
     addAttributes: () => ({ sourceId: { default: null } }),
     renderHTML({ node }) {
       const id = String(node.attrs.sourceId);
-      const source = options.get(id);
-      if (!source) return ["span", { class: "inline-citation", contenteditable: "false" }, "Unresolved citation"];
-      return ["a", { class: "inline-citation", href: sourcePath(projectId, id), contenteditable: "false" }, source.inline];
+      const source = lookup(id);
+      if (!source) return ["span", { class: "inline-citation", contenteditable: "false" }, unresolved];
+      return ["a", {
+        class: "inline-citation", href: sourcePath(projectId, id), contenteditable: "false",
+        ...linkAttributes(source),
+      }, source.inline];
+    },
+    renderText({ node }) {
+      return lookup(String(node.attrs.sourceId))?.inline ?? unresolved;
+    },
+    addNodeView() {
+      return ({ node }) => {
+        const dom = document.createElement("a");
+        dom.className = "inline-citation";
+        dom.contentEditable = "false";
+        let current = node;
+
+        function redraw() {
+          const source = lookup(String(current.attrs.sourceId));
+          dom.textContent = source?.inline ?? unresolved;
+          dom.removeAttribute("href");
+          dom.removeAttribute("title");
+          dom.removeAttribute("aria-label");
+          if (!source) return;
+          dom.setAttribute("href", sourcePath(projectId, source.id));
+          for (const [name, value] of Object.entries(linkAttributes(source))) {
+            if (value) dom.setAttribute(name, value);
+          }
+        }
+
+        views.add(redraw);
+        redraw();
+        return {
+          dom,
+          update(next) {
+            if (next.type !== current.type) return false;
+            current = next;
+            redraw();
+            return true;
+          },
+          ignoreMutation: () => true,
+          destroy() { views.delete(redraw); },
+        };
+      };
     },
   });
+  return {
+    extension,
+    setStyle(nextStyle: CitationStyle) {
+      style = nextStyle;
+      for (const redraw of views) redraw();
+    },
+  };
 }
 
-export function Writing({ id, title, heading, document, version, citations }: {
-  id: string; title: string; heading: string; document: Draft; version: number; citations: CitationOption[];
+type SaveState = "saved" | "changed" | "saving" | "offline" | "failed" | "conflict";
+
+export function Writing({ id, ownerId, title, document, version, initialCitationStyle = defaultCitationStyle, citationOptions, auditSources,
+  profileTopic, profileReviews, requestedSection, requestedParagraph, requestedAudit, suggestionsAvailable, abstractSourceIds }: {
+  id: string; ownerId: string; title: string; document: Draft; version: number;
+  profileTopic: string; profileReviews: string[]; requestedSection?: string; requestedParagraph?: { paragraph: number; version: number }; requestedAudit: boolean;
+  initialCitationStyle?: CitationStyle;
+  citationOptions: Record<CitationStyle, CitationOption[]>;
+  auditSources: AuditSource[];
+  suggestionsAvailable: boolean;
+  abstractSourceIds: string[];
 }) {
-  const [status, setStatus] = useState<"saved" | "changed" | "saving" | "failed">("saved");
+  const [status, setStatus] = useState<SaveState>("saved");
+  const [editCount, setEditCount] = useState(0);
+  const [history, setHistory] = useState(false);
+  const [exportVersion, setExportVersion] = useState<number | null>(null);
+  const [alignmentVersion, setAlignmentVersion] = useState<number | null>(null);
+  const [preparationVersion, setPreparationVersion] = useState<number | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [tableEdit, setTableEdit] = useState<{ position: number; document: EditorNode; table?: ManuscriptTableAttrs }>();
+  const [draftNotice, setDraftNotice] = useState("");
+  const [recovery, setRecovery] = useState(false);
+  const [localStored, setLocalStored] = useState(true);
   const [message, setMessage] = useState("");
   const [picker, setPicker] = useState(false);
+  const [auditDraft, setAuditDraft] = useState<Draft | null>(null);
+  const [claimCheck, setClaimCheck] = useState<{ selection: SelectedClaim | null } | null>(null);
+  const [writingReview, setWritingReview] = useState<{ selection: SelectedWriting; saved?: WritingSuggestion } | null>(null);
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false);
+  const [savedRevision, setSavedRevision] = useState(version);
   const [etta, setEtta] = useState(false);
   const [filter, setFilter] = useState("");
-  const [chosen, setChosen] = useState(citations[0]?.id ?? "");
+  const [citationStyle, setCitationStyle] = useState(initialCitationStyle);
+  const [chosen, setChosen] = useState(citationOptions[initialCitationStyle][0]?.id ?? "");
   const [activeIds, setActiveIds] = useState(() => citedSourceIds(document));
+  const [structuredDraft, setStructuredDraft] = useState(document);
+  const [currentSection, setCurrentSection] = useState(() => {
+    const firstParagraph = document.content.findIndex(({ type }) => type === "paragraph");
+    const earlier = firstParagraph > 0 ? document.content[firstParagraph - 1] : undefined;
+    return earlier?.type === "sectionHeading" ? earlier.attrs.id : outlineOf(document)[0]?.id ?? "";
+  });
   const draftVersion = useRef(version);
   const cursor = useRef<number | null>(null);
   const busy = useRef(false);
-  const options = useMemo(() => new Map(citations.map((item) => [item.id, item])), [citations]);
-  const extension = useMemo(() => citationExtension(options, id), [options, id]);
+  const pendingSave = useRef<PendingSave | null>(null);
+  const selectedStyle = useRef(initialCitationStyle);
+  const saveConflict = useRef(false);
+  const initialized = useRef(false);
+  const active = useRef(false);
+  const storageKey = draftStoragePrefix + ownerId + ":" + id;
+  const optionsByStyle = useMemo(() => ({
+    apa: new Map(citationOptions.apa.map((item) => [item.id, item])),
+    harvard1: new Map(citationOptions.harvard1.map((item) => [item.id, item])),
+  }), [citationOptions]);
+  const citations = citationOptions[citationStyle];
+  const options = optionsByStyle[citationStyle];
+  const [presentation] = useState(() => createCitationPresentation(optionsByStyle, id, initialCitationStyle));
+  const [tableExtension] = useState(() => ManuscriptTable.configure({ onEdit: (editor, position, table) => {
+    setTableEdit({ position, document: editor.state.doc, table });
+  } }));
 
   const editor = useEditor({
-    extensions: [format, extension],
+    extensions: [format, SectionHeading, presentation.extension, tableExtension],
     content: document,
     immediatelyRender: false,
     shouldRerenderOnTransaction: false,
     editorProps: {
-      attributes: { class: "manuscript-input", "aria-label": "Literature review draft", role: "textbox", "aria-multiline": "true" },
+      attributes: { class: "manuscript-input", "aria-label": "Research manuscript", role: "textbox", "aria-multiline": "true" },
     },
     onUpdate({ editor }) {
       const current = draftSchema.safeParse(editor.getJSON());
-      if (current.success) setActiveIds(citedSourceIds(current.data));
-      setStatus(busy.current ? "saving" : "changed");
-      setMessage("");
+      if (current.success) {
+        setActiveIds(citedSourceIds(current.data));
+        remember(current.data);
+      } else setLocalStored(false);
+      setEditCount((value) => value + 1);
+      setDraftNotice("");
+      if (!saveConflict.current) {
+        setStatus(busy.current ? "saving" : navigator.onLine ? "changed" : "offline");
+        setMessage("");
+      }
+    },
+    onSelectionUpdate({ editor }) {
+      const selected = editor.state.selection.$from.index(0);
+      for (let index = Math.min(selected, editor.state.doc.childCount - 1); index >= 0; index--) {
+        const node = editor.state.doc.child(index);
+        if (node.type.name === "sectionHeading") { setCurrentSection(String(node.attrs.id)); break; }
+      }
     },
   });
+
+  function openTable() {
+    if (!editor) return;
+    const { $to, to } = editor.state.selection;
+    setTableEdit({ position: $to.depth ? $to.after(1) : to, document: editor.state.doc });
+  }
+
+  function saveTable(table: ManuscriptTableAttrs | null) {
+    if (!editor || !tableEdit || !editor.state.doc.eq(tableEdit.document)) return "The draft changed. Reopen the table to edit the current draft.";
+    const { position } = tableEdit;
+    const transaction = editor.state.tr;
+    if (tableEdit.table) {
+      if (table) transaction.setNodeMarkup(position, undefined, table);
+      else transaction.delete(position, position + 1);
+    } else if (table) {
+      const node = editor.schema.nodes.manuscriptTable.create(table);
+      transaction.insert(position, node);
+      if (position === tableEdit.document.content.size) transaction.insert(position + node.nodeSize, editor.schema.nodes.paragraph.create());
+    }
+    const candidate = draftSchema.safeParse(transaction.doc.toJSON());
+    if (!candidate.success || JSON.stringify(candidate.data).length > 195_000) return "The table does not fit the draft limits. Try fewer rows or shorter cells.";
+    editor.view.dispatch(transaction.scrollIntoView());
+    setTableEdit(undefined);
+    return null;
+  }
   const formatting = useEditorState({
     editor,
     selector: ({ editor }) => ({ bold: editor?.isActive("bold"), italic: editor?.isActive("italic") }),
   });
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
 
-  async function saveDraft() {
-    if (!editor || busy.current) return;
-    const current = editor.getJSON();
-    if (!draftSchema.safeParse(current).success) {
+  function remember(draft: Draft) {
+    setLocalStored(storeLocalDraft(storageKey, { baseVersion: draftVersion.current, document: draft,
+      citationStyle: selectedStyle.current, pending: pendingSave.current }));
+  }
+
+  function applyStyle(style: CitationStyle) {
+    selectedStyle.current = style;
+    presentation.setStyle(style);
+    setCitationStyle(style);
+  }
+
+  function displayDraft(draft: Draft, style: CitationStyle) {
+    if (!editor) return;
+    applyStyle(style);
+    editor.chain().setMeta(outlineEdit, true).setMeta("addToHistory", false).setContent(draft, { emitUpdate: false }).run();
+    cursor.current = null;
+    setActiveIds(citedSourceIds(draft));
+    setStructuredDraft(draft);
+    setCurrentSection(outlineOf(draft)[0]?.id ?? "");
+  }
+
+  function getCurrentDraft() {
+    return editor ? draftSchema.safeParse(editor.getJSON()) : null;
+  }
+
+  async function saveDraft(nextStyle = selectedStyle.current, origin: PendingSave["origin"] = "manual") {
+    if (!editor || busy.current || saveConflict.current) return;
+    const current = getCurrentDraft();
+    if (!current?.success && !pendingSave.current) {
       setStatus("failed");
       setMessage("This draft exceeds the supported size or contains unsupported formatting.");
       return;
     }
+    if (nextStyle !== selectedStyle.current) applyStyle(nextStyle);
+    if (!pendingSave.current && current?.success) pendingSave.current = {
+      document: current.data, version: draftVersion.current, citationStyle: selectedStyle.current,
+      operationId: crypto.randomUUID(), origin,
+    };
+    const sent = pendingSave.current;
+    if (!sent) return;
+    if (current?.success) remember(current.data);
+    if (!navigator.onLine) { setStatus("offline"); return; }
     busy.current = true;
     setStatus("saving");
     setMessage("");
     try {
-      const response = await projectRequest<{ version: number }>(id, "PATCH", {
-        document: current, version: draftVersion.current,
-      });
+      const response = await projectRequest<{ version: number }>(id, "PATCH", sent, AbortSignal.timeout(20_000));
+      if (!active.current) return;
+      pendingSave.current = null;
       draftVersion.current = response.version;
-      setStatus(JSON.stringify(editor.getJSON()) === JSON.stringify(current) ? "saved" : "changed");
+      setSavedRevision(response.version);
+      const latest = getCurrentDraft();
+      if (!latest?.success) {
+        setStatus("failed");
+        setMessage("The previous revision saved. The latest edit exceeds the supported size or formatting.");
+      } else if (JSON.stringify(latest.data) !== JSON.stringify(sent.document) || selectedStyle.current !== sent.citationStyle) {
+        remember(latest.data);
+        setStatus("changed");
+      } else {
+        storeLocalDraft(storageKey, null);
+        setStatus("saved");
+      }
     } catch (error) {
-      setStatus("failed");
-      setMessage(error instanceof Error ? error.message : "Your draft couldn’t be saved.");
+      if (!active.current) return;
+      const conflict = error instanceof ProjectRequestError && error.status === 409;
+      if (error instanceof ProjectRequestError && error.status < 500) pendingSave.current = null;
+      saveConflict.current = conflict;
+      const latest = getCurrentDraft();
+      if (latest?.success) remember(latest.data);
+      const disconnected = !navigator.onLine || error instanceof TypeError;
+      setStatus(conflict ? "conflict" : disconnected ? "offline" : "failed");
+      if (!disconnected) setMessage(error instanceof Error ? error.message : "Your draft couldn’t be saved.");
     } finally {
       busy.current = false;
     }
   }
 
+  const autosave = useEffectEvent(() => { void saveDraft(selectedStyle.current, "autosave"); });
+  useEffect(() => {
+    if (!editor || status !== "changed") return;
+    const timer = window.setTimeout(() => autosave(), 1500);
+    return () => window.clearTimeout(timer);
+  }, [editor, status, editCount]);
+
+  const initializeLocalDraft = useEffectEvent(() => {
+    if (initialized.current) return;
+    initialized.current = true;
+    const local = readLocalDraft(storageKey);
+    if (!local) return;
+    draftVersion.current = local.baseVersion;
+    pendingSave.current = local.pending;
+    displayDraft(local.document, local.citationStyle);
+    if (local.baseVersion !== version && !local.pending) {
+      saveConflict.current = true;
+      setStatus("conflict");
+      setMessage("A newer revision has been saved. Your unsaved draft is open in this tab.");
+    } else setStatus(navigator.onLine ? "changed" : "offline");
+  });
+  useEffect(() => {
+    if (!editor) return;
+    const frame = window.requestAnimationFrame(() => initializeLocalDraft());
+    return () => window.cancelAnimationFrame(frame);
+  }, [editor]);
+
+  const retryAfterReconnect = useEffectEvent(() => {
+    if (status === "offline") void saveDraft(selectedStyle.current, "autosave");
+  });
+  useEffect(() => {
+    const online = () => retryAfterReconnect();
+    window.addEventListener("online", online);
+    return () => window.removeEventListener("online", online);
+  }, []);
+
+  function acceptSavedRevision(revision: DraftRevision) {
+    displayDraft(revision.document, revision.citation_style);
+    draftVersion.current = revision.version;
+    setSavedRevision(revision.version);
+    storeLocalDraft(storageKey, null);
+    setStatus("saved");
+    setMessage("");
+  }
+
   function openPicker() {
     if (!editor) return;
+    if (editor.state.selection.$from.parent.type.name !== "paragraph") {
+      setMessage("Choose a paragraph or use Write here before inserting a citation.");
+      return;
+    }
     cursor.current = editor.state.selection.to;
     setFilter("");
     setPicker(true);
+  }
+
+  function openClaimCheck() {
+    if (!editor) return;
+    if (status !== "saved") {
+      setMessage("Save the draft before checking a claim.");
+      return;
+    }
+    const { $from, $to, empty } = editor.state.selection;
+    const block = $from.index(0);
+    if (empty || $from.depth !== 1 || $to.depth !== 1 || $to.index(0) !== block || $from.parent.type.name !== "paragraph") {
+      setMessage("Select a statement from one paragraph to check its support.");
+      return;
+    }
+    const parsed = draftSchema.safeParse(editor.getJSON());
+    const paragraph = parsed.success ? parsed.data.content.slice(0, block).filter(({ type }) => type === "paragraph").length : -1;
+    const span = { paragraph, from: $from.parentOffset, to: $to.parentOffset };
+    const selected = parsed.success ? readClaimSpan(parsed.data, span) : null;
+    const sourceIds = selected?.sources.filter((sourceId) => options.has(sourceId));
+    if (!selected || !sourceIds?.length) {
+      setMessage("Select claim text from a paragraph with a saved citation.");
+      return;
+    }
+    setMessage("");
+    setClaimCheck({ selection: { text: selected.text, span, sourceIds, version: draftVersion.current } });
+  }
+
+  function openWritingSuggestion() {
+    if (!editor || !suggestionsAvailable) return;
+    setEtta(false);
+    if (status !== "saved") {
+      setMessage("Save the draft before requesting a writing suggestion.");
+      return;
+    }
+    const { $from, $to, empty } = editor.state.selection;
+    const block = $from.index(0);
+    if (empty || $from.depth !== 1 || $to.depth !== 1 || $to.index(0) !== block || $from.parent.type.name !== "paragraph") {
+      setMessage("Select text within one saved paragraph to ask Etta for an edit.");
+      return;
+    }
+    const parsed = getCurrentDraft();
+    if (!parsed?.success) return;
+    const paragraph = parsed.data.content.slice(0, block).filter(({ type }) => type === "paragraph").length;
+    const span = { paragraph, from: $from.parentOffset, to: $to.parentOffset };
+    const selected = readWritingSelection(parsed.data, span);
+    if (!selected) {
+      setMessage("Select 8–900 characters with matching formatting. Leave citation markers and line breaks outside the selection.");
+      return;
+    }
+    setMessage("");
+    setDraftNotice("");
+    const abstracts = auditSources.filter(({ id }) => selected.sourceIds.includes(id) && abstractSourceIds.includes(id))
+      .map(({ id, title }) => ({ id, title }));
+    setWritingReview({ selection: { original: selected.original, section: selected.section, span, abstracts, version: draftVersion.current } });
+  }
+
+  function openCitationAudit() {
+    if (!editor) return;
+    const draft = draftSchema.safeParse(editor.getJSON());
+    if (!draft.success) {
+      setMessage("The citation audit needs a draft with supported formatting.");
+      return;
+    }
+    setAuditDraft(draft.data);
+  }
+
+  function jumpToCitation({ paragraph, offset }: CitationLocation) {
+    if (!editor) return;
+    let position = 0;
+    let block = 0;
+    editor.state.doc.forEach((node, start) => {
+      if (node.type.name === "paragraph" && block++ === paragraph) position = start + 1 + offset;
+    });
+    setAuditDraft(null);
+    if (position > 0) requestAnimationFrame(() => {
+      editor.chain().setNodeSelection(position).focus().scrollIntoView().run();
+    });
+  }
+
+  function jumpToSavedParagraph(targetParagraph: number, checkedVersion: number) {
+    if (!editor || status !== "saved" || draftVersion.current !== checkedVersion) {
+      setMessage("The draft changed. Reopen the review to find the current paragraph.");
+      return;
+    }
+    let paragraph = 0;
+    let position = 0;
+    editor.state.doc.forEach((node, start) => {
+      if (node.type.name === "paragraph" && ++paragraph === targetParagraph) position = start + 1;
+    });
+    if (position > 0) requestAnimationFrame(() => {
+      editor.chain().setTextSelection(position).focus().scrollIntoView().run();
+    });
+  }
+
+  function goToSection(id: string, write = false) {
+    if (!editor) return;
+    let position = -1;
+    let after = -1;
+    let hasParagraph = false;
+    editor.state.doc.forEach((node, start, index) => {
+      if (node.type.name !== "sectionHeading" || node.attrs.id !== id) return;
+      position = start;
+      after = start + node.nodeSize;
+      hasParagraph = editor.state.doc.maybeChild(index + 1)?.type.name === "paragraph";
+    });
+    if (position < 0) return;
+    setCurrentSection(id);
+    if (write) {
+      const chain = editor.chain();
+      if (!hasParagraph) chain.insertContentAt(after, { type: "paragraph" });
+      chain.setTextSelection(after + 1).focus().scrollIntoView().run();
+      return;
+    }
+    editor.view.dispatch(editor.state.tr.setSelection(NodeSelection.create(editor.state.doc, position)));
+    const heading = editor.view.nodeDOM(position);
+    if (heading instanceof HTMLElement) {
+      heading.scrollIntoView({ block: "nearest" });
+      heading.focus({ preventScroll: true });
+    }
+  }
+
+  function changeOutline(change: OutlineChange) {
+    if (!editor || busy.current) return false;
+    const current = draftSchema.safeParse(editor.getJSON());
+    if (!current.success) {
+      setMessage("Save a supported draft before changing its outline.");
+      return false;
+    }
+    const next = reviseOutline(current.data, change);
+    if (!draftSchema.safeParse(next).success) {
+      setMessage("The outline can contain up to 75 sections. Use a title of 1–120 characters.");
+      return false;
+    }
+    if (!editor.chain().setMeta(outlineEdit, true).setMeta("addToHistory", false).setContent(next).run()) return false;
+    setStructuredDraft(next);
+    setCurrentSection(change.id);
+    return true;
   }
 
   function insertCitation() {
@@ -116,32 +518,100 @@ export function Writing({ id, title, heading, document, version, citations }: {
     void saveDraft();
   }
 
+  const openRequestedLocation = useEffectEvent(() => {
+    if (requestedAudit) openCitationAudit();
+    else if (requestedParagraph) jumpToSavedParagraph(requestedParagraph.paragraph, requestedParagraph.version);
+    else if (requestedSection) goToSection(requestedSection);
+  });
+  useEffect(() => {
+    if (!editor || (!requestedSection && !requestedParagraph && !requestedAudit)) return;
+    const frame = window.requestAnimationFrame(() => openRequestedLocation());
+    return () => window.cancelAnimationFrame(frame);
+  }, [editor, requestedSection, requestedParagraph, requestedAudit]);
+
   const filtered = citations.filter(({ title }) => title.toLowerCase().includes(filter.trim().toLowerCase()));
   const preview = filtered.find((item) => item.id === chosen);
   const used = activeIds.flatMap((sourceId) => {
     const item = options.get(sourceId);
     return item ? [item] : [];
   }).sort((a, b) => a.bibliography.localeCompare(b.bibliography));
+  const unresolved = activeIds.length - used.length;
+  const sectionTitle = outlineOf(structuredDraft).find(({ id }) => id === currentSection)?.title ?? "Manuscript";
 
   const ettaBody = (
     <>
       <p className="scope"><strong>Project</strong><span>{title}</span></p>
-      <p className="scope"><strong>Current section</strong><span>Literature review</span></p>
-      <p className="etta-note">Use a verified reference from this project. Ask whether the available text supports the sentence you are citing.</p>
+      {profileTopic && profileTopic !== title && <p className="scope"><strong>Research topic</strong><span>{profileTopic}</span></p>}
+      <p className="scope"><strong>Current section</strong><span>{sectionTitle}</span></p>
+      <button className="text-button inline-link" type="button" disabled={!editor || status !== "saved"} onClick={() => {
+        setEtta(false);
+        setMessage("");
+        setAlignmentVersion(savedRevision);
+      }}>Check research alignment</button>
+      <button className="text-button inline-link" type="button" disabled={!editor || status !== "saved"} onClick={() => {
+        setEtta(false);
+        setMessage("");
+        setPreparationVersion(savedRevision);
+      }}>Prepare manuscript</button>
+      {suggestionsAvailable ? <button className="button secondary" type="button" disabled={!editor}
+        onMouseDown={(event) => event.preventDefault()} onClick={openWritingSuggestion}>Ask Etta to edit</button>
+        : <p className="etta-note">Writing suggestions are unavailable for this deployment.</p>}
+      <button className="text-button inline-link" type="button" onClick={() => {
+        setEtta(false);
+        setSuggestionsOpen(true);
+      }}>Review saved suggestions</button>
+      <p className="etta-note">Use a saved reference from this project. Check the metadata and whether the available text supports the sentence you are citing.</p>
       <Link className="inline-link" href={projectPath(id, "literature")}><BookOpen size={17} aria-hidden="true" />Review sources</Link>
+      <p><Link className="inline-link" href={projectPath(id, "profile")}>Research profile</Link></p>
     </>
   );
 
   return (
     <section>
       <header className="page-heading heading-actions">
-        <div><h1>Literature review</h1><p>Draft · APA 7</p></div>
-        <button className="button secondary" type="button" disabled={!editor || status === "saving" || status === "saved"}
-          onClick={() => void saveDraft()}><Save size={17} aria-hidden="true" />Save draft</button>
+        <div><h1>Write</h1><p>{title}</p></div>
+        <div className="draft-actions">
+          <CitationStyleSelect value={citationStyle} disabled={!editor || status === "saving" || status === "conflict"}
+            onChange={(style) => void saveDraft(style)} />
+          <button className="button secondary" type="button" disabled={!editor || status === "saving" || status === "saved" || status === "conflict"}
+            onClick={() => void saveDraft()}><Save size={17} aria-hidden="true" />Save draft</button>
+          <button className="button secondary" type="button" onClick={() => setHistory(true)}>
+            <History size={17} aria-hidden="true" />Revision history
+          </button>
+          <button className="button secondary" type="button" onClick={() => setExportVersion(savedRevision)}>
+            <Download size={17} aria-hidden="true" />Export manuscript
+          </button>
+          <Link className="button secondary" href={projectPath(id, "review")}><SearchCheck size={17} aria-hidden="true" />Review manuscript</Link>
+        </div>
       </header>
+      {profileReviews.length > 0 && <p className="notice warning profile-banner">
+        Research profile changes flagged {profileReviews.join(", ").toLowerCase()} for review.{" "}
+        <Link className="inline-link" href={projectPath(id, "profile")}>Review profile changes</Link>
+      </p>}
+      <p className="draft-save-status" role="status">
+        <span className={"badge " + (status === "saved" ? "success" : status === "conflict" ? "warning" : "neutral")}>
+          {status === "saved" && <Check size={15} aria-hidden="true" />}
+          {{ saved: "Saved", changed: "Unsaved changes", saving: "Saving…", failed: "Draft needs saving",
+            offline: "Offline draft", conflict: "Revision conflict" }[status]}
+        </span>
+      </p>
       {message && <p className="notice warning" role="alert">{message}</p>}
-      <div className="split writing">
-        <div>
+      {draftNotice && <p className="notice" role="status">{draftNotice}</p>}
+      {status === "offline" && <p className="notice warning" role="status">
+        {localStored ? "Your unsaved edits are kept in this tab. PenPal will retry when you reconnect."
+          : "Your unsaved edits are still in the editor. Keep this tab open and retry when you reconnect."}
+      </p>}
+      {status === "conflict" && <div className="chapter-actions">
+        <button className="button secondary" type="button" onClick={() => setRecovery(true)}>Review unsaved text</button>
+      </div>}
+      <div className="split writing writing-layout">
+        <div className="writing-side">
+          <ChapterOutline document={structuredDraft} current={currentSection} disabled={!editor || status === "saving"}
+            onNavigate={goToSection} onWrite={(id) => goToSection(id, true)} onChange={changeOutline} />
+          <button className="button secondary" type="button" onClick={() => setImportOpen(true)}>Import manuscript</button>
+          <aside className="panel etta-desktop"><EttaHeading />{ettaBody}</aside>
+        </div>
+        <div className="writing-canvas">
           <div className="editor-toolbar" aria-label="Draft tools">
             <span className="type-style">Body</span>
             <button className="icon-button" type="button" aria-label="Bold" aria-pressed={formatting?.bold ?? false} disabled={!editor}
@@ -151,52 +621,113 @@ export function Writing({ id, title, heading, document, version, citations }: {
             <button className="button mint" type="button" disabled={!editor || status === "saving"} onClick={openPicker}>
               <Quote size={18} aria-hidden="true" />Insert citation
             </button>
-            <button className="icon-button etta-mobile" type="button" aria-label="Ask Etta" onClick={() => setEtta(true)}><Sparkles size={19} aria-hidden="true" /></button>
+            <button className="button secondary" type="button" disabled={!editor || status === "saving"} onClick={openTable}>
+              <Table2 size={18} aria-hidden="true" />Insert table
+            </button>
+            <button className="button secondary" type="button" disabled={!editor || status === "saving"}
+              onMouseDown={(event) => event.preventDefault()} onClick={openClaimCheck}>
+              <SearchCheck size={17} aria-hidden="true" />Check claim
+            </button>
+            <button className="icon-button etta-mobile" type="button" aria-label="Ask Etta"
+              onMouseDown={(event) => event.preventDefault()} onClick={() => setEtta(true)}><EttaAvatar /></button>
           </div>
-          <article className="panel manuscript">
-            <h2>{heading}</h2>
+          <article className="panel manuscript" aria-label="Continuous manuscript">
             <EditorContent editor={editor} />
             {!editor && <p className="editor-loading" role="status">Opening draft…</p>}
             {used.length > 0 && (
               <section className="references">
-                <h3>References</h3>
+                <h3>Cited references</h3>
                 <ol>{used.map((item) => (
-                  <li key={item.id}>{item.bibliography}<Link href={sourcePath(id, item.id)} className="inline-link">View saved source<span className="sr-only"> {item.title}</span></Link></li>
+                  <li key={item.id}>
+                    {item.bibliography}
+                    {item.status === "user-supplied" && <> <UserSuppliedBadge /></>}
+                    <Link href={sourcePath(id, item.id)} className="inline-link">View saved source<span className="sr-only"> {item.title}</span></Link>
+                  </li>
                 ))}</ol>
               </section>
             )}
           </article>
           <div className="draft-status" role="status">
-            <span className={"badge " + (status === "saved" ? "success" : "neutral")}>
-              {status === "saved" && <Check size={15} aria-hidden="true" />}
-              {{ saved: "Saved", changed: "Unsaved changes", saving: "Saving…", failed: "Draft needs saving" }[status]}
-            </span>
-            {used.length > 0 && <span className="badge neutral">Claim support unassessed</span>}
+            {unresolved > 0 && <span className="badge warning">
+              {unresolved === 1 ? "1 cited reference needs review" : unresolved + " cited references need review"}
+            </span>}
+            <button className="text-button inline-link" disabled={!editor} type="button" onClick={openCitationAudit}>Citation audit</button>
+            <button className="text-button inline-link" type="button" onClick={() => setClaimCheck({ selection: null })}>Saved claim checks</button>
           </div>
         </div>
-        <aside className="panel etta-desktop"><EttaHeading />{ettaBody}</aside>
       </div>
-      {etta && <Modal title="Ask Etta" onClose={() => setEtta(false)}>{ettaBody}</Modal>}
+      {history && <RevisionHistory projectId={id} savedVersion={savedRevision} canRestore={status === "saved"}
+        citations={optionsByStyle} onRestore={acceptSavedRevision} onClose={() => setHistory(false)} onExport={(selected) => {
+          setHistory(false);
+          setExportVersion(selected);
+        }} />}
+      {exportVersion !== null && <ManuscriptExportDialog key={exportVersion} projectId={id} version={exportVersion}
+        pendingEdits={status !== "saved"} onClose={() => setExportVersion(null)} />}
+      {tableEdit && <ManuscriptTableDialog initial={tableEdit.table} onClose={() => setTableEdit(undefined)} onSave={saveTable} />}
+      {alignmentVersion !== null && <ManuscriptAlignmentDialog key={alignmentVersion} projectId={id} version={alignmentVersion}
+        onJump={(finding, version) => { setAlignmentVersion(null); jumpToSavedParagraph(finding.paragraph, version); }}
+        onClose={() => setAlignmentVersion(null)} />}
+      {preparationVersion !== null && <ManuscriptPreparationDialog key={preparationVersion} projectId={id} version={preparationVersion}
+        onJump={(paragraph, version) => { setPreparationVersion(null); jumpToSavedParagraph(paragraph, version); }}
+        onClose={() => setPreparationVersion(null)} />}
+      {importOpen && <ManuscriptImportDialog projectId={id} version={savedRevision} outline={outlineOf(structuredDraft)}
+        canApply={status === "saved" && Boolean(editor)} onClose={() => setImportOpen(false)} onApply={(revision, fileName) => {
+          acceptSavedRevision(revision);
+          setDraftNotice("Added text from " + fileName + " in revision " + (revision.version + 1) + ".");
+          setImportOpen(false);
+        }} />}
+      {recovery && <Modal title="Unsaved draft" onClose={() => setRecovery(false)}>
+        <label className="field">Your unsaved text<textarea rows={9} value={editor?.getText({ blockSeparator: "\n\n" }) ?? ""} readOnly /></label>
+        <p>Copy any text you want to keep before opening the latest revision.</p>
+        <div className="dialog-actions">
+          <button className="button secondary" type="button" onClick={() => setRecovery(false)}>Keep editing here</button>
+          <button className="button primary" type="button" onClick={() => {
+            storeLocalDraft(storageKey, null);
+            window.location.reload();
+          }}>Discard local edits and reopen</button>
+        </div>
+      </Modal>}
+      {etta && <Modal title={<><EttaAvatar size={32} />Ask Etta</>} onClose={() => setEtta(false)}>{ettaBody}</Modal>}
+      {suggestionsOpen && <WritingSuggestionsList projectId={id} version={savedRevision} onClose={() => setSuggestionsOpen(false)}
+        onReview={(saved) => {
+          setSuggestionsOpen(false);
+          setWritingReview({ selection: { original: saved.original, section: saved.section,
+            version: saved.draft_version, span: saved.span, abstracts: [] }, saved });
+        }} />}
+      {writingReview && <WritingSuggestionDialog projectId={id} selected={writingReview.selection} initialSuggestion={writingReview.saved}
+        canApply={status === "saved" && savedRevision === writingReview.selection.version} onClose={() => setWritingReview(null)}
+        onApply={(revision, edited) => {
+          acceptSavedRevision(revision);
+          setDraftNotice((edited ? "Applied edited suggestion" : "Applied Etta’s suggestion") + " in revision " + (revision.version + 1) + ".");
+          setWritingReview(null);
+        }} onReject={() => {
+          setDraftNotice("Suggestion rejected.");
+          setWritingReview(null);
+        }} />}
+      {claimCheck && <ClaimCheck projectId={id} selected={claimCheck.selection} citations={citations} sources={auditSources}
+        currentVersion={savedRevision} onClose={() => setClaimCheck(null)} />}
+      {auditDraft && <CitationAudit projectId={id} draft={auditDraft} sources={auditSources} saved={status === "saved"}
+        onJump={jumpToCitation} onClose={() => setAuditDraft(null)} />}
       {picker && (
         <Modal title="Insert citation" onClose={() => setPicker(false)}>
           {citations.length ? (
             <>
-              <p>Choose a verified reference saved to this project.</p>
+              <p>Choose a verified or user-supplied reference saved to this project.</p>
               <label className="field picker-filter">Search saved references
                 <input type="search" value={filter} onChange={(event) => setFilter(event.target.value)} />
               </label>
               <fieldset className="picker-options">
-                <legend className="sr-only">Verified references</legend>
+                <legend className="sr-only">Saved references</legend>
                 {filtered.map((item) => (
                   <label className="reference-option" key={item.id}>
                     <input type="radio" name="citation" checked={item.id === chosen} onChange={() => setChosen(item.id)} />
                     <span>{item.title}<small>{item.inline}</small></span>
-                    <span className="badge success"><BadgeCheck size={15} aria-hidden="true" />Metadata verified</span>
+                    {item.status === "user-supplied" ? <UserSuppliedBadge /> : <VerificationBadge status="verified" />}
                   </label>
                 ))}
                 {!filtered.length && <p>No saved references match your search.</p>}
               </fieldset>
-              {preview && <div className="citation-preview"><strong>APA 7 preview</strong><p>{preview.inline}</p></div>}
+              {preview && <div className="citation-preview"><strong>{citationStyleLabels[citationStyle]} preview</strong><p>{preview.inline}</p></div>}
               <div className="dialog-actions">
                 <button className="button secondary" type="button" onClick={() => setPicker(false)}>Cancel</button>
                 <button className="button primary" type="button" onClick={insertCitation} disabled={!preview}>
@@ -204,7 +735,7 @@ export function Writing({ id, title, heading, document, version, citations }: {
                 </button>
               </div>
             </>
-          ) : <div className="no-citations"><p>Save a source and verify its metadata to enable insertion.</p>
+          ) : <div className="no-citations"><p>Save a verified or user-supplied source to enable insertion.</p>
             <Link href={projectPath(id, "literature")} className="button primary">Find sources</Link></div>}
         </Modal>
       )}

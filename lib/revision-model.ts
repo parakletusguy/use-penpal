@@ -1,0 +1,69 @@
+import { z } from "zod";
+import type { CitationOption } from "./citations";
+import { tablePlainText } from "./manuscript-table.ts";
+import { citationStyleSchema, draftSchema, draftVersionSchema, type CitationStyle, type Draft } from "./workflow.ts";
+
+export type RevisionOrigin = "initial" | "manual" | "autosave" | "restored";
+export type RevisionSummary = {
+  version: number;
+  citation_style: CitationStyle;
+  origin: RevisionOrigin;
+  restored_from: number | null;
+  created_at: string;
+  import_id?: string;
+  suggestion?: { id: string; edited: boolean };
+};
+export type DraftRevision = RevisionSummary & { document: Draft };
+
+export const pendingSaveSchema = z.strictObject({
+  version: draftVersionSchema,
+  operationId: z.uuid(),
+  origin: z.enum(["manual", "autosave"]),
+  document: draftSchema,
+  citationStyle: citationStyleSchema,
+});
+export type PendingSave = z.infer<typeof pendingSaveSchema>;
+
+export const localDraftSchema = z.strictObject({
+  baseVersion: draftVersionSchema,
+  document: draftSchema,
+  citationStyle: citationStyleSchema,
+  pending: pendingSaveSchema.nullable(),
+}).refine(({ baseVersion, pending }) => !pending || pending.version === baseVersion);
+export type LocalDraft = z.infer<typeof localDraftSchema>;
+
+export function revisionLines(document: Draft, citations: ReadonlyMap<string, CitationOption>) {
+  return document.content.flatMap((block) => {
+    if (block.type === "sectionHeading") return [block.attrs.title];
+    if (block.type === "manuscriptTable") return [tablePlainText(block.attrs)];
+    const text = block.content?.map((node) => {
+      if (node.type === "text") return node.text;
+      if (node.type === "hardBreak") return "\n";
+      return citations.get(node.attrs.sourceId)?.inline ?? "[Unresolved citation]";
+    }).join("");
+    return text ? [text] : [];
+  });
+}
+
+export function compareRevisionLines(previous: string[], current: string[]) {
+  // Align unchanged lines in document order, including repeated text.
+  const aligned = Array.from({ length: previous.length + 1 }, () => new Uint16Array(current.length + 1));
+  for (let left = previous.length - 1; left >= 0; left--) {
+    for (let right = current.length - 1; right >= 0; right--) {
+      aligned[left][right] = previous[left] === current[right] ? aligned[left + 1][right + 1] + 1
+        : Math.max(aligned[left + 1][right], aligned[left][right + 1]);
+    }
+  }
+  const removed = new Set<number>();
+  const added = new Set<number>();
+  let left = 0;
+  let right = 0;
+  while (left < previous.length && right < current.length) {
+    if (previous[left] === current[right]) { left++; right++; }
+    else if (aligned[left + 1][right] >= aligned[left][right + 1]) removed.add(left++);
+    else added.add(right++);
+  }
+  for (; left < previous.length; left++) removed.add(left);
+  for (; right < current.length; right++) added.add(right);
+  return { removed, added };
+}

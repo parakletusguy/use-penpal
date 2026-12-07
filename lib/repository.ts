@@ -1,40 +1,62 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import { getSession, writer } from "@/lib/supabase";
-import type { DiscoveryRecord, Draft, Project, ReferenceRecord, SavedSource, Verification } from "@/lib/workflow";
-import { citedSourceIds, consentVersion } from "@/lib/workflow";
-import { getWork, verifyWork } from "@/lib/providers";
+import type { DiscoveryRecord, DuplicateReview, ManualSourceInput, Project,
+  ReferenceRecord, SavedSource, SourceSaveResponse, Verification } from "@/lib/workflow";
+import { consentVersion } from "@/lib/workflow";
+import { getWork, resolveDoi, verifyWork, type VerificationResult } from "@/lib/providers";
+import { reserveDiscoveryAttempt } from "@/lib/discovery-search";
+import type { PublicationStatus } from "@/lib/publication-status";
+import { startManuscript, type OutlineTemplate } from "@/lib/outline";
+import type { ProjectFolder, ProjectManagementInput, ProjectSummary } from "@/lib/project-management";
 
 type Session = NonNullable<Awaited<ReturnType<typeof getSession>>>;
 const summaries = "id,title,pathway,mode,updated_at";
-const columns = summaries + ",draft,draft_version";
+const managedSummaries = `${summaries},lifecycle,management_version` as const;
+const columns = summaries + ",draft,draft_version,citation_style";
 
-export async function listProjects(session: Session) {
+export async function listProjects(session: Session, folder: ProjectFolder = "active") {
   const { data, error } = await session.client.from("research_projects")
-    .select(summaries).eq("owner_id", session.id).order("updated_at", { ascending: false });
+    .select(managedSummaries).eq("owner_id", session.id).eq("lifecycle", folder)
+    .order("updated_at", { ascending: false }).order("id");
   if (error) throw error;
-  return data as Omit<Project, "draft" | "draft_version">[];
+  return data as ProjectSummary[];
 }
 
 export async function getProject(session: Session, id: string) {
   const { data, error } = await session.client.from("research_projects")
-    .select(columns).eq("owner_id", session.id).eq("id", id).maybeSingle();
+    .select(columns).eq("owner_id", session.id).eq("id", id).neq("lifecycle", "trashed").maybeSingle();
   if (error) throw error;
   return data as Project | null;
 }
 
 export async function ownsProject(session: Session, id: string) {
   const { data, error } = await session.client.from("research_projects")
-    .select("id").eq("owner_id", session.id).eq("id", id).maybeSingle();
+    .select("id").eq("owner_id", session.id).eq("id", id).neq("lifecycle", "trashed").maybeSingle();
   if (error) throw error;
   return Boolean(data);
 }
 
-export async function createProject(session: Session, input: Pick<Project, "id" | "title" | "pathway" | "mode">) {
+export async function createProject(session: Session, input: Pick<Project, "id" | "title" | "pathway" | "mode" | "citation_style">,
+  template?: OutlineTemplate) {
   const { error } = await writer().from("research_projects")
-    .insert({ ...input, owner_id: session.id, consent_version: consentVersion });
+    .insert({ ...input, owner_id: session.id, consent_version: consentVersion,
+      draft: startManuscript(input.pathway, input.mode, template) });
   if (error?.code === "23505" && await ownsProject(session, input.id)) return;
   if (error) throw error;
+}
+
+type ManagementResult = { status: "saved"; id: string } | { status: "invalid" | "conflict" | "not-found" };
+
+export async function manageProject(session: Session, id: string, input: ProjectManagementInput) {
+  const scope = { p_owner_id: session.id, p_project_id: id, p_version: input.version };
+  const client = writer();
+  const { data, error } = await (input.action === "duplicate"
+    ? client.rpc("duplicate_research_project", { ...scope, p_copy_id: input.operationId, p_title: input.title })
+    : client.rpc("manage_research_project", { ...scope, p_operation_id: input.operationId,
+      p_action: input.action, p_title: input.action === "rename" ? input.title : null }));
+  if (error) throw error;
+  return data as ManagementResult;
 }
 
 type SourceRow = {
@@ -43,13 +65,14 @@ type SourceRow = {
   verification: Verification;
   reference: ReferenceRecord | null;
   verified_at: string | null;
+  publication_status: PublicationStatus | null;
 };
 
-const sourceColumns = "id,record,verification,reference,verified_at";
+const sourceColumns = "id,record,verification,reference,verified_at,publication_status";
 
 function toSource(row: SourceRow): SavedSource {
   return { ...row.record, id: row.id, verification: row.verification,
-    reference: row.reference, verifiedAt: row.verified_at };
+    reference: row.reference, verifiedAt: row.verified_at, publicationStatus: row.publication_status ?? undefined };
 }
 
 export async function listSources(session: Session, projectId: string) {
@@ -59,24 +82,62 @@ export async function listSources(session: Session, projectId: string) {
   return (data as SourceRow[]).map(toSource);
 }
 
-async function lookupSource(session: Session, projectId: string, field: "provider_work_id" | "source_key", value: string) {
+export async function listCitedSources(session: Session, projectId: string, ids: string[]) {
+  const sources: SavedSource[] = [];
+  // Keep each PostgREST row filter short even when a draft has a large bibliography.
+  const pageSize = 80;
+  for (let offset = 0; offset < ids.length; offset += pageSize) {
+    const { data, error } = await session.client.from("research_sources").select(sourceColumns)
+      .eq("project_id", projectId).eq("owner_id", session.id).in("id", ids.slice(offset, offset + pageSize));
+    if (error) throw error;
+    sources.push(...(data as SourceRow[]).map(toSource));
+  }
+  return sources.sort((left, right) => left.id.localeCompare(right.id));
+}
+
+async function lookupSource(session: Session, projectId: string, field: "id" | "provider_work_id" | "source_key", value: string) {
   const { data, error } = await session.client.from("research_sources").select(sourceColumns)
     .eq("owner_id", session.id).eq("project_id", projectId).eq(field, value).maybeSingle();
   if (error) throw error;
   return data ? toSource(data as SourceRow) : null;
 }
 
-export async function saveSource(session: Session, projectId: string, workId: string, signal: AbortSignal) {
-  const existing = await lookupSource(session, projectId, "provider_work_id", workId);
-  if (existing && existing.verification !== "unavailable") return existing;
-  const record = existing ?? await getWork(workId, signal);
-  if (!record) return null;
+export function getSavedSource(session: Session, projectId: string, sourceId: string) {
+  return lookupSource(session, projectId, "id", sourceId);
+}
 
-  const sourceKey = createHash("sha256").update(record.doi ? "doi:" + record.doi : "openalex:" + record.workId).digest("hex");
-  const duplicate = existing ?? await lookupSource(session, projectId, "source_key", sourceKey);
-  if (duplicate && duplicate.verification !== "unavailable") return duplicate;
-  const canonicalRecord = duplicate ?? record;
-  const result = await verifyWork(canonicalRecord, signal);
+export async function recordPublicationStatus(session: Session, projectId: string, source: SavedSource, status: PublicationStatus) {
+  if (!status.crossref && !status.openAlex) return source.publicationStatus;
+  const { data, error } = await writer().rpc("record_research_source_publication_status", {
+    p_owner_id: session.id, p_project_id: projectId, p_source_id: source.id,
+    p_doi: source.doi, p_work_id: source.workId, p_status: status,
+  });
+  if (error) throw error;
+  return (data ?? undefined) as PublicationStatus | undefined;
+}
+
+function hashSourceKey(value: string) {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function sourceKey(record: DiscoveryRecord) {
+  if (record.provider === "manual") {
+    const entry = [record.title, record.authors, record.manualType, record.year, record.publication, record.url];
+    return hashSourceKey("manual:" + JSON.stringify(entry));
+  }
+  return hashSourceKey(record.doi ? "doi:" + record.doi : "openalex:" + record.workId);
+}
+
+async function storeSource(session: Session, projectId: string, record: DiscoveryRecord,
+  result: VerificationResult, duplicate: SavedSource | null, reviewedIds: string[] = []): Promise<SourceSaveResponse | null> {
+  const key = sourceKey(record);
+  const { publicationStatus, ...sourceRecord } = record;
+  const checks = { ...publicationStatus, ...result.publicationStatus };
+  async function savedWithStatus(source: SavedSource) {
+    if (source.doi !== record.doi || source.workId !== record.workId) return { source };
+    const savedStatus = await recordPublicationStatus(session, projectId, source, checks);
+    return { source: { ...source, publicationStatus: savedStatus } };
+  }
   const change = {
     verification: result.status,
     reference: result.reference,
@@ -84,38 +145,76 @@ export async function saveSource(session: Session, projectId: string, workId: st
   };
 
   if (duplicate) {
-    const { data, error } = await writer().from("research_sources").update(change)
+    const upgrade = (!duplicate.workId && record.workId !== null) || (!duplicate.doi && record.doi !== null);
+    const update = writer().from("research_sources").update(upgrade
+      ? { ...change, record: sourceRecord, provider_work_id: record.workId, source_key: key }
+      : change)
       .eq("owner_id", session.id).eq("project_id", projectId).eq("id", duplicate.id)
-      .eq("verification", "unavailable").select(sourceColumns).maybeSingle();
+      .eq("source_key", sourceKey(duplicate)).eq("verification", duplicate.verification);
+    const { data, error } = await (duplicate.workId
+      ? update.eq("provider_work_id", duplicate.workId)
+      : update.is("provider_work_id", null)).select(sourceColumns).maybeSingle();
+    if (error?.code === "23505") {
+      const existing = await lookupSource(session, projectId, "source_key", key);
+      return existing ? { source: existing } : null;
+    }
     if (error) throw error;
-    return data ? toSource(data as SourceRow) : await lookupSource(session, projectId, "source_key", sourceKey);
+    const source = data ? toSource(data as SourceRow) : await lookupSource(session, projectId, "source_key", key);
+    return source ? savedWithStatus(source) : null;
   }
 
-  const { data, error } = await writer().from("research_sources").insert({
-    ...change, project_id: projectId, owner_id: session.id, provider_work_id: record.workId,
-    source_key: sourceKey, record,
-  }).select(sourceColumns).single();
+  type SaveResult = { source: SourceRow } | { candidates: DuplicateReview["candidates"] };
+  const { data, error } = await writer().rpc("save_research_source", {
+    p_owner_id: session.id, p_project_id: projectId, p_source_key: key, p_record: sourceRecord,
+    p_verification: result.status, p_reference: result.reference, p_reviewed_ids: reviewedIds,
+  });
   if (error?.code === "23505") {
-    return await lookupSource(session, projectId, "provider_work_id", workId) ??
-      await lookupSource(session, projectId, "source_key", sourceKey);
+    const existing = await lookupSource(session, projectId, "source_key", key) ??
+      (record.workId && !record.doi ? await lookupSource(session, projectId, "provider_work_id", record.workId) : null);
+    return existing ? { source: existing } : null;
   }
   if (error) throw error;
-  return toSource(data as SourceRow);
+  const saved = data as SaveResult | null;
+  if (!saved) return null;
+  if ("source" in saved) return savedWithStatus(toSource(saved.source));
+  const { title, authors, year, publication, doi } = record;
+  return { duplicateReview: { incoming: { title, authors, year, publication, doi }, candidates: saved.candidates } };
 }
 
-export async function updateDraft(session: Session, projectId: string, document: Draft, version: number) {
-  const ids = citedSourceIds(document);
-  if (ids.length) {
-    const { data, error } = await session.client.from("research_sources").select("id")
-      .eq("owner_id", session.id).eq("project_id", projectId).eq("verification", "verified").in("id", ids);
-    if (error) throw error;
-    if (data.length !== ids.length) return "invalid-source";
-  }
+export async function saveSource(session: Session, projectId: string, workId: string, signal: AbortSignal, reviewedIds?: string[]) {
+  const existing = await lookupSource(session, projectId, "provider_work_id", workId);
+  if (existing && existing.verification !== "unavailable") return { source: existing };
+  const record = existing ?? await getWork(workId, signal);
+  if (!record) return null;
+  const duplicate = existing ?? await lookupSource(session, projectId, "source_key", sourceKey(record));
+  if (duplicate?.workId && duplicate.verification !== "unavailable") return { source: duplicate };
+  const canonical = duplicate?.workId ? duplicate : record;
+  return storeSource(session, projectId, canonical, await verifyWork(canonical, signal), duplicate, reviewedIds);
+}
 
-  const { data, error } = await writer().from("research_projects").update({
-    draft: document, draft_version: version + 1, updated_at: new Date().toISOString(),
-  }).eq("owner_id", session.id).eq("id", projectId).eq("draft_version", version)
-    .select("draft_version").maybeSingle();
-  if (error) throw error;
-  return data ? version + 1 : "conflict";
+export async function saveDoiSource(session: Session, projectId: string, doi: string, signal: AbortSignal, reviewedIds?: string[]) {
+  const existing = await lookupSource(session, projectId, "source_key", hashSourceKey("doi:" + doi));
+  if (existing?.workId && existing.verification !== "unavailable") return { source: existing };
+  if (!await reserveDiscoveryAttempt(session.id)) return "quota" as const;
+  signal.throwIfAborted();
+  const resolved = await resolveDoi(doi, signal);
+  signal.throwIfAborted();
+  if (!resolved) return existing ? { source: existing } : null;
+  const { record, verification } = resolved;
+  if (existing?.workId && !record.workId) return { source: existing };
+  const matchingWork = !existing && record.workId
+    ? await lookupSource(session, projectId, "provider_work_id", record.workId)
+    : null;
+  if (matchingWork?.doi && matchingWork.doi !== doi) return "conflict" as const;
+  // A previously saved OpenAlex record can be missing its DOI.
+  const duplicate = existing ?? matchingWork;
+  return storeSource(session, projectId, record, verification, duplicate, reviewedIds);
+}
+
+export async function saveManualSource(session: Session, projectId: string, input: ManualSourceInput) {
+  const { title, authors, manualType, year, publication, url, keepSeparateFrom } = input;
+  return storeSource(session, projectId, {
+    title, authors, manualType, year, publication, url,
+    provider: "manual", workId: null, doi: null, abstract: null, retrievedAt: new Date().toISOString(),
+  }, { status: "unresolved", reference: null }, null, keepSeparateFrom);
 }
