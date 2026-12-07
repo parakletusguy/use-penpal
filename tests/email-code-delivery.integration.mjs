@@ -4,6 +4,7 @@ import { createServer, request as sendRequest } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { startEmailCodeSite } from "./support/email-code-site.mjs";
+import { fixtureProviderDelayMs, measureResearchPerformance } from "./support/research-performance.mjs";
 
 const previewOrigin = process.env.PENPAL_TEST_PREVIEW_ORIGIN;
 const inboxOrigin = process.env.PENPAL_TEST_INBOX_ORIGIN;
@@ -36,16 +37,19 @@ function useProviderFixtures(t) {
     DOI: doi, title: [sourceTitle], author: [{ given: "Ada", family: "Example" }],
     published: { "date-parts": [[2024]] }, "container-title": ["Example Research Review"], type: "journal-article",
   };
-  globalThis.fetch = (input, options) => {
+  globalThis.fetch = async (input, options) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
     if (url.hostname === "api.openalex.org") {
-      if (url.pathname === "/works") return Promise.resolve(Response.json({ results: [work] }));
-      if (url.pathname === `/works/${workId}`) return Promise.resolve(Response.json(work));
+      if (url.pathname === "/works") {
+        await delay(fixtureProviderDelayMs);
+        return Response.json({ results: [work] });
+      }
+      if (url.pathname === `/works/${workId}`) return Response.json(work);
       throw new Error("Unexpected OpenAlex request in the CI fixture");
     }
     if (url.hostname === "api.crossref.org") {
-      if (url.pathname === "/works") return Promise.resolve(Response.json({ message: { items: [reference] } }));
-      if (url.pathname === `/works/${doi}`) return Promise.resolve(Response.json({ message: reference }));
+      if (url.pathname === "/works") return Response.json({ message: { items: [reference] } });
+      if (url.pathname === `/works/${doi}`) return Response.json({ message: reference });
       throw new Error("Unexpected Crossref request in the CI fixture");
     }
     return originalFetch(input, options);
@@ -92,20 +96,33 @@ async function readMessage(email, seen) {
   assert.fail("Supabase Auth email did not arrive in the fixture inbox");
 }
 
-test("preview email codes open the workspace and authenticated researchers can save a verified citation", { timeout: 65_000 }, async (t) => {
+async function createResearchProject(client, title) {
+  const newProject = await client.request("/app/new");
+  const id = newProject.html.match(/<input\b(?=[^>]*\bname="id")(?=[^>]*\bvalue="([a-f0-9-]{36})")[^>]*>/)?.[1];
+  assert.ok(id, "Project form generated a project ID");
+  const created = await client.submit(newProject, { id, title, pathway: "undergraduate", mode: "proposal", consent: "on" },
+    { path: "/app/new", field: "id" });
+  assert.equal(created.status, 303);
+  assert.equal(created.location, `/app/projects/${id}`);
+  return id;
+}
+
+test("preview email codes open the workspace and authenticated researchers can save a verified citation", { timeout: 120_000 }, async (t) => {
   assert.ok(authOrigin && inboxOrigin && previewOrigin && databaseOrigin && process.env.PENPAL_TEST_JWT_SECRET,
     "Run tests/fixtures/supabase-auth/run.sh");
   useProviderFixtures(t);
   process.env.SUPABASE_SECRET_KEY = fixtureRoleKey("service_role");
   let userAuthorization;
   const gateway = createSupabaseGateway((value) => { userAuthorization = value; });
-  const { request, submit, clearSession } = await startEmailCodeSite(t, gateway, {
+  const site = await startEmailCodeSite(t, gateway, {
     appUrl: previewOrigin, publishableKey: fixtureRoleKey("anon"),
   });
+  const { request } = site;
   const email = "researcher@penpal.example.test";
   const seen = new Set();
 
-  async function signIn(address, heading) {
+  async function signIn(address, heading, client = site) {
+    const { clearSession, request, submit } = client;
     clearSession();
     assert.equal((await request("/app")).location, "/login");
     const page = await submit(await request("/login"), { email: address });
@@ -150,14 +167,8 @@ test("preview email codes open the workspace and authenticated researchers can s
   }
 
   const projectTitle = "Household flood protection capstone";
-  const newProject = await request("/app/new");
-  const id = newProject.html.match(/<input\b(?=[^>]*\bname="id")(?=[^>]*\bvalue="([a-f0-9-]{36})")[^>]*>/)?.[1];
-  assert.ok(id, "Project form generated a project ID");
-  const created = await submit(newProject, { id, title: projectTitle, pathway: "undergraduate", mode: "proposal", consent: "on" },
-    { path: "/app/new", field: "id" });
-  assert.equal(created.status, 303);
+  const id = await createResearchProject(site, projectTitle);
   const projectPath = `/app/projects/${id}`;
-  assert.equal(created.location, projectPath);
   assert.ok((await request(projectPath)).html.includes(projectTitle));
 
   const jobId = randomUUID();
@@ -226,4 +237,12 @@ test("preview email codes open the workspace and authenticated researchers can s
   }
   assert.equal((await request(jobApi)).status, 404);
   assert.equal((await request(projectApi, save)).status, 404);
+
+  await t.test("25 concurrent accounts can read and finish literature searches", async (perf) => {
+    await measureResearchPerformance(perf, async (number) => {
+      const client = site.newClient();
+      await signIn(`researcher-${number}@penpal.example.test`, "Confirm your PenPal email address", client);
+      return { client, projectId: await createResearchProject(client, `Concurrency test project ${number}`) };
+    });
+  });
 });

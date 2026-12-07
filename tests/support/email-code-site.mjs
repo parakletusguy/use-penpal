@@ -28,6 +28,11 @@ export async function startEmailCodeSite(t, auth, { appUrl, publishableKey = "fi
   process.env.APP_URL = appUrl ?? origin;
   await app.prepare();
 
+  const newClient = () => createSiteClient(origin);
+  return { ...newClient(), newClient };
+}
+
+function createSiteClient(origin) {
   const cookies = new Map();
   async function request(path, body, method = body ? "POST" : "GET") {
     const headers = new Headers();
