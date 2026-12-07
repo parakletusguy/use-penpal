@@ -6,6 +6,8 @@ import { discoveryAttemptLimit } from "@/lib/discovery-search";
 import { pilotEnabled, readPilotEnrollment } from "@/lib/pilot";
 import { requireSession } from "@/lib/supabase";
 
+export const metadata = { title: "Plan and usage" };
+
 const number = new Intl.NumberFormat("en");
 const date = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
 const planNames = { free: "Free access", researcher: "Researcher access", cohort: "TRCA cohort access" };

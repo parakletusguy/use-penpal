@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { AccountDeletionStatus } from "@/components/account-deletion";
 import { AppHeader } from "@/components/shell";
 
-export const metadata: Metadata = { title: "Account deletion status · PenPal", robots: "noindex", referrer: "no-referrer" };
+export const metadata: Metadata = { title: "Account deletion status", robots: "noindex", referrer: "no-referrer" };
 
 export default function DeletionStatusPage() {
   return <>

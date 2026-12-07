@@ -5,6 +5,8 @@ import { ProjectForm } from "@/components/forms";
 import { AppHeader } from "@/components/shell";
 import { requireSession } from "@/lib/supabase";
 
+export const metadata = { title: "Create a project" };
+
 export default async function NewProject() {
   const { email } = await requireSession();
   return (

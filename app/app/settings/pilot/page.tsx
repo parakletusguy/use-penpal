@@ -4,6 +4,8 @@ import { AppHeader } from "@/components/shell";
 import { pilotEnabled, readPilotEnrollment } from "@/lib/pilot";
 import { requireSession } from "@/lib/supabase";
 
+export const metadata = { title: "TRCA pilot" };
+
 export default async function PilotSettings() {
   const session = await requireSession();
   const enrollment = await readPilotEnrollment(session.id).catch(() => undefined);

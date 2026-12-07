@@ -6,6 +6,8 @@ import { projectFolders } from "@/lib/project-management";
 import { listProjects } from "@/lib/repository";
 import { requireSession } from "@/lib/supabase";
 
+export const metadata = { title: "Your projects" };
+
 export default async function Projects({ searchParams }: { searchParams: Promise<{ folder?: string | string[] }> }) {
   const [session, search] = await Promise.all([requireSession(), searchParams]);
   const folder = projectFolders.find((item) => item === search.folder) ?? "active";

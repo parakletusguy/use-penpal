@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowRight, Bookmark, FileText, Search } from "lucide-react";
@@ -34,11 +35,28 @@ type Props = {
 };
 
 const workspaceViews = ["literature", "write", "profile", "search", "notes", "methods", "data", "review"] as const;
+const workspaceSections: Record<WorkspaceView, string> = {
+  overview: "Overview", literature: "Literature", write: "Write", profile: "Research profile",
+  search: "Search", notes: "Project notes", methods: "Methods", data: "Data", review: "Manuscript review",
+};
+
+function workspaceView(value?: string): WorkspaceView {
+  return workspaceViews.find((view) => view === value) ?? "overview";
+}
+
+export async function generateMetadata({ searchParams }: Props): Promise<Metadata> {
+  const search = await searchParams;
+  const view = workspaceView(search.view);
+  if (view === "review" && search.tab === "journals") return { title: "Journal match" };
+  if (view === "literature" && projectIdSchema.safeParse(search.source).success) return { title: "Saved source" };
+  if (view === "overview") return { title: "Project overview" };
+  return { title: workspaceSections[view] };
+}
 
 export default async function Workspace({ params, searchParams }: Props) {
   const [{ id }, search, session] = await Promise.all([params, searchParams, requireSession()]);
   if (!projectIdSchema.safeParse(id).success) notFound();
-  const view: WorkspaceView = workspaceViews.find((value) => value === search.view) ?? "overview";
+  const view = workspaceView(search.view);
   const journalTab = view === "review" && search.tab === "journals";
   const showsProfile = view === "profile" || view === "write" || view === "overview" || journalTab;
   const [project, sources, savedProfile, reviews] = await Promise.all([
@@ -72,9 +90,7 @@ export default async function Workspace({ params, searchParams }: Props) {
 
   return (
     <>
-      <AppHeader email={session.email} title={project.title}
-        section={{ overview: "Overview", literature: "Literature", write: "Write", profile: "Research profile",
-          search: "Search", notes: "Project notes", methods: "Methods", data: "Data", review: "Manuscript review" }[view]} />
+      <AppHeader email={session.email} title={project.title} section={workspaceSections[view]} />
       <div className="workspace">
         <WorkspaceNav projectId={id} view={view} />
         <main id="main-content" tabIndex={-1} className="workspace-main">

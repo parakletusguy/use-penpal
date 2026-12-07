@@ -7,6 +7,8 @@ import { readDeletionReceipts } from "@/lib/privacy-requests";
 import { accountDeletionEnabled } from "@/lib/account-deletion";
 import { requireSession } from "@/lib/supabase";
 
+export const metadata = { title: "Data and privacy" };
+
 async function listExportProjects({ client, id }: Awaited<ReturnType<typeof requireSession>>) {
   const projects: Array<{ id: string; title: string; lifecycle: string; created_at: string }> = [];
   const pageSize = 200;

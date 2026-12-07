@@ -3,6 +3,8 @@ import { AppHeader } from "@/components/shell";
 import { SignInForm } from "@/components/forms";
 import { getSession } from "@/lib/supabase";
 
+export const metadata = { title: "Sign in" };
+
 export default async function Login({ searchParams }: { searchParams: Promise<{ expired?: string }> }) {
   if (await getSession()) redirect("/app");
   const { expired } = await searchParams;

@@ -3,6 +3,8 @@ import { AppHeader } from "@/components/shell";
 import { formatBillingAmount, formatBillingDate, readAccountBilling } from "@/lib/billing";
 import { requireSession } from "@/lib/supabase";
 
+export const metadata = { title: "Billing" };
+
 export default async function BillingSettings() {
   const session = await requireSession();
   const billing = await readAccountBilling(session.id).catch(() => undefined);

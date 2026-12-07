@@ -100,7 +100,7 @@ export function ProjectCards({ projects, folder }: { projects: ProjectSummary[];
           Open project <ArrowRight size={16} aria-hidden="true" />
         </Link>}
         <details className="project-controls">
-          <summary aria-label={"Manage " + project.title}>Manage project</summary>
+          <summary>Manage project<span className="sr-only"> {project.title}</span></summary>
           <div className="project-action-buttons">
             {projectActions[folder].map((action) => <button key={action} className="button secondary" type="button"
               aria-label={actionLabels[action] + " " + project.title} onClick={() => choose(project, action)}>{actionLabels[action]}</button>)}
