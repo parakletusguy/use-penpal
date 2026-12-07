@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHmac, randomUUID } from "node:crypto";
 import { createServer, request as sendRequest } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
@@ -7,20 +8,61 @@ import { startEmailCodeSite } from "./support/email-code-site.mjs";
 const previewOrigin = process.env.PENPAL_TEST_PREVIEW_ORIGIN;
 const inboxOrigin = process.env.PENPAL_TEST_INBOX_ORIGIN;
 const authOrigin = process.env.PENPAL_TEST_AUTH_ORIGIN;
+const databaseOrigin = process.env.PENPAL_TEST_DATABASE_ORIGIN;
 const productionOrigin = "https://production.penpal.example.test";
+const doi = "10.1234/penpal-ci-citation";
+const sourceTitle = "Household flood protection and recovery";
+const workId = "W40001";
 
-function createAuthGateway() {
+function fixtureRoleKey(role) {
+  const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const header = encode({ alg: "HS256", typ: "JWT" });
+  const payload = encode({ role, exp: Math.floor(Date.now() / 1000) + 600 });
+  const signature = createHmac("sha256", process.env.PENPAL_TEST_JWT_SECRET)
+    .update(`${header}.${payload}`).digest("base64url");
+  return `${header}.${payload}.${signature}`;
+}
+
+function useProviderFixtures(t) {
+  const originalFetch = globalThis.fetch;
+  const work = {
+    id: `https://openalex.org/${workId}`, display_name: sourceTitle,
+    doi: `https://doi.org/${doi}`, publication_year: 2024,
+    authorships: [{ author: { display_name: "Ada Example" } }],
+    primary_location: { source: { display_name: "Example Research Review" } },
+    abstract_inverted_index: { Households: [0], reported: [1], recovery: [2] }, is_retracted: false,
+  };
+  const reference = {
+    DOI: doi, title: [sourceTitle], author: [{ given: "Ada", family: "Example" }],
+    published: { "date-parts": [[2024]] }, "container-title": ["Example Research Review"], type: "journal-article",
+  };
+  globalThis.fetch = (input, options) => {
+    const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+    if (url.hostname === "api.openalex.org") {
+      if (url.pathname === "/works") return Promise.resolve(Response.json({ results: [work] }));
+      if (url.pathname === `/works/${workId}`) return Promise.resolve(Response.json(work));
+      throw new Error("Unexpected OpenAlex request in the CI fixture");
+    }
+    if (url.hostname === "api.crossref.org") {
+      if (url.pathname === "/works") return Promise.resolve(Response.json({ message: { items: [reference] } }));
+      if (url.pathname === `/works/${doi}`) return Promise.resolve(Response.json({ message: reference }));
+      throw new Error("Unexpected Crossref request in the CI fixture");
+    }
+    return originalFetch(input, options);
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+}
+
+function createSupabaseGateway(captureUser) {
   return createServer((request, response) => {
     const incoming = new URL(request.url, "http://127.0.0.1");
-    if (incoming.pathname === "/rest/v1/research_projects" && request.headers.authorization?.startsWith("Bearer eyJ")) {
-      // Project storage is outside this test. Auth and session verification use GoTrue.
-      response.writeHead(200, { "Content-Type": "application/json" });
-      return response.end("[]");
+    const auth = incoming.pathname.startsWith("/auth/v1/");
+    if (!auth && !incoming.pathname.startsWith("/rest/v1/")) return response.writeHead(404).end();
+    if (incoming.pathname === "/auth/v1/user") {
+      captureUser(request.headers.authorization);
     }
-    if (!incoming.pathname.startsWith("/auth/v1/")) return response.writeHead(404).end();
-
-    const target = new URL(authOrigin);
-    target.pathname = incoming.pathname.slice("/auth/v1".length);
+    const target = new URL(auth ? authOrigin : databaseOrigin);
+    target.pathname = incoming.pathname.slice((auth ? "/auth/v1" : "/rest/v1").length);
     target.search = incoming.search;
     const forward = sendRequest(target, {
       method: request.method, headers: { ...request.headers, host: target.host },
@@ -50,24 +92,31 @@ async function readMessage(email, seen) {
   assert.fail("Supabase Auth email did not arrive in the fixture inbox");
 }
 
-test("Supabase Auth sends preview codes for new and confirmed accounts and preserves production links", { timeout: 45_000 }, async (t) => {
-  assert.ok(authOrigin && inboxOrigin && previewOrigin, "Run tests/fixtures/supabase-auth/run.sh");
-  const { request, submit, clearSession } = await startEmailCodeSite(t, createAuthGateway(), previewOrigin);
+test("preview email codes open the workspace and authenticated researchers can save a verified citation", { timeout: 65_000 }, async (t) => {
+  assert.ok(authOrigin && inboxOrigin && previewOrigin && databaseOrigin && process.env.PENPAL_TEST_JWT_SECRET,
+    "Run tests/fixtures/supabase-auth/run.sh");
+  useProviderFixtures(t);
+  process.env.SUPABASE_SECRET_KEY = fixtureRoleKey("service_role");
+  let userAuthorization;
+  const gateway = createSupabaseGateway((value) => { userAuthorization = value; });
+  const { request, submit, clearSession } = await startEmailCodeSite(t, gateway, {
+    appUrl: previewOrigin, publishableKey: fixtureRoleKey("anon"),
+  });
   const email = "researcher@penpal.example.test";
   const seen = new Set();
 
-  for (const heading of ["Confirm your PenPal email address", "Your PenPal sign-in code"]) {
+  async function signIn(address, heading) {
     clearSession();
     assert.equal((await request("/app")).location, "/login");
-    const page = await submit(await request("/login"), { email });
+    const page = await submit(await request("/login"), { email: address });
     assert.equal(page.status, 200);
     assert.ok(page.html.includes("one-time-code"), "PenPal offers the code field");
-    const body = await readMessage(email, seen);
+    const body = await readMessage(address, seen);
     assert.ok(body.includes(heading), "Supabase used the expected preview email template");
     assert.ok(!/\bhref\s*=/i.test(body), "Preview email has no clickable sign-in link");
     const code = body.match(/>(\d{6})<\/span>/)?.[1];
     assert.ok(code, "Mailpit received a six-digit code from Supabase Auth");
-    const accepted = await submit(page, { email, intent: "verify", code });
+    const accepted = await submit(page, { email: address, intent: "verify", code });
     assert.equal(accepted.status, 303);
     assert.equal(accepted.location, "/app");
     for (const visit of ["initial visit", "reload"]) {
@@ -75,6 +124,10 @@ test("Supabase Auth sends preview codes for new and confirmed accounts and prese
       assert.equal(workspace.status, 200);
       assert.ok(workspace.html.includes("Your projects"), "Signed-in workspace opens on " + visit);
     }
+  }
+
+  for (const heading of ["Confirm your PenPal email address", "Your PenPal sign-in code"]) {
+    await signIn(email, heading);
     await delay(1100);
   }
 
@@ -91,4 +144,86 @@ test("Supabase Auth sends preview codes for new and confirmed accounts and prese
     assert.ok(body.includes(heading) && /href="http:\/\/auth:9999\/verify\?/.test(body), "Original link template is preserved");
     assert.ok(!/>\d{6}<\/span>/.test(body), "Production fixture email continued to render as a link");
   }
+
+  async function select(table, query, authorization = userAuthorization) {
+    return fetch(`${databaseOrigin}/${table}?${query}`, { headers: authorization ? { Authorization: authorization } : {} });
+  }
+
+  const projectTitle = "Household flood protection capstone";
+  const newProject = await request("/app/new");
+  const id = newProject.html.match(/<input\b(?=[^>]*\bname="id")(?=[^>]*\bvalue="([a-f0-9-]{36})")[^>]*>/)?.[1];
+  assert.ok(id, "Project form generated a project ID");
+  const created = await submit(newProject, { id, title: projectTitle, pathway: "undergraduate", mode: "proposal", consent: "on" },
+    { path: "/app/new", field: "id" });
+  assert.equal(created.status, 303);
+  const projectPath = `/app/projects/${id}`;
+  assert.equal(created.location, projectPath);
+  assert.ok((await request(projectPath)).html.includes(projectTitle));
+
+  const jobId = randomUUID();
+  const projectApi = `/api/projects/${id}`;
+  const started = await request(`${projectApi}/discovery`, { id: jobId, search: {
+    action: "search", query: "household flood protection", year: "all", access: "all", publication: "all", includeCrossref: true,
+  } });
+  assert.equal(started.status, 202, started.html);
+  const jobApi = `/api/jobs/${jobId}`;
+  let job = JSON.parse(started.html).job;
+  for (let attempt = 0; attempt < 30 && ["queued", "running"].includes(job.status); attempt++) {
+    await delay(150);
+    const checked = await request(jobApi);
+    assert.equal(checked.status, 200, checked.html);
+    job = JSON.parse(checked.html).job;
+  }
+  assert.equal(job.status, "succeeded");
+  assert.deepEqual(job.results.map(({ title }) => title), [sourceTitle]);
+  assert.deepEqual(job.coverage, { openalex: "searched", crossref: "searched" });
+
+  const save = { action: "save", workId: job.results[0].workId };
+  const saved = await request(projectApi, save);
+  assert.equal(saved.status, 200, saved.html);
+  const { source } = JSON.parse(saved.html);
+  assert.equal(source.verification, "verified");
+  assert.equal(source.doi, doi);
+  const repeated = await request(projectApi, save);
+  assert.equal(JSON.parse(repeated.html).source.id, source.id);
+
+  const record = await select("research_projects", `id=eq.${id}&select=draft,draft_version`);
+  assert.equal(record.status, 200);
+  const [{ draft, draft_version: version }] = await record.json();
+  const paragraph = draft.content.find(({ type }) => type === "paragraph");
+  assert.ok(paragraph, "New project contains a writable paragraph");
+  paragraph.content = [{ type: "text", text: "The study reported protective measures " },
+    { type: "citation", attrs: { sourceId: source.id } }];
+  const revision = await request(projectApi, { document: draft, version, operationId: randomUUID(), origin: "autosave" }, "PATCH");
+  assert.equal(revision.status, 200, revision.html);
+  assert.equal(JSON.parse(revision.html).version, version + 1);
+  const writing = await request(`${projectPath}?view=write`);
+  assert.equal(writing.status, 200);
+  assert.ok(writing.html.includes("Cited references") && writing.html.includes("Example, A."), "Reload shows the verified bibliography");
+  const sourcePage = await request(`${projectPath}?view=literature&source=${source.id}`);
+  assert.equal(sourcePage.status, 200);
+  assert.ok(sourcePage.html.includes(sourceTitle));
+
+  const ownedTables = [
+    ["research_projects", `id=eq.${id}`], ["research_sources", `id=eq.${source.id}`],
+    ["research_project_revisions", `project_id=eq.${id}&version=eq.${version + 1}`],
+    ["research_discovery_jobs", `id=eq.${jobId}`],
+  ];
+  for (const [table, query] of ownedTables) {
+    const owner = await select(table, query);
+    assert.equal(owner.status, 200, `${table} can be read by the owner`);
+    assert.equal((await owner.json()).length, 1, `${table} contains the owner’s saved record`);
+    const unsigned = await select(table, query, null);
+    assert.ok([401, 403].includes(unsigned.status), `${table} denies unauthenticated access`);
+  }
+  const ownerAuthorization = userAuthorization;
+  await signIn("another-researcher@penpal.example.test", "Confirm your PenPal email address");
+  assert.ok(userAuthorization && userAuthorization !== ownerAuthorization, "Isolation check uses a second authenticated account");
+  for (const [table, query] of ownedTables) {
+    const other = await select(table, query);
+    assert.equal(other.status, 200, `${table} applies row policies to the second account`);
+    assert.deepEqual(await other.json(), [], `${table} hides the owner’s record`);
+  }
+  assert.equal((await request(jobApi)).status, 404);
+  assert.equal((await request(projectApi, save)).status, 404);
 });

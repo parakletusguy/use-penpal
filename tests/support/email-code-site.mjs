@@ -18,9 +18,9 @@ function unescapeAttribute(value) {
     .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 }
 
-export async function startEmailCodeSite(t, auth, appUrl) {
+export async function startEmailCodeSite(t, auth, { appUrl, publishableKey = "fixture-publishable" } = {}) {
   process.env.NEXT_PUBLIC_SUPABASE_URL = await listen(t, auth);
-  process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = "fixture-publishable";
+  process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = publishableKey;
   process.env.NODE_ENV = "production";
   const app = next({ dev: false });
   t.after(() => app.close());
@@ -29,12 +29,16 @@ export async function startEmailCodeSite(t, auth, appUrl) {
   await app.prepare();
 
   const cookies = new Map();
-  async function request(path, form) {
+  async function request(path, body, method = body ? "POST" : "GET") {
     const headers = new Headers();
     headers.set("cookie", [...cookies].map(([key, value]) => key + "=" + value).join("; "));
-    if (form) headers.set("origin", origin);
+    if (body) headers.set("origin", origin);
+    if (body && !(body instanceof FormData)) {
+      headers.set("content-type", "application/json");
+      body = JSON.stringify(body);
+    }
     const response = await fetch(origin + path, {
-      method: form ? "POST" : "GET", body: form, headers, redirect: "manual",
+      method, body, headers, redirect: "manual",
     });
     for (const cookie of response.headers.getSetCookie()) {
       const pair = cookie.split(";")[0];
@@ -44,17 +48,20 @@ export async function startEmailCodeSite(t, auth, appUrl) {
     return { status: response.status, location: response.headers.get("location"), html: await response.text() };
   }
 
-  async function submit(page, fields) {
+  async function submit(page, fields, { path = "/login", field = "email" } = {}) {
+    const formHtml = [...page.html.matchAll(/<form\b[^>]*>[\s\S]*?<\/form>/gi)]
+      .find(([html]) => html.includes(`name="${field}"`))?.[0];
+    assert.ok(formHtml, "Page has a form for " + path);
     const form = new FormData();
-    for (const [input] of page.html.matchAll(/<input\b[^>]*>/g)) {
+    for (const [input] of formHtml.matchAll(/<input\b[^>]*>/g)) {
       const name = input.match(/\bname="([^"]+)"/)?.[1];
       if (name?.startsWith("$ACTION_")) {
         form.append(name, unescapeAttribute(input.match(/\bvalue="([^"]*)"/)?.[1] ?? ""));
       }
     }
-    assert.ok([...form.keys()].some((key) => key.startsWith("$ACTION_REF_")), "Login has a server action");
+    assert.ok([...form.keys()].some((key) => key.startsWith("$ACTION_REF_")), "Form has a server action");
     for (const [name, value] of Object.entries(fields)) form.append(name, value);
-    return request("/login", form);
+    return request(path, form);
   }
 
   return { request, submit, clearSession: () => cookies.clear() };

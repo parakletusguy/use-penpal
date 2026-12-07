@@ -1,6 +1,6 @@
 services:
   db:
-    image: postgres:17.12-alpine
+    image: pgvector/pgvector:0.8.7-pg17-bookworm
     environment:
       POSTGRES_PASSWORD: local-auth-fixture-only
     volumes:
@@ -45,7 +45,7 @@ services:
       GOTRUE_DB_NAMESPACE: auth
       GOTRUE_SITE_URL: https://production.penpal.example.test
       GOTRUE_URI_ALLOW_LIST: ${PENPAL_TEST_PREVIEW_ORIGIN:?}/auth/callback,https://production.penpal.example.test/auth/callback
-      GOTRUE_JWT_SECRET: disposable-fixture-jwt-signing-secret-only
+      GOTRUE_JWT_SECRET: ${PENPAL_TEST_JWT_SECRET:?}
       GOTRUE_JWT_AUD: authenticated
       GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
       GOTRUE_EXTERNAL_EMAIL_ENABLED: "true"
@@ -59,3 +59,12 @@ services:
       GOTRUE_SMTP_HOST: inbox
       GOTRUE_SMTP_PORT: "1025"
       GOTRUE_SMTP_MAX_FREQUENCY: 1s
+
+  rest:
+    image: postgrest/postgrest:v14.18
+    ports: ["127.0.0.1::3000"]
+    environment:
+      PGRST_DB_URI: postgres://authenticator:local-postgrest-role-only@db:5432/postgres?sslmode=disable
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_DB_SCHEMAS: public
+      PGRST_JWT_SECRET: ${PENPAL_TEST_JWT_SECRET:?}
