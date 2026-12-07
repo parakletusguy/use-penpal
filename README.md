@@ -6,7 +6,7 @@ A private research workspace for creating a project, discovering records from Op
 
 1. Use Node.js 22.13 or newer and run `npm ci`.
 2. Copy `.env.example` to `.env.local`. Set `APP_URL` to the app origin and configure `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, and `SUPABASE_SECRET_KEY` from a dedicated development project. The secret key is server-only.
-3. Apply the committed migrations in `supabase/migrations` to that development project. Enable email sign-in in Supabase Auth. Include `{{ .Token }}` in the Magic Link and Confirm Signup email templates so both returning and new users receive a six-digit sign-in code. For code-only emails, omit the credential-bearing link. Keep the app's `/auth/callback` URL on the allowlist for existing sign-in links.
+3. Apply the committed migrations in `supabase/migrations` to that development project. Follow the [email sign-in setup](#email-sign-in-setup) for the code flow.
 4. Set `OPENALEX_API_KEY` for sustained discovery traffic and `CROSSREF_MAILTO` for the Crossref polite pool.
 5. Run `npm run dev` and open http://localhost:3000.
 
@@ -117,6 +117,19 @@ Run `select public.summarize_research_pilot('trca-january');` from the authorise
 | Usage | Report successful literature tasks and provider-reported token units separately. Use approved provider charges and workflow completion records to calculate cost per workflow during the pilot. |
 
 The report reads activity from consent through the cohort close or report time, whichever comes first. Deleting an underlying record removes it from subsequent reports. Record the report time, cohort and denominators alongside the observed task results and retention approvals in the release evidence.
+
+## Email sign-in setup
+
+In the Supabase project used by the email-code build, enable the Email provider and configure the two templates in **Authentication → Emails**.
+
+| Supabase template | Subject | HTML body |
+| --- | --- | --- |
+| Magic link or OTP | Your PenPal sign-in code | [Sign-in template](supabase/templates/magic-link.html) |
+| Confirm sign up | Confirm your PenPal email address | [Confirmation template](supabase/templates/confirmation.html) |
+
+Both templates render `{{ .Token }}` as text. The Magic link or OTP template applies to confirmed accounts. The Confirm sign up template applies when confirmations are enabled and the address is new or unconfirmed. Set `APP_URL` to the environment’s app origin and allowlist its `/auth/callback` URL in Supabase. A production build that still uses **Send sign-in link** needs a link-bearing email template on its Supabase project.
+
+Verify delivery with a new test address and a confirmed test account. In each case, enter the six-digit code in PenPal, check that the workspace opens, and reload to verify the session persists. Supabase’s default SMTP only delivers to authorized project team addresses. A test address outside that set needs a configured SMTP provider. [Supabase passwordless email setup](https://supabase.com/docs/guides/auth/auth-email-passwordless) · [Supabase SMTP limits](https://supabase.com/docs/guides/auth/auth-smtp)
 
 ## Verify
 
