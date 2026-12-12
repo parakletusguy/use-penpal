@@ -165,3 +165,7 @@ Subject area and author affiliation country filters use the OpenAlex topic and c
 The API records jobs as queued, running, succeeded, failed, or cancelled. Discover reopens the latest job when a researcher returns to a project and checks for progress while it runs. A route callback starts the bounded provider requests after the response. An interrupted attempt expires after 30 seconds, and the next status read records the failure. Cancellation prevents the job from publishing a late result.
 
 Discover, synchronous search, DOI resolution, DOI link checks, and publication status refreshes share one daily allowance per account across all projects. The default is 30 attempts per UTC day. Set `ETTA_DISCOVERY_DAILY_ATTEMPTS` to change that limit. A claimed search attempt can query each selected provider once. The `etta.discovery` log records the provider, trace ID, attempt, latency, response status, reported OpenAlex credits when available, and result count. Search terms and provider URLs are excluded.
+
+## Landing page waitlist
+
+Set `PENPAL_WAITLIST_URL` to the published Google Forms responder link (`forms.gle` or a Google Forms `/viewform` URL). In Google Forms, link **Responses** to the private PenPal waitlist spreadsheet. Confirm a test submission reaches the response tab before enabling collection for visitors. With no responder link configured, the landing page says registration opens soon.
