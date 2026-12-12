@@ -24,12 +24,23 @@ test("provider usage is captured before result validation and rejected requests 
   await assert.rejects(invoke, /Incomplete evidence/);
   assert.deepEqual(settled, [{ outcome: "reported", units: 72 }]);
   t.mock.restoreAll();
-  t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 429 }));
+  const warning = t.mock.method(console, "warn", () => undefined);
+  let rejection = { error: { code: "insufficient_quota", message: "private provider message" } };
+  t.mock.method(globalThis, "fetch", async () => Response.json(rejection, {
+    status: rejection.error.code === "insufficient_quota" ? 429 : 503,
+  }));
   await assert.rejects(invoke, /unavailable/);
   assert.deepEqual(settled.at(-1), { outcome: "rejected", units: 0 });
-  t.mock.restoreAll();
-  t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 503 }));
+  assert.deepEqual(warning.mock.calls[0].arguments, [{
+    event: "etta.model.provider_rejected", task: "fixture", model: "gpt-6.1-terra",
+    httpStatus: 429, code: "insufficient_quota",
+  }]);
+  rejection = { error: { code: "unrecognized private text", message: "private provider message" } };
   await assert.rejects(invoke, /unavailable/);
+  assert.deepEqual(warning.mock.calls[1].arguments, [{
+    event: "etta.model.provider_rejected", task: "fixture", model: "gpt-6.1-terra",
+    httpStatus: 503, code: null,
+  }]);
   assert.equal(settled.length, 2);
   assert.equal(estimates.length, 3);
 });

@@ -2,6 +2,10 @@ import { z } from "zod";
 import { recordHttpRejection, reportedModelTokens, withEstimatedUsage, type ModelUsageGuard } from "./model-budget.ts";
 
 export const evidenceWritingModel = "gpt-6.1-terra";
+const publicErrorCodes = new Set([
+  "invalid_api_key", "model_not_found", "insufficient_quota", "rate_limit_exceeded",
+  "invalid_json_schema", "unsupported_parameter", "unsupported_value",
+]);
 const messageOutput = z.array(z.object({ type: z.string(), content: z.array(z.object({
   type: z.string(), text: z.string().optional(),
 })).optional() }));
@@ -32,6 +36,13 @@ export async function requestStructuredEvidence(
     });
     if (!response.ok) {
       recordHttpRejection(response.status, report);
+      const rejection: unknown = await response.json().catch(() => null);
+      const parsed = z.object({ error: z.object({ code: z.string() }) }).safeParse(rejection);
+      const code = parsed.success ? parsed.data.error.code : null;
+      console.warn({
+        event: "etta.model.provider_rejected", task: task.name, model: evidenceWritingModel,
+        httpStatus: response.status, code: code && publicErrorCodes.has(code) ? code : null,
+      });
       throw new Error("Evidence provider unavailable.");
     }
     const result: { status?: unknown; output?: unknown; usage?: { total_tokens?: unknown } } = await response.json();
