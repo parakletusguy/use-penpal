@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { manuscriptTableBlock } from "./manuscript-table.ts";
+import { openAlexCountries } from "./openalex-countries.ts";
 import { outlineTemplates, templatesFor } from "./outline.ts";
 
 export const pathways = [
@@ -34,12 +35,20 @@ export const projectInput = z.object({
   consent: z.literal("on"),
 }).refine(({ pathway, template }) => !template || templatesFor(pathway).some(({ id }) => id === template));
 
+export const discoverySubjects = [
+  ["4", "Health Sciences"], ["1", "Life Sciences"], ["3", "Physical Sciences"], ["2", "Social Sciences"],
+] as const;
+const affiliationCountryCodes = new Set(openAlexCountries.map(([code]) => code));
+
 export const searchInput = z.object({
   action: z.literal("search"),
   query: z.string().trim().min(2).max(220),
   year: z.enum(["all", "2020", "2015", "2010"]),
   access: z.enum(["all", "abstract", "metadata"]),
   publication: z.enum(["all", "article", "book", "report"]),
+  subject: z.enum(discoverySubjects.map(([id]) => id)).optional(),
+  affiliationCountry: z.string().regex(/^[A-Za-z]{2}$/).toUpperCase()
+    .refine((code) => affiliationCountryCodes.has(code)).optional(),
   includeCrossref: z.boolean().optional(),
 });
 
@@ -178,6 +187,14 @@ export type StudyMode = (typeof modes)[number];
 export type Draft = z.infer<typeof draftSchema>;
 export type DraftSection = z.infer<typeof draftSection>;
 export type SearchInput = z.infer<typeof searchInput>;
+
+export function hasOpenAlexOnlyFilters(input: SearchInput) {
+  return Boolean(input.subject || input.affiliationCountry);
+}
+
+export function searchesCrossref(input: SearchInput) {
+  return Boolean(input.includeCrossref) && input.access !== "abstract" && !hasOpenAlexOnlyFilters(input);
+}
 
 export type DiscoveryCoverage = {
   openalex: "searched" | "unavailable";

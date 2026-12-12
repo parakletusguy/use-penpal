@@ -156,6 +156,8 @@ For academic release evaluation, see the [200-task matrix and scoring guide](eva
 
 ## Discovery jobs API
 
+Subject area and author affiliation country filters use the OpenAlex topic and country vocabularies. An affiliation match describes at least one author’s affiliation. Crossref search is available after clearing those filters and opting in for the current query.
+
 - `POST /api/projects/{id}/discovery` accepts a client-generated job UUID and a `search` payload with the same fields as the existing Discover request. Repeating the UUID with the same project and search returns the existing job.
 - `GET /api/projects/{id}/discovery` returns the latest job for that project. `GET /api/jobs/{id}` returns the owner’s current status, attempt, results, and provider coverage. The job UUID can be used to find server logs.
 - `POST /api/jobs/{id}/cancel` and `POST /api/jobs/{id}/retry` accept the displayed `attempt`. Repeating an action for an older attempt cannot modify a newer one. A search has up to three attempts, and retries reuse the stored query and filters.

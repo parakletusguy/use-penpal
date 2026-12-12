@@ -114,6 +114,8 @@ export async function searchWorks(input: SearchInput, signal?: AbortSignal, onUs
   if (input.year !== "all") filters.push("from_publication_date:" + input.year + "-01-01");
   if (input.access !== "all") filters.push("has_abstract:" + (input.access === "abstract"));
   if (input.publication !== "all") filters.push("type:" + input.publication);
+  if (input.subject) filters.push("topics.domain.id:" + input.subject);
+  if (input.affiliationCountry) filters.push("authorships.countries:" + input.affiliationCountry);
   if (filters.length) url.searchParams.set("filter", filters.join(","));
   url.searchParams.set("search", input.query);
   url.searchParams.set("per_page", "15");

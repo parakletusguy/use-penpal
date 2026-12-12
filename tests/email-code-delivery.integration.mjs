@@ -26,6 +26,7 @@ function fixtureRoleKey(role) {
 
 function useProviderFixtures(t) {
   const originalFetch = globalThis.fetch;
+  const searches = [];
   const work = {
     id: `https://openalex.org/${workId}`, display_name: sourceTitle,
     doi: `https://doi.org/${doi}`, publication_year: 2024,
@@ -41,6 +42,7 @@ function useProviderFixtures(t) {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
     if (url.hostname === "api.openalex.org") {
       if (url.pathname === "/works") {
+        searches.push({ provider: "openalex", filter: url.searchParams.get("filter") });
         await delay(fixtureProviderDelayMs);
         return Response.json({ results: [work] });
       }
@@ -48,13 +50,17 @@ function useProviderFixtures(t) {
       throw new Error("Unexpected OpenAlex request in the CI fixture");
     }
     if (url.hostname === "api.crossref.org") {
-      if (url.pathname === "/works") return Response.json({ message: { items: [reference] } });
+      if (url.pathname === "/works") {
+        searches.push({ provider: "crossref", filter: url.searchParams.get("filter") });
+        return Response.json({ message: { items: [reference] } });
+      }
       if (url.pathname === `/works/${doi}`) return Response.json({ message: reference });
       throw new Error("Unexpected Crossref request in the CI fixture");
     }
     return originalFetch(input, options);
   };
   t.after(() => { globalThis.fetch = originalFetch; });
+  return searches;
 }
 
 function createSupabaseGateway(captureUser) {
@@ -110,7 +116,7 @@ async function createResearchProject(client, title) {
 test("preview email codes open the workspace and authenticated researchers can save a verified citation", { timeout: 120_000 }, async (t) => {
   assert.ok(authOrigin && inboxOrigin && previewOrigin && databaseOrigin && process.env.PENPAL_TEST_JWT_SECRET,
     "Run tests/fixtures/supabase-auth/run.sh");
-  useProviderFixtures(t);
+  const providerSearches = useProviderFixtures(t);
   process.env.SUPABASE_SECRET_KEY = fixtureRoleKey("service_role");
   let userAuthorization;
   const gateway = createSupabaseGateway((value) => { userAuthorization = value; });
@@ -173,20 +179,25 @@ test("preview email codes open the workspace and authenticated researchers can s
 
   const jobId = randomUUID();
   const projectApi = `/api/projects/${id}`;
-  const started = await request(`${projectApi}/discovery`, { id: jobId, search: {
+  const search = {
     action: "search", query: "household flood protection", year: "all", access: "all", publication: "all", includeCrossref: true,
-  } });
-  assert.equal(started.status, 202, started.html);
+  };
   const jobApi = `/api/jobs/${jobId}`;
-  let job = JSON.parse(started.html).job;
-  for (let attempt = 0; attempt < 30 && ["queued", "running"].includes(job.status); attempt++) {
-    await delay(150);
-    const checked = await request(jobApi);
-    assert.equal(checked.status, 200, checked.html);
-    job = JSON.parse(checked.html).job;
+  async function discover(id, input) {
+    const started = await request(`${projectApi}/discovery`, { id, search: input });
+    assert.equal(started.status, 202, started.html);
+    let job = JSON.parse(started.html).job;
+    for (let attempt = 0; attempt < 30 && ["queued", "running"].includes(job.status); attempt++) {
+      await delay(150);
+      const checked = await request(`/api/jobs/${id}`);
+      assert.equal(checked.status, 200, checked.html);
+      job = JSON.parse(checked.html).job;
+    }
+    assert.equal(job.status, "succeeded");
+    assert.deepEqual(job.results.map(({ title }) => title), [sourceTitle]);
+    return job;
   }
-  assert.equal(job.status, "succeeded");
-  assert.deepEqual(job.results.map(({ title }) => title), [sourceTitle]);
+  const job = await discover(jobId, search);
   assert.deepEqual(job.coverage, { openalex: "searched", crossref: "searched" });
 
   const save = { action: "save", workId: job.results[0].workId };
@@ -214,6 +225,18 @@ test("preview email codes open the workspace and authenticated researchers can s
   const sourcePage = await request(`${projectPath}?view=literature&source=${source.id}`);
   assert.equal(sourcePage.status, 200);
   assert.ok(sourcePage.html.includes(sourceTitle));
+
+  const scopedId = randomUUID();
+  const selectedScope = { ...search, subject: "2", affiliationCountry: "ng" };
+  const requestsBefore = providerSearches.length;
+  const scoped = await discover(scopedId, selectedScope);
+  assert.deepEqual(scoped.coverage, { openalex: "searched", crossref: "not-selected" });
+  assert.deepEqual(providerSearches.slice(requestsBefore), [{ provider: "openalex", filter: "topics.domain.id:2,authorships.countries:NG" }]);
+  const restoredSearch = await request(`${projectApi}/discovery`);
+  assert.equal(restoredSearch.status, 200);
+  assert.deepEqual(JSON.parse(restoredSearch.html).job.input, { ...selectedScope, affiliationCountry: "NG" });
+  const conflict = await request(`${projectApi}/discovery`, { id: scopedId, search: { ...selectedScope, affiliationCountry: "GH" } });
+  assert.equal(conflict.status, 409, "A reused job ID cannot change its affiliation filter");
 
   const ownedTables = [
     ["research_projects", `id=eq.${id}`], ["research_sources", `id=eq.${source.id}`],

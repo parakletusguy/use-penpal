@@ -35,6 +35,7 @@ function isActive(job: JobRow) {
 function sameInput(stored: SearchInput, input: SearchInput) {
   return stored.query === input.query && stored.year === input.year &&
     stored.access === input.access && stored.publication === input.publication &&
+    stored.subject === input.subject && stored.affiliationCountry === input.affiliationCountry &&
     Boolean(stored.includeCrossref) === Boolean(input.includeCrossref);
 }
 

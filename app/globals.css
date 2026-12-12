@@ -232,9 +232,10 @@ input[type="radio"], input[type="checkbox"] { accent-color: var(--action); width
 .filters { grid-column: 1 / -1; display: flex; gap: .55rem; flex-wrap: wrap; }
 .search-permission { grid-column: 1 / -1; }
 p.search-permission { color: var(--muted); font-size: .9rem; }
+.filter { max-width: 100%; }
 .select-wrap { display: block; position: relative; }
 .select-wrap > svg { pointer-events: none; position: absolute; color: var(--muted); top: 50%; right: .58rem; transform: translateY(-50%); }
-.filter select { appearance: none; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: .42rem; min-height: 2.75rem; padding: .28rem 1.9rem .28rem .66rem; font-size: .92rem; }
+.filter select { appearance: none; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: .42rem; min-height: 2.75rem; max-width: 100%; padding: .28rem 1.9rem .28rem .66rem; font-size: .92rem; }
 .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(14rem, 17.75rem); gap: 1rem; align-items: start; }
 .empty-panel { min-height: 14rem; display: flex; align-items: flex-start; gap: .7rem; flex-direction: column; justify-content: center; padding: 1.65rem; }
 .empty-panel p { color: var(--muted); max-width: 44ch; }

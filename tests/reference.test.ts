@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { formatCitationStyles, formatCitations } from "../lib/citations.ts";
 import { assessMetadata, mergeDiscoveryRecords, normalizeDoi, resolveDoi, searchCrossref, searchWorks, toDiscoveryRecord } from "../lib/providers.ts";
-import { citedSourceIds, draftInput, manualSourceInput, projectInput, searchInput, sourceTextInput, type SavedSource } from "../lib/workflow.ts";
+import { citedSourceIds, draftInput, manualSourceInput, projectInput, searchesCrossref, searchInput, sourceTextInput, type SavedSource } from "../lib/workflow.ts";
 
 const RETRIEVED = "2026-11-27T00:00:00.000Z";
 const SOURCE_ID = "75f0ad65-c695-42dd-b36a-7847c3da2e5e";
@@ -25,6 +25,27 @@ const crossref = {
   ],
 };
 const record = toDiscoveryRecord(raw, RETRIEVED)!;
+
+test("subject and author affiliation filters use OpenAlex vocabulary and preserve narrower results", async (t) => {
+  const input = { action: "search", query: "financial inclusion", year: "2020", access: "all",
+    publication: "article", includeCrossref: true } as const;
+  const parsed = searchInput.parse({ ...input, subject: "2", affiliationCountry: "ng" });
+  assert.equal(parsed.affiliationCountry, "NG");
+  assert.equal(searchInput.safeParse({ ...input, subject: "25" }).success, false);
+  assert.equal(searchInput.safeParse({ ...input, affiliationCountry: "ZZ" }).success, false);
+  assert.equal(searchInput.safeParse({ ...input, affiliationCountry: "ng|gb" }).success, false);
+  assert.equal(searchesCrossref(input), true);
+  assert.equal(searchesCrossref({ ...input, subject: "2" }), false);
+  assert.equal(searchesCrossref({ ...input, affiliationCountry: "NG" }), false);
+
+  t.mock.method(globalThis, "fetch", async (url: URL) => {
+    assert.equal(url.hostname, "api.openalex.org");
+    assert.equal(url.searchParams.get("search"), "financial inclusion");
+    assert.equal(url.searchParams.get("filter"), "from_publication_date:2020-01-01,type:article,topics.domain.id:2,authorships.countries:NG");
+    return Response.json({ results: [raw] });
+  });
+  assert.deepEqual((await searchWorks(parsed)).map(({ workId }) => workId), ["W123"]);
+});
 
 test("source text requires provenance and an explicit rights attestation", () => {
   const input = {

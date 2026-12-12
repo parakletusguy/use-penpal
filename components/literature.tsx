@@ -4,8 +4,9 @@ import Link from "next/link";
 import { useEffect, useId, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Bookmark, BookOpen, ChevronDown, ExternalLink, Info, Plus, Search } from "lucide-react";
 import { projectRequest } from "@/lib/api-client";
-import { projectPath, type DiscoveryRecord, type DuplicateReview, type EvidencePassage,
+import { discoverySubjects, hasOpenAlexOnlyFilters, projectPath, searchesCrossref, type DiscoveryRecord, type DuplicateReview, type EvidencePassage,
   type SavedSource, type SearchInput, type SourceSaveResponse } from "@/lib/workflow";
+import { openAlexCountries } from "@/lib/openalex-countries";
 import { AccessBadge, EttaAvatar, EttaHeading, Modal, UserSuppliedBadge, VerificationBadge } from "@/components/primitives";
 import { useDiscovery } from "@/components/use-discovery";
 import { AddSourceDialog } from "@/components/add-source-dialog";
@@ -25,7 +26,10 @@ const retrievalDate = (value: string) =>
   new Date(value).toLocaleDateString("en-GB", { dateStyle: "medium", timeZone: "UTC" });
 const resultKey = (source: DiscoveryRecord) => "id" in source ? String(source.id) : source.doi ?? source.workId;
 
-function selectOptions(label: string, options: [string, string][], value: string, onChange: (value: string) => void) {
+const subjectOptions = [["", "Any subject"], ...discoverySubjects] as const;
+const affiliationOptions = [["", "Any affiliation country"], ...openAlexCountries] as const;
+
+function selectOptions(label: string, options: readonly (readonly [string, string])[], value: string, onChange: (value: string) => void) {
   return <label className="filter">
     <span className="sr-only">{label}</span>
     <span className="select-wrap">
@@ -43,7 +47,11 @@ export function Literature({ projectId, title, initialSources, initialSource, in
 }) {
   const discovery = useDiscovery(projectId, title);
   const { input, job, lastSuccess, action, failure, pending } = discovery;
-  const { query, year, access, publication } = input;
+  const { query, year, access, publication, subject, affiliationCountry } = input;
+  const openAlexOnly = hasOpenAlexOnlyFilters(input);
+  const previousSubject = discoverySubjects.find(([code]) => code === lastSuccess?.input.subject)?.[1];
+  const previousAffiliation = openAlexCountries.find(([code]) => code === lastSuccess?.input.affiliationCountry)?.[1];
+  const resultScope = [previousSubject, previousAffiliation && `${previousAffiliation} affiliation`].filter(Boolean).join(" · ");
   const [saved, setSaved] = useState(initialSources);
   const [selected, setSelected] = useState<DiscoveryRecord | null>(initialSource ?? null);
   const [linkedPassage, setLinkedPassage] = useState(initialPassage);
@@ -272,13 +280,17 @@ export function Literature({ projectId, title, initialSources, initialSource, in
             {selectOptions("Publication year", [["all", "Any year"], ["2020", "2020 onward"], ["2015", "2015 onward"], ["2010", "2010 onward"]], year, (value) => editSearch({ year: value as SearchInput["year"] }))}
             {selectOptions("Access level", [["all", "Any access level"], ["abstract", "Has abstract"], ["metadata", "Metadata only"]], access, (value) => editSearch({ access: value as SearchInput["access"] }))}
             {selectOptions("Publication type", [["all", "Any publication type"], ["article", "Article"], ["book", "Book"], ["report", "Report"]], publication, (value) => editSearch({ publication: value as SearchInput["publication"] }))}
+            {selectOptions("Subject area", subjectOptions, subject ?? "", (value) => editSearch({ subject: (value || undefined) as SearchInput["subject"] }))}
+            {selectOptions("Author affiliation country", affiliationOptions, affiliationCountry ?? "", (value) => editSearch({ affiliationCountry: value || undefined }))}
           </div>
-          <label className="check search-permission">
-            <input type="checkbox" checked={Boolean(input.includeCrossref)}
-              onChange={(event) => editSearch({ includeCrossref: event.target.checked })} />
-            <span>Also send these search terms to Crossref.</span>
-          </label>
-          {input.includeCrossref && access === "abstract" &&
+          {openAlexOnly
+            ? <p className="search-permission">Only OpenAlex supports subject area and author affiliation country filters.</p>
+            : <label className="check search-permission">
+              <input type="checkbox" checked={Boolean(input.includeCrossref)}
+                onChange={(event) => editSearch({ includeCrossref: event.target.checked })} />
+              <span>Also send these search terms to Crossref.</span>
+            </label>}
+          {!openAlexOnly && input.includeCrossref && access === "abstract" &&
             <p className="search-permission">Only OpenAlex is searched with the abstract filter.</p>}
         </form>
       )}
@@ -310,7 +322,7 @@ export function Literature({ projectId, title, initialSources, initialSource, in
               {job?.status === "failed" && action?.kind !== "resume" && (
                 <div className="notice warning discovery-notice">
                   <p role="alert">{quotaExhausted ? "You’ve reached your daily search limit." : job.errorCode === "discovery_attempt_expired" ?
-                    "Search took too long to finish." : job.input.includeCrossref && job.input.access !== "abstract" ?
+                    "Search took too long to finish." : searchesCrossref(job.input) ?
                       "OpenAlex and Crossref couldn’t complete the search." : "OpenAlex couldn’t complete the search."}</p>
                   <p>Search for <strong>{job.input.query}</strong></p>
                   <p className="discovery-reference">Support reference {job.id}</p>
@@ -333,6 +345,7 @@ export function Literature({ projectId, title, initialSources, initialSource, in
                 {coverage.openalex === "searched" ? "OpenAlex searched" : "OpenAlex unavailable"}
                 {coverage.crossref === "searched" ? " · Crossref searched" : coverage.crossref === "unavailable" ?
                   " · Crossref unavailable" : coverage.crossref === "abstract-filter" ? " · Crossref skipped for the abstract filter" : ""}
+                {lastSuccess && hasOpenAlexOnlyFilters(lastSuccess.input) && " · OpenAlex-only filters"}
               </p>
               {coverageLimited && <p>Results from the provider that responded are shown. Search again to check both providers.</p>}
             </div>
@@ -342,7 +355,7 @@ export function Literature({ projectId, title, initialSources, initialSource, in
               <p className="result-count" aria-live="polite">
                 {previousResults ? `Previous results · ${sourceList.length}` : `${sourceList.length} ${tab === "saved" ? "saved" : "found"}`}
                 {" "}{sourceList.length === 1 ? "source" : "sources"}
-                {tab === "find" && <> for <strong>{lastSuccess?.input.query}</strong></>}
+                {tab === "find" && <> for <strong>{lastSuccess?.input.query}</strong>{resultScope && ` · ${resultScope}`}</>}
               </p>
               <ul>
                 {sourceList.map((source) => (

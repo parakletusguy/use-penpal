@@ -1,7 +1,7 @@
 import "server-only";
 import { mergeDiscoveryRecords, searchCrossref, searchWorks, type OpenAlexUsage } from "@/lib/providers";
 import { writer } from "@/lib/supabase";
-import type { DiscoveryCoverage, DiscoveryRecord, SearchInput } from "@/lib/workflow";
+import { hasOpenAlexOnlyFilters, searchesCrossref, type DiscoveryCoverage, type DiscoveryRecord, type SearchInput } from "@/lib/workflow";
 
 export const dailyLimitMessage = "You’ve reached your daily search and DOI lookup limit. It resets at midnight UTC.";
 
@@ -64,7 +64,7 @@ async function searchProvider(
 }
 
 export async function executeDiscoverySearch(input: SearchInput, trace: Trace, signal?: AbortSignal) {
-  const queryCrossref = Boolean(input.includeCrossref) && input.access !== "abstract";
+  const queryCrossref = searchesCrossref(input);
   const [openAlex, crossref] = await Promise.all([
     searchProvider("openalex", trace, signal, (report) => searchWorks(input, signal, report)),
     queryCrossref
@@ -75,7 +75,7 @@ export async function executeDiscoverySearch(input: SearchInput, trace: Trace, s
   const coverage: DiscoveryCoverage = {
     openalex: openAlex ? "searched" : "unavailable",
     crossref: queryCrossref ? crossref ? "searched" : "unavailable" :
-      input.includeCrossref ? "abstract-filter" : "not-selected",
+      input.includeCrossref && input.access === "abstract" && !hasOpenAlexOnlyFilters(input) ? "abstract-filter" : "not-selected",
   };
   return {
     results: openAlex || crossref ? mergeDiscoveryRecords(openAlex ?? [], crossref ?? []) : null,
