@@ -1,0 +1,3 @@
+# Analysis packages verify the worker script against its recorded SHA-256.
+/workers/analysis/runner.py text eol=lf
+/workers/analysis/requirements.txt text eol=lf
