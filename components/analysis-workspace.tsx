@@ -1,0 +1,238 @@
+"use client";
+
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { EttaAvatar } from "@/components/primitives";
+import { analysisMetricLabels, explainAnalysis, formatAnalysisMetric, formatAnalysisNumber as numeric } from "@/lib/analysis-explanation";
+import { analysisParameters, type AnalysisParameters } from "@/lib/analysis-job";
+import { procedureLabels, type AnalysisRun, type AnalysisRunSummary } from "@/lib/analysis-run";
+import { requestJson } from "@/lib/api-client";
+import type { DatasetView } from "@/lib/dataset";
+
+type History = { runs: AnalysisRunSummary[]; next: number | null; available: boolean };
+type Procedure = AnalysisParameters["procedure"];
+type RunResult = NonNullable<AnalysisRun["result"]>;
+const procedures = Object.keys(procedureLabels) as Procedure[];
+const stateLabels = { running: "Running", completed: "Completed", blocked: "Blocked", failed: "Failed" } as const;
+const revisionLabel = (revision: number) => revision ? "Dataset revision " + revision : "Original dataset settings";
+const timestamp = (time: string) => new Date(time).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+const message = (fault: unknown) => fault instanceof Error ? fault.message : "This analysis request could not be completed.";
+
+function Chart({ chart }: { chart: NonNullable<RunResult["chart"]> }) {
+  if (chart.type === "scatter") {
+    if (!chart.points.length) return null;
+    const x = chart.points.map(([value]) => value);
+    const y = chart.points.map(([, value]) => value);
+    const minX = Math.min(...x), minY = Math.min(...y), maxX = Math.max(...x), maxY = Math.max(...y);
+    const position = (value: number, low: number, high: number) => high === low ? 50 : 2 + 96 * (value - low) / (high - low);
+    return <figure className="form-stack">
+      <figcaption>Scatter plot · {chart.yLabel} by {chart.xLabel} · {chart.pointsShown} of {chart.totalPoints} pairs shown</figcaption>
+      <div className="analysis-scatter" aria-hidden="true">{chart.points.map(([a, b], index) =>
+        <i key={index} style={{ left: `${position(a, minX, maxX)}%`, bottom: `${position(b, minY, maxY)}%` }} />)}</div>
+      <p className="profile-field-note">Horizontal range {numeric(minX)} to {numeric(maxX)} · Vertical range {numeric(minY)} to {numeric(maxY)}</p>
+    </figure>;
+  }
+  const values = chart.type === "bar" ? chart.categories : chart.bins.map(({ left, right, count }) =>
+    ({ label: left === right ? numeric(left) : `${numeric(left)} to ${numeric(right)}`, count }));
+  const maximum = Math.max(1, ...values.map(({ count }) => count));
+  return <figure className="form-stack">
+    <figcaption>{chart.type === "bar" ? "Frequency chart" : "Histogram"} · {chart.label}</figcaption>
+    <ul className="analysis-bars">{values.map(({ label, count }, index) => <li key={index}>
+      <span>{label}</span><span className="analysis-bar" style={{ "--bar-width": `${count / maximum * 100}%` } as CSSProperties} aria-hidden="true" />
+      <span>{count}</span>
+    </li>)}</ul>
+  </figure>;
+}
+
+function RunDetails({ run, path, disabled, onRerun }: { run: AnalysisRun; path: string; disabled: boolean; onRerun: () => void }) {
+  const { result, manifest } = run;
+  const explanation = explainAnalysis(run);
+  return <section className="panel detail-panel form-stack" aria-label="Analysis run">
+    <header className="heading-actions"><div>
+      <h3>{procedureLabels[run.parameters.procedure]}</h3><p>{revisionLabel(run.dataset_revision)} · {timestamp(run.created_at)}</p>
+    </div><strong role="status">{stateLabels[run.status]}</strong></header>
+    {run.status === "failed" && <p className="notice warning">{run.error_code === "expired" ? "The run expired before a result was recorded." : "The worker could not complete this run."}</p>}
+    {result && manifest && <>
+      {explanation.length > 0 && <section className="panel detail-panel form-stack" aria-label="Etta’s explanation">
+        <h4 className="analysis-explanation-heading"><EttaAvatar />Etta’s explanation</h4>
+        {explanation.map((line) => <p key={line}>{line}</p>)}
+        <a href={`#analysis-provenance-${run.id}`} className="inline-link">View run provenance</a>
+      </section>}
+      {result.warnings.map(({ code, message }) => <p className="notice warning" key={code}>{message}</p>)}
+      <dl className="profile-snapshot methods-mapping">
+        <div><dt>Records used</dt><dd>{result.counts.usedRows} of {result.counts.totalRows}</dd></div>
+        <div><dt>Missing records excluded</dt><dd>{result.counts.missingRows}</dd></div>
+        <div><dt>Invalid records excluded</dt><dd>{result.counts.invalidRows}</dd></div>
+        {result.counts.otherGroupRows > 0 && <div><dt>Other groups excluded</dt><dd>{result.counts.otherGroupRows}</dd></div>}
+        {Object.entries(result.metrics).map(([key, value]) => <div key={key}><dt>{analysisMetricLabels[key] ?? key}</dt>
+          <dd>{formatAnalysisMetric(key, value)}</dd></div>)}
+      </dl>
+      {result.tables.map((table) => <div className="dataset-grid-scroll" role="region" aria-label={table.title} tabIndex={0} key={table.id}>
+        <table className="dataset-table"><caption>{table.title}</caption><thead><tr>{table.columns.map((name, index) => <th key={index} scope="col">{name}</th>)}</tr></thead>
+          <tbody>{table.rows.map((cells, index) => <tr key={index}>{cells.map((cell, column) => <td key={column}>
+            {typeof cell === "number" ? numeric(cell) : cell ?? "Unavailable"}</td>)}</tr>)}</tbody></table>
+      </div>)}
+      {result.chart && <Chart chart={result.chart} />}
+      <details className="export-details" id={`analysis-provenance-${run.id}`}><summary>Assumptions and provenance</summary>
+        <ul>{result.assumptions.map((item) => <li key={item}>{item}</li>)}</ul>
+        <dl className="profile-snapshot">
+          <div><dt>Run ID</dt><dd>{run.id}</dd></div><div><dt>Columns</dt><dd>{manifest.columns.map(({ name }) => name).join(" · ")}</dd></div>
+          {run.parameters.procedure === "welch" && <div><dt>Comparison groups</dt><dd>{run.parameters.groups.map(String).join(" then ")}</dd></div>}
+          {run.parameters.procedure === "one-sample-t" && <div><dt>Comparison mean</dt><dd>{numeric(run.parameters.nullMean)}</dd></div>}
+          <div><dt>Runner version</dt><dd>{manifest.runnerVersion} · SciPy {manifest.packages.scipy}</dd></div>
+          <div><dt>Original dataset SHA-256</dt><dd>{manifest.dataset.sha256}</dd></div>
+          <div><dt>Run input SHA-256</dt><dd>{manifest.inputSha256}</dd></div>
+        </dl>
+      </details>
+    </>}
+    <div className="project-action-buttons analysis-export-actions">
+      {run.manifest && <a className="button secondary" href={`${path}?run=${run.id}&download=manifest`}>Download run manifest</a>}
+      {run.manifest && <a className="button secondary" href={`${path}?run=${run.id}&download=package`}>Download reproducibility package</a>}
+      {run.status !== "running" && <button className="button secondary" type="button" disabled={disabled} onClick={onRerun}>Rerun same settings</button>}
+    </div>
+  </section>;
+}
+
+export function AnalysisWorkspace({ view, endpoint, dirty }: { view: DatasetView; endpoint: string; dirty: boolean }) {
+  const path = endpoint + "/analysis";
+  const [history, setHistory] = useState<History>();
+  const [run, setRun] = useState<AnalysisRun>();
+  const [procedure, setProcedure] = useState<Procedure>("descriptive");
+  const [first, setFirst] = useState("");
+  const [second, setSecond] = useState("");
+  const [mean, setMean] = useState("");
+  const [groupA, setGroupA] = useState("");
+  const [groupB, setGroupB] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const attempt = useRef<{ key: string; id: string } | undefined>(undefined);
+  const runId = run?.id;
+  const active = run?.status === "running";
+  const canStart = Boolean(history?.available && !busy && !active && !dirty);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void requestJson<History>(path, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]) })
+      .then((result) => { if (!controller.signal.aborted) setHistory(result); })
+      .catch((fault: unknown) => { if (!controller.signal.aborted) setError(message(fault)); });
+    return () => controller.abort();
+  }, [path]);
+
+  useEffect(() => {
+    if (!active || !runId) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      try {
+        const response = await requestJson<{ run: AnalysisRun }>(`${path}?run=${runId}`,
+          { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]) });
+        if (controller.signal.aborted) return;
+        setRun(response.run);
+        if (response.run.status === "running") timer = setTimeout(() => void poll(), 1600);
+        else setHistory((current) => current && { ...current, runs: current.runs.map((row) => row.id === runId ? response.run : row) });
+      } catch (fault) {
+        if (!controller.signal.aborted) { setError(message(fault)); timer = setTimeout(() => void poll(), 3500); }
+      }
+    }
+    timer = setTimeout(() => void poll(), 1600);
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [active, path, runId]);
+
+  const included = view.settings.flatMap((column, index) => column.included ? [{ ...column, id: index + 1 }] : []);
+  const category = (type: string) => type === "text" || type === "boolean";
+  const firstColumns = included.filter(({ type }) => procedure === "frequency" || (procedure === "chi-square" ? category(type) : type === "number"));
+  const secondColumns = included.filter(({ type, id }) => String(id) !== first && (
+    procedure === "chi-square" || procedure === "welch" ? category(type) : type === "number"));
+  const grouped = procedure === "welch";
+  const paired = grouped || procedure === "chi-square" || procedure === "paired-t" || procedure === "pearson" || procedure === "linear-regression";
+  const booleanGroup = secondColumns.find(({ id }) => id === Number(second))?.type === "boolean";
+
+  async function perform(task: () => Promise<void>) {
+    setBusy(true);
+    setError("");
+    try { await task(); }
+    catch (fault) { setError(message(fault)); }
+    finally { setBusy(false); }
+  }
+
+  async function readRun(id: string) {
+    const result = await requestJson<{ run: AnalysisRun }>(`${path}?run=${id}`, { signal: AbortSignal.timeout(12_000) });
+    setRun(result.run);
+    return result.run;
+  }
+
+  function start(parameters: AnalysisParameters, revision = view.revision) {
+    if (!canStart) return;
+    const key = JSON.stringify([revision, parameters]);
+    if (attempt.current?.key !== key) attempt.current = { key, id: crypto.randomUUID() };
+    const id = attempt.current.id;
+    void perform(async () => {
+      await requestJson<{ id: string }>(path, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, revision, parameters }), signal: AbortSignal.timeout(20_000) });
+      const saved = await readRun(id);
+      setHistory((current) => current && { ...current, runs: [saved, ...current.runs.filter((row) => row.id !== id)] });
+      attempt.current = undefined;
+    });
+  }
+
+  function submit() {
+    if (grouped && (!groupA || !groupB) || procedure === "one-sample-t" && !mean.trim()) {
+      setError(grouped ? "Enter the two group values from the dataset." : "Enter a comparison mean.");
+      return;
+    }
+    const parsed = analysisParameters.safeParse({ procedure, variables: paired ? [Number(first), Number(second)] : [Number(first)],
+      ...(procedure === "one-sample-t" ? { nullMean: Number(mean) } : {}),
+      ...(grouped ? { groups: booleanGroup ? [groupA === "true", groupB === "true"] : [groupA, groupB] } : {}) });
+    if (parsed.success) start(parsed.data);
+    else setError(parsed.error.issues[0]?.message ?? "Choose valid analysis variables.");
+  }
+
+  return <section className="panel detail-panel form-stack" aria-label="Statistical analysis">
+    <h2>Statistical analysis</h2>
+    <p>{revisionLabel(view.revision)} · Use the complete records for the selected columns.</p>
+    {dirty && <p className="profile-field-note">Save the cleaning changes before starting a run.</p>}
+    {!history && !error && <p role="status">Loading analysis history…</p>}
+    {history && !history.available && <p className="notice warning">The analysis worker is unavailable in this environment.</p>}
+    {error && <p className="notice warning" role="alert">{error}</p>}
+    {history?.available && <>
+      <div className="methods-mapping">
+        <label className="field">Analysis method<select value={procedure} disabled={busy} onChange={(event) => {
+          const selected = procedures.find((value) => value === event.target.value);
+          if (selected) { setProcedure(selected); setFirst(""); setSecond(""); setGroupA(""); setGroupB(""); setError(""); }
+        }}>{procedures.map((value) => <option value={value} key={value}>{procedureLabels[value]}</option>)}</select></label>
+        <label className="field">{procedure === "linear-regression" ? "Predictor column" : paired ? "First column" : "Analysis column"}
+          <select value={first} disabled={busy} onChange={(event) => {
+            setFirst(event.target.value);
+            if (second === event.target.value) setSecond("");
+          }}><option value="">Choose a column</option>{firstColumns.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}</select>
+        </label>
+        {paired && <label className="field">{grouped ? "Grouping column" : procedure === "linear-regression" ? "Outcome column" : "Second column"}
+          <select value={second} disabled={busy} onChange={(event) => { setSecond(event.target.value); setGroupA(""); setGroupB(""); }}>
+            <option value="">Choose a column</option>{secondColumns.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}</select>
+        </label>}
+        {procedure === "one-sample-t" && <label className="field">Comparison mean
+          <input type="number" step="any" value={mean} disabled={busy} onChange={(event) => setMean(event.target.value)} />
+        </label>}
+        {grouped && [{ label: "First group", value: groupA, setValue: setGroupA }, { label: "Second group", value: groupB, setValue: setGroupB }]
+          .map(({ label, value, setValue }) => <label className="field" key={label}>{label}{booleanGroup
+            ? <select disabled={busy} value={value} onChange={(event) => setValue(event.target.value)}><option value="">Choose a value</option>
+              <option value="true">True</option><option value="false">False</option></select>
+            : <input maxLength={4000} disabled={busy} value={value} onChange={(event) => setValue(event.target.value)} />}</label>)}
+      </div>
+      {grouped && <p className="profile-field-note">Use the exact values from the grouping column. The test reports the first group mean minus the second.</p>}
+      <div><button className="button primary" type="button" disabled={!canStart || !first || (paired && !second)} onClick={submit}>Run analysis</button></div>
+    </>}
+    {run && <RunDetails run={run} path={path} disabled={!canStart} onRerun={() => start(run.parameters, run.dataset_revision)} />}
+    {history && history.runs.length > 0 && <section className="form-stack" aria-label="Analysis history">
+      <h3>Analysis history</h3>
+      <ul className="project-result-list">{history.runs.map((entry) => <li key={entry.id} className="guide-source">
+        <div><strong>{procedureLabels[entry.parameters.procedure]}</strong><p>{stateLabels[entry.status]} · {revisionLabel(entry.dataset_revision)} · {timestamp(entry.created_at)}</p></div>
+        <button className="button secondary" type="button" disabled={busy || entry.id === run?.id} onClick={() => void perform(async () => { await readRun(entry.id); })}>Open run</button>
+      </li>)}</ul>
+      {history.next !== null && <div><button type="button" className="button secondary" disabled={busy} onClick={() => void perform(async () => {
+        const older = await requestJson<History>(`${path}?offset=${history.next}`, { signal: AbortSignal.timeout(12_000) });
+        const known = new Set(history.runs.map(({ id }) => id));
+        setHistory({ ...older, runs: [...history.runs, ...older.runs.filter(({ id }) => !known.has(id))] });
+      })}>Earlier runs</button></div>}
+    </section>}
+  </section>;
+}

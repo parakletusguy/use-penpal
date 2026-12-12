@@ -1,0 +1,95 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useRef, useState } from "react";
+import { requestJson } from "@/lib/api-client";
+import { auditCitations, citationCounts, type AuditSource, type CitationLocation, type DoiCheck } from "@/lib/citation-audit";
+import { sourcePath, type Draft } from "@/lib/workflow";
+import { Modal } from "@/components/primitives";
+
+type CheckResponse = { checks: DoiCheck[]; checked: number; unavailable: number; skipped: number };
+
+export function CitationAudit({ projectId, draft, sources, saved, onJump, onClose }: {
+  projectId: string; draft: Draft; sources: AuditSource[]; saved: boolean;
+  onJump: (location: CitationLocation) => void; onClose: () => void;
+}) {
+  const path = "/api/projects/" + projectId + "/citation-audit";
+  const [checks, setChecks] = useState<DoiCheck[]>([]);
+  const [onlineStatus, setOnlineStatus] = useState<CheckResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [running, setRunning] = useState(false);
+  const [error, setError] = useState("");
+  const active = useRef<AbortController | null>(null);
+  const cited = citationCounts(draft);
+  const issues = auditCitations(draft, sources, checks);
+  const repairs = issues.filter((issue) => issue.severity !== "info");
+  const unused = issues.filter((issue) => issue.severity === "info");
+  const withDoi = sources.filter(({ doi, id }) => doi && cited.has(id)).length;
+  const severityLabel = repairs.length === 1 ? "1 item to review" : repairs.length + " items to review";
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void requestJson<{ checks: DoiCheck[] }>(path, { signal: controller.signal })
+      .then((result) => { if (!controller.signal.aborted) setChecks(result.checks); })
+      .catch((failure: unknown) => {
+        if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Could not load DOI checks.");
+      }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => { controller.abort(); active.current?.abort(); };
+  }, [path]);
+
+  async function refresh() {
+    if (active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setRunning(true);
+    setError("");
+    try {
+      const result = await requestJson<CheckResponse>(path, {
+        method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
+      });
+      if (!controller.signal.aborted) { setChecks(result.checks); setOnlineStatus(result); }
+    } catch (failure) {
+      if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Could not check DOI links.");
+    } finally {
+      active.current = null;
+      if (!controller.signal.aborted) setRunning(false);
+    }
+  }
+
+  return <Modal title="Citation audit" onClose={onClose}>
+    <p className={repairs.length ? "notice warning" : "notice"} role="status">
+      {repairs.length ? severityLabel : "No citation issues found in this draft."}
+    </p>
+    {withDoi > 0 && <section className="citation-link-checks" aria-label="DOI resolver checks">
+      <p>Check whether cited DOIs resolve. Publisher pages and other site links are untested.</p>
+      {!saved && <p>Save the draft to check its DOI links.</p>}
+      <button type="button" className="button secondary" disabled={!saved || loading || running} onClick={() => void refresh()}>
+        {running ? "Checking DOI links…" : "Check DOI links"}
+      </button>
+      {onlineStatus && <p role="status">
+        {onlineStatus.checked} confirmed · {onlineStatus.unavailable} unavailable · {onlineStatus.skipped} skipped
+      </p>}
+    </section>}
+    {error && <p className="notice warning" role="alert">{error}</p>}
+    {repairs.length > 0 && <ul className="evidence-results">{repairs.map((issue) => {
+      const location = issue.location;
+      return <li key={issue.key} className="panel detail-panel citation-audit-item">
+        <h3>{issue.title}</h3>
+        {location && <p>Paragraph {location.paragraph + 1} · Citation {location.ordinal}</p>}
+        {!location && issue.source && <p>{cited.has(issue.source.id) ? "References" : "Saved sources"} · {issue.source.title}</p>}
+        <p>{issue.detail}</p><p>{issue.fix}</p>
+        <div className="citation-audit-actions">
+          {location && <button type="button" className="button secondary" onClick={() => onJump(location)}>Go to citation</button>}
+          {issue.source && <Link className="inline-link" href={sourcePath(projectId, issue.source.id)}>Review saved source
+            <span className="sr-only"> {issue.source.title}</span></Link>}
+          {issue.other && <Link className="inline-link" href={sourcePath(projectId, issue.other.id)}>Compare with {issue.other.title}</Link>}
+        </div>
+      </li>;
+    })}</ul>}
+    {unused.length > 0 && <details>
+      <summary>{unused.length} unused {unused.length === 1 ? "reference" : "references"} in Saved sources</summary>
+      <ul className="evidence-results">{unused.map(({ key, source }) => source &&
+        <li key={key}><Link className="inline-link" href={sourcePath(projectId, source.id)}>{source.title}</Link></li>)}</ul>
+    </details>}
+  </Modal>;
+}

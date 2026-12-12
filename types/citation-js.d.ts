@@ -3,7 +3,7 @@ declare module "citation-js" {
     constructor(record: unknown);
     format(kind: "citation" | "bibliography", options: {
       format: "text";
-      template: "apa";
+      template: "apa" | "harvard1";
       lang: "en-US";
     }): string;
   }

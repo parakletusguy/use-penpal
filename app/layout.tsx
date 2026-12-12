@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "PenPal",
+  title: { default: "PenPal", template: "%s · PenPal" },
   description: "A private research workspace with Etta.",
-  icons: { icon: "/penpal-mark.png" },
+  icons: { icon: { url: "/brand/penpal-mark.jpeg", type: "image/jpeg" } },
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

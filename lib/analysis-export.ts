@@ -1,0 +1,129 @@
+import { createHash } from "node:crypto";
+import { strToU8, zipSync } from "fflate";
+import { analysisMetricLabels, explainAnalysis, formatAnalysisMetric } from "./analysis-explanation.ts";
+import { encodeAnalysisJob, packAnalysisJob } from "./analysis-job.ts";
+import { procedureLabels, type AnalysisRun } from "./analysis-run.ts";
+import { evaluateDatasetCell, inspectDataset, type DatasetColumnSetting, type DatasetContent, type DatasetSummary } from "./dataset.ts";
+
+type Cell = string | number | boolean | null;
+type DatasetSource = { dataset: DatasetSummary; content: DatasetContent; settings: DatasetColumnSetting[] };
+const digest = (value: Uint8Array) => createHash("sha256").update(value).digest("hex");
+const asJson = (value: unknown) => strToU8(JSON.stringify(value, null, 2) + "\n");
+const csvFormula = /^[\t\r\n]|^[\s\u200b-\u200d\ufeff]*[=+\-@＝＋－＠]/u;
+
+function csvField(value: Cell) {
+  if (value === null) return "";
+  if (typeof value !== "string") return String(value);
+  const text = (csvFormula.test(value) ? "'" : "") + value;
+  return '"' + text.replace(/"/g, '""') + '"';
+}
+
+const csvLine = (cells: Cell[]) => cells.map(csvField).join(",");
+const csv = (rows: Cell[][]) => strToU8(rows.map(csvLine).join("\r\n") + "\r\n");
+
+export function cleanedDatasetCsv(content: DatasetContent, settings: DatasetColumnSetting[]) {
+  const columns = settings.flatMap((setting, index) => setting.included ? [{ setting, index }] : []);
+  const header = csvLine(columns.map(({ setting }) => setting.name));
+  const rows = content.rows.map(({ cells }) => csvLine(columns.map(({ setting, index }) => {
+    const cell = evaluateDatasetCell(cells[index], setting);
+    return cell.state === "valid" ? cell.value : null;
+  })));
+  return strToU8([header, ...rows].join("\r\n") + "\r\n");
+}
+
+export function analysisManifest(run: AnalysisRun) {
+  if (!run.manifest || !run.result) return null;
+  return { runId: run.id, savedAt: run.finished_at, ...run.manifest, warnings: run.result.warnings };
+}
+
+const markdown = (text: string) => text.replace(/[\\`*_{}[\]()<>~|]/g, "\\$&").replace(/\r?\n/g, " ");
+
+function report(run: AnalysisRun) {
+  const { result, manifest } = run;
+  if (!result || !manifest) throw new Error("Missing saved analysis result.");
+  const metrics = Object.entries(result.metrics).map(([key, value]) =>
+    `| ${markdown(analysisMetricLabels[key] ?? key)} | ${formatAnalysisMetric(key, value)} |`);
+  return [
+    `# ${procedureLabels[run.parameters.procedure]}`,
+    "",
+    `- Run ID \`${run.id}\``,
+    `- Dataset revision ${run.dataset_revision}`,
+    `- Columns ${manifest.columns.map(({ name }) => markdown(name)).join(" · ")}`,
+    `- Result ${result.status === "completed" ? "Completed" : "Blocked"}`,
+    "",
+    "## Etta’s explanation",
+    "",
+    ...explainAnalysis(run).flatMap((line) => [markdown(line), ""]),
+    "## Records",
+    "",
+    `- Used ${result.counts.usedRows} of ${result.counts.totalRows}`,
+    `- Missing ${result.counts.missingRows}`,
+    `- Invalid ${result.counts.invalidRows}`,
+    `- Outside the selected groups ${result.counts.otherGroupRows}`,
+    ...(metrics.length ? ["", "## Results", "", "| Measure | Value |", "| --- | ---: |", ...metrics] : []),
+    "",
+    "## Assumptions and cautions",
+    "",
+    ...result.assumptions.map((item) => "- " + markdown(item)),
+    ...result.warnings.map(({ message }) => "- " + markdown(message)),
+    "",
+    "The manifest records the dataset and input hashes, exact procedure settings, package versions, and the worker result hash.",
+    "",
+  ].join("\n");
+}
+
+export class AnalysisArchiveConflict extends Error {}
+
+export function buildAnalysisArchive(run: AnalysisRun, source: DatasetSource, assets: { runner: Uint8Array; requirements: Uint8Array }) {
+  const manifest = analysisManifest(run);
+  if (!manifest || !run.result) throw new AnalysisArchiveConflict("This run has no saved result to export.");
+  const { dataset, content, settings } = source;
+  const job = encodeAnalysisJob(packAnalysisJob(dataset, run.dataset_revision, content, settings, run.parameters));
+  if (digest(job) !== manifest.inputSha256) throw new AnalysisArchiveConflict("The saved run input could not be reproduced from this dataset revision.");
+  if (digest(assets.runner) !== manifest.runnerSha256) throw new AnalysisArchiveConflict("The Python script for this runner version is unavailable.");
+  const dependencies = new TextDecoder().decode(assets.requirements).split(/\r?\n/);
+  if (!["numpy", "scipy"].every((dependency) => {
+    const version = manifest.packages[dependency as "numpy" | "scipy"];
+    return dependencies.some((line) => line.split(/\s+/)[0] === `${dependency}==${version}`);
+  })) throw new AnalysisArchiveConflict("The dependency lock for this runner version is unavailable.");
+  const quality = inspectDataset(content, settings).dictionary.flatMap(({ column, missing, invalid }) => {
+    const setting = settings[column - 1];
+    return setting.included ? [[column, setting.name, setting.type, missing, invalid]] : [];
+  });
+  const files: Record<string, Uint8Array> = {
+    "job.json": job,
+    "runner.py": assets.runner,
+    "requirements.txt": assets.requirements,
+    "cleaned-data.csv": cleanedDatasetCsv(content, settings),
+    "column-dictionary.csv": csv([["Column ID", "Cleaned name", "Type", "Missing cells", "Invalid cells"], ...quality]),
+    "results.json": asJson(run.result),
+    "report.md": strToU8(report(run)),
+    "README.txt": strToU8([
+      "PenPal analysis reproduction package", "",
+      "Use the Python release recorded in manifest.json with the hash-pinned requirements.txt.",
+      "Install with python -m pip install --require-hashes -r requirements.txt.",
+      "Run python runner.py < job.json > rerun.json in a shell with input redirection.",
+      "The rerun manifest contains the worker result hash and exact package versions.",
+      "Compare numerical results within the precision of the recorded runtime.", "",
+      "The cleaned CSV includes every retained column in the selected dataset revision.",
+      "Missing and invalid cells appear blank. The column dictionary records separate totals.",
+      "Spreadsheet-facing exports prefix formula-like text with an apostrophe.",
+      "job.json preserves the exact analysis input and the distinction between missing and invalid values.",
+      "results.json is a formatted copy of the saved result. Its file hash is listed under files in the manifest.",
+      "resultSha256 identifies the worker’s canonical numeric result encoding.", "",
+    ].join("\n")),
+  };
+  for (const [index, table] of run.result.tables.entries()) files[`table-${index + 1}.csv`] = csv([table.columns, ...table.rows]);
+  files["manifest.json"] = asJson({ ...manifest, files: Object.fromEntries(Object.entries(files).map(([name, value]) => [name, digest(value)])) });
+  return zipSync(files, { level: 6, mtime: new Date(2020, 0, 1) });
+}
+
+export function streamExport(bytes: Uint8Array) {
+  let position = 0;
+  return new ReadableStream<Uint8Array>({ pull(controller) {
+    const next = Math.min(position + 64 * 1024, bytes.length);
+    if (next > position) controller.enqueue(bytes.subarray(position, next));
+    position = next;
+    if (position === bytes.length) controller.close();
+  } });
+}

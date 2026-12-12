@@ -1,0 +1,39 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { z } from "zod";
+import { pilotEnabled } from "@/lib/pilot";
+import { pilotConsentVersion } from "@/lib/pilot-consent";
+import { getSession, writer } from "@/lib/supabase";
+
+const input = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("join"), consent: z.literal("on"), version: z.literal(pilotConsentVersion) }),
+  z.object({ action: z.literal("rate"), rating: z.enum(["1", "2", "3", "4", "5"]).transform(Number) }),
+  z.object({ action: z.literal("withdraw"), confirm: z.literal("yes") }),
+]);
+
+type PilotState = { kind: "error" | "saved"; message: string } | null;
+const reply = (message: string): PilotState => ({ kind: "error", message });
+
+export async function savePilotDecision(_state: PilotState, form: FormData): Promise<PilotState> {
+  const parsed = input.safeParse(Object.fromEntries(form));
+  if (!parsed.success) return reply("Check your selection and try again.");
+  const action = parsed.data;
+  if (action.action !== "withdraw" && !pilotEnabled()) return reply("The pilot is temporarily paused.");
+  try {
+    const session = await getSession();
+    if (!session) return reply("Sign in again to manage your pilot participation.");
+    const { data, error } = await writer().rpc("update_research_pilot", {
+      p_owner_id: session.id,
+      p_action: action.action,
+      p_consent_version: action.action === "join" ? action.version : null,
+      p_rating: action.action === "rate" ? action.rating : null,
+    });
+    if (error) throw error;
+    if (data !== "saved") return reply("This action is unavailable for your invitation.");
+  } catch {
+    return reply("The change could not be saved. Try again.");
+  }
+  revalidatePath("/app/settings/pilot");
+  return { kind: "saved", message: action.action === "rate" ? "Rating saved." : "Participation updated." };
+}

@@ -1,0 +1,58 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { assessClaimEvidence } from "../lib/claim-provider.ts";
+import { claimRequest, readClaimSpan } from "../lib/claims.ts";
+import type { Draft } from "../lib/workflow.ts";
+
+const sourceId = "a588bf27-cab7-4d69-8fd9-9b641e12cc55";
+const id = "ce72b3bc-1e95-4908-9742-b430d5c311d5";
+const claim = "Credit access increased rural household savings.";
+const association = "Credit access and household savings were positively associated.";
+
+test("the claim span binds to exact draft text and a citation from its paragraph", () => {
+  const prefix = "Earlier context.";
+  const draft: Draft = { type: "doc", content: [{ type: "paragraph", content: [
+    { type: "text", text: prefix }, { type: "citation", attrs: { sourceId } }, { type: "hardBreak" },
+    { type: "text", text: claim, marks: [{ type: "italic" }] },
+  ] }, { type: "paragraph", content: [{ type: "text", text: "Conclusions appear here." }] }] };
+  const from = prefix.length + 2;
+  const span = { paragraph: 0, from, to: from + claim.length };
+  assert.deepEqual(readClaimSpan(draft, span), { text: claim, sources: [sourceId] });
+  assert.equal(readClaimSpan(draft, { ...span, from: prefix.length }), null);
+  assert.deepEqual(readClaimSpan(draft, { paragraph: 1, from: 0, to: 23 })?.sources, []);
+  const assess = { action: "assess", id, sourceId, draftVersion: 2, span, passage: null };
+  assert.equal(claimRequest.safeParse(assess).success, false);
+  assert.equal(claimRequest.safeParse({ ...assess, consent: "claim-evidence-v1" }).success, true);
+  assert.equal(claimRequest.safeParse({ ...assess, consent: "claim-evidence-v1", span: { ...span, to: 0 } }).success, false);
+});
+
+test("claim assessment distinguishes association, contradiction and lack of evidence without accepting ungrounded quotes", async (t) => {
+  const answers = [
+    { reason: "association-only", quote: association },
+    { reason: "insufficient", quote: null },
+    { reason: "contradicts", quote: association },
+    { reason: "match", quote: null },
+    { reason: "match", quote: "Savings increased by 25 percent." },
+  ];
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    const request = JSON.parse(String(init.body));
+    assert.equal(request.text.format.name, "claim_support");
+    assert.deepEqual(request.tools, []);
+    assert.equal(request.store, false);
+    const input = JSON.parse(request.input);
+    assert.equal(input.evidence, association);
+    assert.equal(input.claim, claim);
+    return Response.json({
+      status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(answers.shift()) }] }],
+    });
+  });
+  const run = () => assessClaimEvidence("fixture-key", claim, association, "excerpt", new AbortController().signal);
+  const partial = await run();
+  assert.equal(partial.status, "partial");
+  assert.equal(partial.excerpt, association);
+  assert.match(partial.rationale, /association/);
+  assert.equal((await run()).status, "unsupported");
+  assert.equal((await run()).status, "unsupported");
+  await assert.rejects(run, /did not return a quote/);
+  await assert.rejects(run, /did not return a quote/);
+});
