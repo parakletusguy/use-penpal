@@ -15,3 +15,7 @@ Etta routes the researcher's submitted query to OpenAlex in this slice. Saving a
 ## Verify
 
 `npm test` exercises provider metadata and citation formatting, tracking of citation IDs, and owner isolation using the migration in embedded Postgres. Run `npm run lint`, `npm run typecheck`, and `npm run build` for application checks.
+
+## Landing page waitlist
+
+Set `PENPAL_WAITLIST_URL` to the published Google Forms responder link (`forms.gle` or a Google Forms `/viewform` URL). In Google Forms, link **Responses** to the private PenPal waitlist spreadsheet. Confirm a test submission reaches the response tab before enabling collection for visitors. With no responder link configured, the landing page says registration opens soon.
