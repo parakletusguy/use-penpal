@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { createHmac, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { createServer, request as sendRequest } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
-import { startEmailCodeSite } from "./support/email-code-site.mjs";
+import { unzipSync } from "fflate";
+import { listen, startEmailCodeSite } from "./support/email-code-site.mjs";
 import { fixtureProviderDelayMs, measureResearchPerformance } from "./support/research-performance.mjs";
 
 const previewOrigin = process.env.PENPAL_TEST_PREVIEW_ORIGIN;
@@ -113,9 +114,90 @@ async function createResearchProject(client, title) {
   return id;
 }
 
-test("preview email codes open the workspace and authenticated researchers can save a verified citation", { timeout: 120_000 }, async (t) => {
+async function verifyAnalysisRun(t, { request }, projectApi) {
+  const csv = Buffer.from("Measurement,Notes\n1,red\n2,green\n3,blue\n");
+  const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+  const token = randomUUID().replaceAll("-", "");
+  let scanCalls = 0;
+  const scanner = createServer(async (incoming, response) => {
+    const chunks = [];
+    for await (const chunk of incoming) chunks.push(chunk);
+    if (incoming.method !== "POST" || incoming.url !== "/scan" || incoming.headers.authorization !== `Bearer ${token}`
+      || !Buffer.concat(chunks).equals(csv)) return response.writeHead(422).end();
+    scanCalls += 1;
+    response.writeHead(204, { "x-penpal-upload-sha256": sha256(csv) }).end();
+  });
+  process.env.PENPAL_UPLOAD_SCANNER_URL = (await listen(t, scanner)) + "/scan";
+  process.env.PENPAL_UPLOAD_SCANNER_TOKEN = token;
+  t.after(() => {
+    delete process.env.PENPAL_UPLOAD_SCANNER_URL;
+    delete process.env.PENPAL_UPLOAD_SCANNER_TOKEN;
+  });
+
+  const uploaded = await request(projectApi + "/datasets", csv, "POST", {
+    "Content-Type": "application/octet-stream", "x-penpal-file-name": "measurements.csv",
+  });
+  assert.equal(uploaded.status, 201, uploaded.html);
+  assert.equal(scanCalls, 1);
+  const { dataset } = JSON.parse(uploaded.html);
+  assert.equal(dataset.sha256, sha256(csv));
+
+  const analysisPath = `${projectApi}/datasets/${dataset.id}/analysis`;
+  const settings = { id: randomUUID(), revision: 0, parameters: { procedure: "descriptive", variables: [1] } };
+  const started = await request(analysisPath, settings);
+  assert.equal(started.status, 202, started.html);
+  assert.equal(JSON.parse(started.html).id, settings.id);
+
+  const runPath = `${analysisPath}?run=${settings.id}`;
+  let run;
+  const deadline = Date.now() + 36_000;
+  do {
+    const saved = await request(runPath);
+    assert.equal(saved.status, 200, saved.html);
+    ({ run } = JSON.parse(saved.html));
+    if (run.status !== "running") break;
+    await delay(200);
+  } while (Date.now() < deadline);
+  assert.equal(run.status, "completed", "Expected a saved worker result: " + JSON.stringify(run));
+  assert.deepEqual(run.result.counts, {
+    totalRows: 3, usedRows: 3, missingRows: 0, invalidRows: 0, otherGroupRows: 0,
+  });
+  assert.equal(run.result.metrics.mean, 2);
+  assert.deepEqual(run.manifest.dataset, { id: dataset.id, revision: 0, sha256: dataset.sha256, parserVersion: dataset.parser_version });
+  assert.equal(run.manifest.runnerSha256, process.env.PENPAL_ANALYSIS_RUNNER_SHA256);
+
+  const packageResponse = await request(runPath + "&download=package");
+  assert.equal(packageResponse.status, 200);
+  const files = unzipSync(packageResponse.bytes);
+  const job = JSON.parse(Buffer.from(files["job.json"]));
+  const manifest = JSON.parse(Buffer.from(files["manifest.json"]));
+  assert.deepEqual(job.columns, [{ id: 1, name: "Measurement", type: "number" }]);
+  assert.deepEqual(job.rows, [[1], [2], [3]]);
+  assert.equal(sha256(files["job.json"]), run.manifest.inputSha256);
+  assert.equal(sha256(files["runner.py"]), run.manifest.runnerSha256);
+  assert.deepEqual(JSON.parse(Buffer.from(files["results.json"])), run.result);
+  assert.equal(manifest.resultSha256, run.manifest.resultSha256);
+
+  const replay = await fetch(process.env.PENPAL_ANALYSIS_WORKER_URL, {
+    method: "POST", headers: {
+      authorization: `Bearer ${process.env.PENPAL_ANALYSIS_WORKER_TOKEN}`, "Content-Type": "application/json",
+    },
+    body: Buffer.from(files["job.json"]), signal: AbortSignal.timeout(30_000),
+  });
+  assert.equal(replay.status, 200);
+  const reproduced = await replay.json();
+  assert.equal(reproduced.manifest.resultSha256, run.manifest.resultSha256);
+  assert.deepEqual(reproduced.result, run.result);
+  assert.equal((await request(analysisPath, settings)).status, 202, "A repeated run ID returns the original run");
+  assert.equal((await request(analysisPath, { ...settings, parameters: { procedure: "frequency", variables: [1] } })).status, 409);
+  return { analysisPath, datasetId: dataset.id, runPath, runId: run.id, settings };
+}
+
+test("preview email codes open the workspace and authenticate citation and dataset analysis workflows", { timeout: 180_000 }, async (t) => {
   assert.ok(authOrigin && inboxOrigin && previewOrigin && databaseOrigin && process.env.PENPAL_TEST_JWT_SECRET,
     "Run tests/fixtures/supabase-auth/run.sh");
+  assert.ok(process.env.PENPAL_ANALYSIS_WORKER_URL && process.env.PENPAL_ANALYSIS_WORKER_TOKEN && process.env.PENPAL_ANALYSIS_RUNNER_SHA256,
+    "Start the container-backed analysis gateway with tests/fixtures/supabase-auth/run.sh");
   const providerSearches = useProviderFixtures(t);
   process.env.SUPABASE_SECRET_KEY = fixtureRoleKey("service_role");
   let userAuthorization;
@@ -238,10 +320,15 @@ test("preview email codes open the workspace and authenticated researchers can s
   const conflict = await request(`${projectApi}/discovery`, { id: scopedId, search: { ...selectedScope, affiliationCountry: "GH" } });
   assert.equal(conflict.status, 409, "A reused job ID cannot change its affiliation filter");
 
+  const analysis = await verifyAnalysisRun(t, site, projectApi);
+  assert.equal((await site.newClient().request(analysis.runPath + "&download=package")).status, 401);
+
   const ownedTables = [
     ["research_projects", `id=eq.${id}`], ["research_sources", `id=eq.${source.id}`],
     ["research_project_revisions", `project_id=eq.${id}&version=eq.${version + 1}`],
     ["research_discovery_jobs", `id=eq.${jobId}`],
+    ["research_datasets", `id=eq.${analysis.datasetId}&select=id`],
+    ["research_analysis_runs", `id=eq.${analysis.runId}`],
   ];
   for (const [table, query] of ownedTables) {
     const owner = await select(table, query);
@@ -260,6 +347,8 @@ test("preview email codes open the workspace and authenticated researchers can s
   }
   assert.equal((await request(jobApi)).status, 404);
   assert.equal((await request(projectApi, save)).status, 404);
+  assert.equal((await request(analysis.runPath + "&download=package")).status, 404);
+  assert.equal((await request(analysis.analysisPath, analysis.settings)).status, 404);
 
   await t.test("25 concurrent accounts can read and finish literature searches", async (perf) => {
     await measureResearchPerformance(perf, async (number) => {
