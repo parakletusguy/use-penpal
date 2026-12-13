@@ -66,7 +66,7 @@ In **Data**, open a saved dataset or cleaning revision and choose a procedure. R
 
 Etta’s explanation uses the saved run’s outputs and draws association conclusions for correlation and regression. Download the cleaned CSV for a saved revision or the reproducibility package for a saved run. The package contains the exact input, hash-checked Python script, dependency lock, cleaned data, dictionary, results, tables, and report. Archive each released runner and its dependency lock when shipping a new version so earlier runs can still export matching artifacts.
 
-For a hosted preview, apply the analysis run migration and provision the worker image on an approved Linux Docker host. Set `PENPAL_ANALYSIS_IMAGE` to its immutable digest or local image ID and start `python3 workers/analysis/gateway.py` behind a TLS reverse proxy. Route the configured worker URL to the broker’s loopback `/v1/run` endpoint. Set the same URL-safe random `PENPAL_ANALYSIS_WORKER_TOKEN` on the broker and PenPal, and set `PENPAL_ANALYSIS_WORKER_URL` and `PENPAL_ANALYSIS_RUNNER_SHA256` on PenPal. The runner hash must match the byte-for-byte `runner.py` included in the image. Keep these values in server environment settings. Give the broker a proxy timeout above 33 seconds and an input limit of six MiB. Keep analysis disabled for live data until the preview verifies the configured worker and the release gates pass.
+For a hosted preview, apply the analysis run migration and provision the worker image on a Linux Docker host. Set `PENPAL_ANALYSIS_IMAGE` to its immutable digest or local image ID and start `python3 workers/analysis/gateway.py` behind the [worker HTTPS proxy](#worker-https-proxy). Set the same URL-safe random `PENPAL_ANALYSIS_WORKER_TOKEN` on the broker and PenPal, and set `PENPAL_ANALYSIS_WORKER_URL` and `PENPAL_ANALYSIS_RUNNER_SHA256` on PenPal. The runner hash must match the byte-for-byte `runner.py` included in the image. Keep these values in server environment settings. Keep analysis disabled for live data until the preview verifies the configured worker and the release gates pass.
 
 Choose **Review manuscript** in Write to inspect findings for the latest saved draft. The review checks structure, certainty or causal wording, methods, existing claim assessments, limitations, cross-chapter statements, references, and matching text within the manuscript. Open a finding’s paragraph or source to inspect it. Save acknowledgements or resolutions against the checked revision. Critical findings stay visible until the review no longer detects them. Manuscript changes are made in Write.
 
@@ -126,7 +126,27 @@ On a Linux Docker host, load `PENPAL_UPLOAD_SCANNER_TOKEN` from the host’s sec
 
 Run `node workers/upload-scan/gateway.mjs` on a PenPal-managed host with ClamAV. Set `PENPAL_CLAMD_SOCKET` to the local `clamd` socket and set `PENPAL_UPLOAD_SCANNER_TOKEN` to the same private token used by the app. The gateway listens on loopback port 8091 by default. Set `PENPAL_UPLOAD_SCANNER_PORT` to use a different port. Configure automatic ClamAV signature updates and set `StreamMaxLength` and `MaxFileSize` to at least 3 MiB. Enable `AlertExceedsMax` and `AlertEncrypted` so files that exceed scan limits or cannot be inspected are declined. [ClamAV stream protocol](https://docs.clamav.net/manual/Usage/ClamdProtocol.html#instream)
 
-Set the app’s server-only `PENPAL_UPLOAD_SCANNER_URL` to the gateway’s `/v1/scan` endpoint. For hosted deployment, route it through an HTTPS reverse proxy on the scanner host, allow a 3 MiB request body, and disable request-body logging. The gateway accepts only authenticated binary requests. It returns the scanned file’s SHA-256 with the verdict so the app can match it to the file it submitted.
+Set the app’s server-only `PENPAL_UPLOAD_SCANNER_URL` to the gateway’s `/v1/scan` endpoint through the [worker HTTPS proxy](#worker-https-proxy). The gateway accepts only authenticated binary requests. It returns the scanned file’s SHA-256 with the verdict so the app can match it to the file it submitted.
+
+### Worker HTTPS proxy
+
+On a host running both gateways, use a dedicated Nginx TLS virtual host. Install `workers/nginx-locations.conf` as `/etc/nginx/penpal-workers-locations.conf`. Define these upstreams and the virtual host inside the `http` context, using your certificate paths and worker hostname.
+
+```nginx
+upstream penpal_analysis { server 127.0.0.1:8090; }
+upstream penpal_scanner { server 127.0.0.1:8091; }
+
+server {
+    listen 443 ssl;
+    server_name workers.example.com;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_certificate /path/to/fullchain.pem;
+    ssl_certificate_key /path/to/privkey.pem;
+    include /etc/nginx/penpal-workers-locations.conf;
+}
+```
+
+The include streams requests and responses without proxy buffering and disables access logging on this virtual host. Only `/v1/run` and `/v1/scan` are routed. Check the configuration with `nginx -t` before reloading Nginx. Set the Vercel worker URLs to those exact HTTPS paths on the worker hostname. Verify a clean synthetic upload and an analysis run from the preview before using researcher data. CI exercises this same include with temporary certificates, a packaged scanner, and the isolated analysis runner. [Nginx proxy directives](https://nginx.org/en/docs/http/ngx_http_proxy_module.html)
 
 ## Email sign-in setup
 
