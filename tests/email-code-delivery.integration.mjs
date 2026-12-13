@@ -103,11 +103,11 @@ async function readMessage(email, seen) {
   assert.fail("Supabase Auth email did not arrive in the fixture inbox");
 }
 
-async function createResearchProject(client, title) {
+async function createResearchProject(client, title, { pathway = "undergraduate", mode = "proposal" } = {}) {
   const newProject = await client.request("/app/new");
   const id = newProject.html.match(/<input\b(?=[^>]*\bname="id")(?=[^>]*\bvalue="([a-f0-9-]{36})")[^>]*>/)?.[1];
   assert.ok(id, "Project form generated a project ID");
-  const created = await client.submit(newProject, { id, title, pathway: "undergraduate", mode: "proposal", consent: "on" },
+  const created = await client.submit(newProject, { id, title, pathway, mode, consent: "on" },
     { path: "/app/new", field: "id" });
   assert.equal(created.status, 303);
   assert.equal(created.location, `/app/projects/${id}`);
@@ -346,6 +346,47 @@ test("preview email codes open the workspace and authenticate citation and datas
   const analysis = await verifyAnalysisRun(site, projectApi, scannedDataset, Buffer.from(datasetCsv));
   assert.equal((await site.newClient().request(analysis.runPath + "&download=package")).status, 401);
 
+  await t.test("saved causal wording controls review and verified-ready export", async () => {
+    const manuscriptId = await createResearchProject(site, "Neighbourhood bus timetable study", { pathway: "paper", mode: "completed" });
+    const api = `/api/projects/${manuscriptId}`;
+    const heading = (id, title) => ({ type: "sectionHeading", attrs: { id, title, level: 1 } });
+    const paragraph = (text) => ({ type: "paragraph", content: [{ type: "text", text }] });
+    async function save(conclusion, version) {
+      const document = { type: "doc", content: [
+        heading("introduction", "Introduction"), paragraph("The study examined waiting times for local bus services."),
+        heading("methods", "Methods"), paragraph("We compared timetable records and observations across two months."),
+        heading("discussion", "Discussion"), paragraph(conclusion),
+        heading("limits", "Limitations"), paragraph("Observation was limited to a single route."),
+      ] };
+      const response = await request(api, { document, version, operationId: randomUUID(), origin: "autosave" }, "PATCH");
+      assert.equal(response.status, 200, response.html);
+      return JSON.parse(response.html).version;
+    }
+    async function preview(version) {
+      const response = await request(`${api}/export?version=${version}`);
+      assert.equal(response.status, 200, response.html);
+      return JSON.parse(response.html);
+    }
+
+    const initial = await save("The comparison proves the new timetable led to shorter waiting times.", 0);
+    const reviewed = await request(api + "/review");
+    assert.equal(reviewed.status, 200, reviewed.html);
+    const { report } = JSON.parse(reviewed.html);
+    assert.equal(report.version, initial);
+    assert.equal(report.findings.find(({ category }) => category === "argument")?.location.paragraph, 3);
+    const blocked = await preview(initial);
+    assert.equal(blocked.readiness.eligible, false);
+    assert.equal((await request(`${api}/export?version=${initial}&format=readiness&ready=1&preview=${blocked.fingerprint}`)).status, 422);
+
+    const revised = await save("Waiting times were shorter after the timetable change. This comparison does not establish causation.", initial);
+    const ready = await preview(revised);
+    assert.equal(ready.readiness.eligible, true, JSON.stringify(ready.readiness));
+    const download = await request(`${api}/export?version=${revised}&format=readiness&ready=1&preview=${ready.fingerprint}`);
+    assert.equal(download.status, 200, download.html);
+    assert.match(download.html, /Verified ready/);
+    assert.equal((await preview(initial)).readiness.eligible, false);
+  });
+
   const ownedTables = [
     ["research_projects", `id=eq.${id}`], ["research_sources", `id=eq.${source.id}`],
     ["research_project_revisions", `project_id=eq.${id}&version=eq.${version + 1}`],
@@ -380,5 +421,18 @@ test("preview email codes open the workspace and authenticate citation and datas
       await signIn(`researcher-${number}@penpal.example.test`, "Confirm your PenPal email address", client);
       return { client, projectId: await createResearchProject(client, `Concurrency test project ${number}`) };
     });
+  });
+
+  await t.test("the original researcher can resume the cited manuscript and saved analysis", async () => {
+    await signIn(email, "Your PenPal sign-in code");
+    const reopened = await request(`${projectPath}?view=write`);
+    assert.equal(reopened.status, 200);
+    assert.ok(reopened.html.includes("Cited references") && reopened.html.includes("Example, A."));
+    const savedAnalysis = await request(analysis.runPath);
+    assert.equal(savedAnalysis.status, 200);
+    assert.equal(JSON.parse(savedAnalysis.html).run.result.metrics.mean, 2);
+    const packageResponse = await request(analysis.runPath + "&download=package");
+    assert.equal(packageResponse.status, 200);
+    assert.deepEqual(JSON.parse(Buffer.from(unzipSync(packageResponse.bytes)["job.json"])).rows, [[1], [2], [3]]);
   });
 });

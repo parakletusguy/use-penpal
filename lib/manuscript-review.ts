@@ -14,8 +14,17 @@ const order = { critical: 0, major: 1, suggestion: 2 };
 const excerpt = (text: string) => text.length > 300 ? text.slice(0, 299).toWellFormed() + "…" : text;
 const location = (row: Row, text = row.text): ReviewLocation => ({ section: row.section, paragraph: row.number, excerpt: excerpt(text.trim()) });
 const norm = (text: string) => text.normalize("NFKC").trim().toLowerCase().replace(/\s+/gu, " ");
-const overstatement = /\b(?:proves? (?:that|beyond)|guarantees? (?:that|a)|definitively (?:causes?|establishes?))\b/iu;
+const overstatement = /\b(?:proves?\s+(?:that|beyond|[^.!?;\n]{1,110}?\b(?:cause[sd]?|led to|resulted in))|guarantees?\s+(?:that|a|results?|success)|definitively\s+(?:causes?|establishes?))\b/giu;
+const qualifiedClaim = /\b(?:not(?:\s+(?:necessarily|by itself))?|never|cannot(?:\s+reliably)?|(?:can|doesn|didn|couldn)['’]t|no evidence to)\s+$/iu;
 const externalEmpiricalClaim = /\b(?:stud(?:y|ies)|research|survey|trial)\b.{0,110}\b(?:found|reported|showed|demonstrated)\b.{0,110}\d/u;
+
+function overstatesClaim(text: string) {
+  const prose = text.replace(/"[^"\n]+"|“[^”\n]+”/gu, " ");
+  for (const { index } of prose.matchAll(overstatement)) {
+    if (!qualifiedClaim.test(prose.slice(Math.max(0, index - 80), index))) return true;
+  }
+  return false;
+}
 
 function manuscriptRows(document: Draft) {
   const rows: Row[] = [];
@@ -153,7 +162,7 @@ export function reviewManuscript(document: Draft, profile: ResearchProfile, mode
   findings.push(...crossChapter(rows));
   for (const row of rows) {
     if (!row.chapter || ["references", "appendices"].includes(row.chapter.id)) continue;
-    if (overstatement.test(row.text)) findings.push({ category: "argument", severity: "major", title: "Claim strength needs review",
+    if (overstatesClaim(row.text)) findings.push({ category: "argument", severity: "major", title: "Claim strength needs review",
       rationale: "This passage uses wording that implies certainty or causation.",
       fix: "Check the study design and evidence. State the strength and scope that they support.", location: location(row) });
     if (row.chapter.id === "literature" && !row.sources.length && externalEmpiricalClaim.test(row.text.toLowerCase())) {
