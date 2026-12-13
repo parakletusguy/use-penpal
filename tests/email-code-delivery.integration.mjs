@@ -342,7 +342,75 @@ test("preview email codes open the workspace and authenticate citation and datas
   const conflict = await request(`${projectApi}/discovery`, { id: scopedId, search: { ...selectedScope, affiliationCountry: "GH" } });
   assert.equal(conflict.status, 409, "A reused job ID cannot change its affiliation filter");
 
+  const methodsPath = projectApi + "/methods";
+  const analysisVariable = "Measurement";
+  let confirmedPlan;
+  await t.test("a methods plan must cover the current research profile before confirmation", async () => {
+    const profilePath = projectApi + "/profile";
+    const baselineResponse = await request(profilePath);
+    assert.equal(baselineResponse.status, 200, baselineResponse.html);
+    const { revision: baseline } = JSON.parse(baselineResponse.html);
+    const outcome = {
+      objective: "Summarize observed measurements",
+      question: "What is the mean measurement in the observed sample?",
+      hypothesis: "",
+      variable: analysisVariable,
+      method: "Review the three recorded observations.",
+      evidence: "The Measurement column in measurements.csv.",
+      analysis: "Report the arithmetic mean with the count of included observations.",
+    };
+    const limitations = {
+      ...outcome,
+      objective: "Describe the limits of the observed sample",
+      question: "Which observations support the reported summary?",
+      analysis: "Describe the observed sample and limit the interpretation to those rows.",
+    };
+    async function saveProfile(previous, rows) {
+      const response = await request(profilePath, {
+        action: "save", version: previous.version, operationId: randomUUID(),
+        profile: {
+          ...previous.profile, objectives: rows.map(({ objective }) => objective),
+          questions: rows.map(({ question }) => question), variables: [analysisVariable], dataStage: "collected",
+        },
+      }, "PATCH");
+      assert.equal(response.status, 200, response.html);
+      return JSON.parse(response.html);
+    }
+
+    const { revision: firstProfile } = await saveProfile(baseline, [outcome]);
+    const plan = { design: "quantitative", rationale: "The question asks for a numeric summary of recorded observations.", rows: [outcome] };
+    const initial = await request(methodsPath, {
+      version: 0, profileVersion: firstProfile.version, operationId: randomUUID(), confirm: true, plan,
+    });
+    assert.equal(initial.status, 201, initial.html);
+    const { revision: firstPlan } = JSON.parse(initial.html);
+    assert.ok(firstPlan.confirmed_at);
+    assert.equal(firstPlan.profile_version, firstProfile.version);
+
+    const { revision: revisedProfile, reviews } = await saveProfile(firstProfile, [outcome, limitations]);
+    assert.ok(reviews.some(({ area, changed_version }) => area === "analysis" && changed_version === revisedProfile.version));
+    const stale = await request(methodsPath, {
+      version: firstPlan.version, profileVersion: firstProfile.version, operationId: randomUUID(), confirm: true, plan,
+    });
+    assert.equal(stale.status, 409, stale.html);
+    const update = { version: firstPlan.version, profileVersion: revisedProfile.version, confirm: true };
+    const unmapped = await request(methodsPath, { ...update, operationId: randomUUID(), plan });
+    assert.equal(unmapped.status, 422, unmapped.html);
+    const saved = await request(methodsPath, {
+      ...update, operationId: randomUUID(), plan: { ...plan, rows: [outcome, limitations] },
+    });
+    assert.equal(saved.status, 201, saved.html);
+    confirmedPlan = JSON.parse(saved.html).revision;
+    assert.ok(confirmedPlan.confirmed_at);
+    assert.equal(confirmedPlan.profile_version, revisedProfile.version);
+    const history = await request(`${methodsPath}?version=${firstPlan.version}`);
+    assert.equal(history.status, 200, history.html);
+    assert.deepEqual(JSON.parse(history.html).revision, firstPlan);
+    assert.equal((await site.newClient().request(methodsPath)).status, 401);
+  });
+
   assert.ok(scannedDataset, "The scanner integration saved the dataset for analysis");
+  assert.ok(confirmedPlan, "Confirm the current methods plan before running the synthetic analysis");
   const analysis = await verifyAnalysisRun(site, projectApi, scannedDataset, Buffer.from(datasetCsv));
   assert.equal((await site.newClient().request(analysis.runPath + "&download=package")).status, 401);
 
@@ -393,6 +461,7 @@ test("preview email codes open the workspace and authenticate citation and datas
     ["research_discovery_jobs", `id=eq.${jobId}`],
     ["research_datasets", `id=eq.${analysis.datasetId}&select=id`],
     ["research_analysis_runs", `id=eq.${analysis.runId}`],
+    ["research_methods_revisions", `project_id=eq.${id}&version=eq.${confirmedPlan.version}`],
   ];
   for (const [table, query] of ownedTables) {
     const owner = await select(table, query);
@@ -414,6 +483,7 @@ test("preview email codes open the workspace and authenticate citation and datas
   for (const path of protectedDownloads) assert.equal((await request(path)).status, 404);
   assert.equal((await request(analysis.runPath + "&download=package")).status, 404);
   assert.equal((await request(analysis.analysisPath, analysis.settings)).status, 404);
+  assert.equal((await request(`${methodsPath}?version=${confirmedPlan.version}`)).status, 404);
 
   await t.test("25 concurrent accounts can read and finish literature searches", async (perf) => {
     await measureResearchPerformance(perf, async (number) => {
@@ -423,14 +493,20 @@ test("preview email codes open the workspace and authenticate citation and datas
     });
   });
 
-  await t.test("the original researcher can resume the cited manuscript and saved analysis", async () => {
+  await t.test("the original researcher can resume the cited manuscript, methods and saved analysis", async () => {
     await signIn(email, "Your PenPal sign-in code");
     const reopened = await request(`${projectPath}?view=write`);
     assert.equal(reopened.status, 200);
     assert.ok(reopened.html.includes("Cited references") && reopened.html.includes("Example, A."));
     const savedAnalysis = await request(analysis.runPath);
     assert.equal(savedAnalysis.status, 200);
-    assert.equal(JSON.parse(savedAnalysis.html).run.result.metrics.mean, 2);
+    const { run } = JSON.parse(savedAnalysis.html);
+    assert.equal(run.result.metrics.mean, 2);
+    const methods = await request(methodsPath);
+    assert.equal(methods.status, 200, methods.html);
+    const { revision: reopenedPlan } = JSON.parse(methods.html);
+    assert.deepEqual(reopenedPlan, confirmedPlan);
+    assert.deepEqual(run.manifest.columns.map(({ name }) => name), [reopenedPlan.plan.rows[0].variable]);
     const packageResponse = await request(analysis.runPath + "&download=package");
     assert.equal(packageResponse.status, 200);
     assert.deepEqual(JSON.parse(Buffer.from(unzipSync(packageResponse.bytes)["job.json"])).rows, [[1], [2], [3]]);
