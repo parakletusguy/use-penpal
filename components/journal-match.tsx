@@ -51,12 +51,12 @@ function JournalCard({ match, projectId, articleType }: { match: JournalMatch; p
       <ul>
         <li>Scope relevance {score.scope}/50 · Matched {score.matchedTerms.join(", ")} in available journal metadata and article titles.</li>
         <li>Article type {score.articleType}/20 · {score.typeExample
-          ? <ExternalLink href={score.typeExample.evidence.url}>{score.typeExample.title}</ExternalLink>
+          ? <ExternalLink href={score.typeExample.evidence.url}>{score.typeExample.title} ({score.typeExample.year})</ExternalLink>
           : `No ${manuscriptTypes[articleType].toLowerCase()} example was identified in the retrieved records.`}</li>
         <li>{score.constraints === null ? "No fee, access or index constraints selected" : `Verified author constraints ${score.constraints}/20`}</li>
         <li>Editorial transparency {score.transparency}/10 · Based on available review policy and author instructions.</li>
       </ul>
-      <p>These points describe the available evidence for a match.</p>
+      <p>Article examples cover the current and previous four calendar years.</p>
     </details>
     <details className="journal-details">
       <summary>Submission checklist</summary>

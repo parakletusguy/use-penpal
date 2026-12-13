@@ -20,7 +20,7 @@ export type JournalContext = { title: string; abstract: string; topic: string };
 export type JournalEvidence = { provider: JournalProvider; url: string; retrievedAt: string };
 export type Sourced<T> = { value: T; evidence: JournalEvidence; publisherUrl?: string };
 type PublicationFees = { apc: boolean | null; otherCharges: boolean | null; prices: Array<{ amount: number; currency: string }>; otherChargesUrl?: string };
-type ArticleExample = { title: string; type: ManuscriptType | null; evidence: JournalEvidence };
+type ArticleExample = { title: string; year: number; type: ManuscriptType | null; evidence: JournalEvidence };
 export type JournalRecord = {
   id: string; title: string; issns: string[]; identity: JournalEvidence; publisher?: string; website?: string;
   scope?: Sourced<string[]>; access?: Sourced<"open" | "mixed-or-subscription">; fees?: Sourced<PublicationFees>;
