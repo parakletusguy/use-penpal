@@ -336,6 +336,10 @@ test("preview email codes open the workspace and authenticate citation and datas
     assert.equal(empty.status, 200);
     assert.deepEqual(JSON.parse(empty.html).assessments, []);
 
+    // Etta applies a per-account cooldown to model calls, including failed assessments.
+    assert.equal((await request(claimsApi, input)).status, 429);
+    assert.equal(claimRequests.length, 1);
+    await delay(10_000);
     const acceptedClaim = await request(claimsApi, input);
     assert.equal(acceptedClaim.status, 200, acceptedClaim.html);
     savedClaim = JSON.parse(acceptedClaim.html).assessment;
@@ -352,8 +356,10 @@ test("preview email codes open the workspace and authenticate citation and datas
     });
     assert.equal(usage.status, 200);
     const totals = await usage.json();
+    assert.equal(totals.evidenceAttempts, 2);
     assert.equal(totals.month.reported, 50);
     assert.equal(totals.month.reserved, 0);
+    assert.equal(totals.month.unconfirmed, 0);
     assert.equal((await site.newClient().request(claimsApi)).status, 401);
   });
 
