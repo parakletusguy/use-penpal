@@ -5,6 +5,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import { vector } from "@electric-sql/pglite-pgvector";
 import type { ClaimAssessment } from "../lib/claims.ts";
+import { assessExportReadiness } from "../lib/export-readiness.ts";
 import { reviewManuscript } from "../lib/manuscript-review.ts";
 import { startingProfile } from "../lib/research-profile.ts";
 import { reviewWritingPath } from "../lib/review-model.ts";
@@ -54,6 +55,33 @@ test("manuscript review locates seeded structure, evidence, wording, cross-chapt
   const empty: Draft = { type: "doc", content: [heading("introduction", "Introduction"), { type: "paragraph" }, heading("methods", "Planned methods")] };
   const proposal = reviewManuscript(empty, profile, "proposal", [], [], []);
   assert.deepEqual(new Set(proposal.findings.map(({ category }) => category)), new Set(["structure", "methods"]));
+});
+
+test("causal overstatements block readiness until the saved wording is corrected", () => {
+  const profile = startingProfile("Local parking patterns");
+  const report = (version: number, conclusion: string) => {
+    const draft: Draft = { type: "doc", content: [
+      heading("introduction", "Introduction"), paragraph("The study examined changes in parking activity."),
+      heading("methods", "Methods"), paragraph("We compared local parking records across two seasons."),
+      heading("discussion", "Discussion"), paragraph(conclusion),
+      heading("limits", "Limitations"), paragraph("The comparison covered a single location."),
+    ] };
+    return { ...reviewManuscript(draft, profile, "completed", [], [], []), version, profileVersion: 0, decisions: [] };
+  };
+  const before = report(2, "The parking audit proves the fee change caused the queue to shrink.");
+  assert.deepEqual(before.findings.map(({ category, severity, location }) => [category, severity, location?.paragraph]),
+    [["argument", "major", 3]]);
+  assert.equal(assessExportReadiness(2, before, [], true).eligible, false);
+  assert.equal(assessExportReadiness(3, before, [], true).eligible, false);
+
+  const revised = report(3, "Fewer drivers queued after the fee change. The comparison cannot reliably prove the change caused the decline.");
+  assert.deepEqual(revised.findings, []);
+  assert.equal(assessExportReadiness(3, revised, [], true).eligible, true);
+
+  const quoted = report(2, "One resident said, “This proves the change led to shorter queues.” The audit recorded the resident’s view.");
+  assert.deepEqual(quoted.findings, []);
+  const laterAssertion = report(2, "The survey does not necessarily prove the change caused the decline. The audit proves the fee change led to shorter queues.");
+  assert.equal(laterAssertion.findings[0]?.category, "argument");
 });
 
 test("review decisions are private, version checked and idempotent", async (t) => {
