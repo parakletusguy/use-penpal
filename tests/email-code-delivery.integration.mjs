@@ -15,6 +15,8 @@ const productionOrigin = "https://production.penpal.example.test";
 const doi = "10.1234/penpal-ci-citation";
 const sourceTitle = "Household flood protection and recovery";
 const workId = "W40001";
+const claimText = "The study reported protective measures";
+const evidenceQuote = "Households in both districts reported using protective barriers.";
 
 function fixtureRoleKey(role) {
   const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
@@ -28,6 +30,7 @@ function fixtureRoleKey(role) {
 function useProviderFixtures(t) {
   const originalFetch = globalThis.fetch;
   const searches = [];
+  const claimRequests = [];
   const work = {
     id: `https://openalex.org/${workId}`, display_name: sourceTitle,
     doi: `https://doi.org/${doi}`, publication_year: 2024,
@@ -58,10 +61,24 @@ function useProviderFixtures(t) {
       if (url.pathname === `/works/${doi}`) return Response.json({ message: reference });
       throw new Error("Unexpected Crossref request in the CI fixture");
     }
+    if (url.hostname === "api.openai.com") {
+      assert.equal(url.pathname, "/v1/responses");
+      assert.equal(options.method, "POST");
+      const payload = JSON.parse(options.body);
+      claimRequests.push(payload);
+      assert.equal(payload.text.format.name, "claim_support");
+      assert.equal(payload.store, false);
+      assert.deepEqual(payload.tools, []);
+      const { claim, access, evidence } = JSON.parse(payload.input);
+      assert.deepEqual({ claim, access, evidence }, { claim: claimText, access: "excerpt", evidence: evidenceQuote });
+      const quote = claimRequests.length === 1 ? "A quotation that the supplied passage does not contain." : evidenceQuote;
+      return Response.json({ status: "completed", usage: { total_tokens: 25 },
+        output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({ reason: "match", quote }) }] }] });
+    }
     return originalFetch(input, options);
   };
   t.after(() => { globalThis.fetch = originalFetch; });
-  return searches;
+  return { searches, claimRequests };
 }
 
 function createSupabaseGateway(captureUser) {
@@ -177,8 +194,9 @@ test("preview email codes open the workspace and authenticate citation and datas
   const marker = process.env.PENPAL_TEST_SCAN_MARKER;
   assert.ok(marker && process.env.PENPAL_UPLOAD_SCANNER_URL && process.env.PENPAL_UPLOAD_SCANNER_TOKEN,
     "Start the packaged scanner with workers/upload-scan/test-compose.sh");
-  const providerSearches = useProviderFixtures(t);
+  const { searches: providerSearches, claimRequests } = useProviderFixtures(t);
   process.env.SUPABASE_SECRET_KEY = fixtureRoleKey("service_role");
+  process.env.OPENAI_API_KEY = "ci-claim-response-fixture";
   let userAuthorization;
   const gateway = createSupabaseGateway((value) => { userAuthorization = value; });
   const site = await startEmailCodeSite(t, gateway, {
@@ -273,9 +291,10 @@ test("preview email codes open the workspace and authenticate citation and datas
   const record = await select("research_projects", `id=eq.${id}&select=draft,draft_version`);
   assert.equal(record.status, 200);
   const [{ draft, draft_version: version }] = await record.json();
-  const paragraph = draft.content.find(({ type }) => type === "paragraph");
+  const paragraphIndex = 0;
+  const paragraph = draft.content.filter(({ type }) => type === "paragraph")[paragraphIndex];
   assert.ok(paragraph, "New project contains a writable paragraph");
-  paragraph.content = [{ type: "text", text: "The study reported protective measures " },
+  paragraph.content = [{ type: "text", text: claimText + " " },
     { type: "citation", attrs: { sourceId: source.id } }];
   const revision = await request(projectApi, { document: draft, version, operationId: randomUUID(), origin: "autosave" }, "PATCH");
   assert.equal(revision.status, 200, revision.html);
@@ -286,6 +305,57 @@ test("preview email codes open the workspace and authenticate citation and datas
   const sourcePage = await request(`${projectPath}?view=literature&source=${source.id}`);
   assert.equal(sourcePage.status, 200);
   assert.ok(sourcePage.html.includes(sourceTitle));
+
+  const claimsApi = projectApi + "/claims";
+  const evidenceId = randomUUID();
+  let savedClaim;
+  await t.test("claim checks save only grounded evidence and meter each provider call once", async () => {
+    const attached = await request(`${projectApi}/sources/${source.id}/text`, {
+      id: evidenceId, kind: "excerpt", locator: "Synthetic field report, paragraph 1",
+      body: evidenceQuote, origin: { kind: "pasted" }, originUrl: null, rightsBasis: "owner",
+      rightsNote: null, attestation: "source-text-v1",
+    });
+    assert.equal(attached.status, 201, attached.html);
+    const hits = await request(claimsApi, { action: "find-passage", sourceId: source.id, query: "protective barriers" });
+    assert.equal(hits.status, 200, hits.html);
+    const { passages } = JSON.parse(hits.html);
+    assert.equal(passages.length, 1);
+    assert.equal(passages[0].text_id, evidenceId);
+    assert.equal(passages[0].body, evidenceQuote);
+    const input = {
+      action: "assess", id: randomUUID(), sourceId: source.id, draftVersion: version + 1, consent: "claim-evidence-v1",
+      span: { paragraph: paragraphIndex, from: 0, to: claimText.length },
+      passage: { text_id: evidenceId, passage_no: passages[0].passage_no },
+    };
+    assert.equal((await request(claimsApi, { ...input, consent: "not-granted" })).status, 400);
+    assert.equal(claimRequests.length, 0);
+    const rejected = await request(claimsApi, input);
+    assert.equal(rejected.status, 503, rejected.html);
+    assert.equal(claimRequests.length, 1);
+    const empty = await request(claimsApi);
+    assert.equal(empty.status, 200);
+    assert.deepEqual(JSON.parse(empty.html).assessments, []);
+
+    const acceptedClaim = await request(claimsApi, input);
+    assert.equal(acceptedClaim.status, 200, acceptedClaim.html);
+    savedClaim = JSON.parse(acceptedClaim.html).assessment;
+    assert.equal(savedClaim.status, "supported");
+    assert.equal(savedClaim.excerpt, evidenceQuote);
+    assert.equal(savedClaim.text_id, evidenceId);
+    assert.equal(savedClaim.passage_no, passages[0].passage_no);
+    assert.deepEqual(JSON.parse((await request(claimsApi, input)).html).assessment, savedClaim);
+    assert.equal(claimRequests.length, 2);
+    const ownerId = JSON.parse(Buffer.from(userAuthorization.split(".")[1], "base64url")).sub;
+    const usage = await fetch(databaseOrigin + "/rpc/read_research_account_usage", {
+      method: "POST", headers: { Authorization: `Bearer ${process.env.SUPABASE_SECRET_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ p_owner_id: ownerId }),
+    });
+    assert.equal(usage.status, 200);
+    const totals = await usage.json();
+    assert.equal(totals.month.reported, 50);
+    assert.equal(totals.month.reserved, 0);
+    assert.equal((await site.newClient().request(claimsApi)).status, 401);
+  });
 
   const protectedDownloads = [];
   const datasetCsv = "Measurement,Notes\n1,red\n2,green\n3,blue\n";
@@ -484,6 +554,7 @@ test("preview email codes open the workspace and authenticate citation and datas
   assert.equal((await request(analysis.runPath + "&download=package")).status, 404);
   assert.equal((await request(analysis.analysisPath, analysis.settings)).status, 404);
   assert.equal((await request(`${methodsPath}?version=${confirmedPlan.version}`)).status, 404);
+  assert.equal((await request(claimsApi)).status, 404);
 
   await t.test("25 concurrent accounts can read and finish literature searches", async (perf) => {
     await measureResearchPerformance(perf, async (number) => {
@@ -498,6 +569,9 @@ test("preview email codes open the workspace and authenticate citation and datas
     const reopened = await request(`${projectPath}?view=write`);
     assert.equal(reopened.status, 200);
     assert.ok(reopened.html.includes("Cited references") && reopened.html.includes("Example, A."));
+    const evidence = await request(claimsApi);
+    assert.equal(evidence.status, 200, evidence.html);
+    assert.deepEqual(JSON.parse(evidence.html).assessments, [savedClaim]);
     const savedAnalysis = await request(analysis.runPath);
     assert.equal(savedAnalysis.status, 200);
     const { run } = JSON.parse(savedAnalysis.html);
