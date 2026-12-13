@@ -96,6 +96,8 @@ export function createUploadScanner({ token, socketPath }) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const host = process.env.PENPAL_UPLOAD_SCANNER_HOST ?? "127.0.0.1";
+  if (host !== "127.0.0.1" && host !== "0.0.0.0") throw new Error("Configure a valid scanner listen address.");
   createUploadScanner({ token: process.env.PENPAL_UPLOAD_SCANNER_TOKEN, socketPath: process.env.PENPAL_CLAMD_SOCKET })
-    .listen(Number(process.env.PENPAL_UPLOAD_SCANNER_PORT ?? "8091"), "127.0.0.1");
+    .listen(Number(process.env.PENPAL_UPLOAD_SCANNER_PORT ?? "8091"), host);
 }

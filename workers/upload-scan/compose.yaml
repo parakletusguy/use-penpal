@@ -1,0 +1,44 @@
+services:
+  clamav:
+    build:
+      context: .
+      dockerfile: Dockerfile.clamav
+    volumes:
+      - signatures:/var/lib/clamav
+      - scanner-socket:/run/clamav
+    healthcheck:
+      test: ["CMD-SHELL", "printf 'zPING\\0' | nc -N -w 2 -U /run/clamav/clamd.sock | grep -aq '^PONG'"]
+      start_period: 3m
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+  gateway:
+    image: node:24.24.0-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
+    user: "1000:1000"
+    init: true
+    command: ["node", "/opt/penpal/gateway.mjs"]
+    environment:
+      PENPAL_CLAMD_SOCKET: /run/clamav/clamd.sock
+      PENPAL_UPLOAD_SCANNER_HOST: 0.0.0.0
+      PENPAL_UPLOAD_SCANNER_TOKEN: ${PENPAL_UPLOAD_SCANNER_TOKEN:?Set the scanner token}
+    ports:
+      - "127.0.0.1:${PENPAL_UPLOAD_SCANNER_PORT:-8091}:8091"
+    volumes:
+      - ./gateway.mjs:/opt/penpal/gateway.mjs:ro
+      - scanner-socket:/run/clamav:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8091/v1/scan',{method:'POST',signal:AbortSignal.timeout(1500)}).then(response=>{process.exitCode=response.status===401?0:1},()=>{process.exitCode=1})"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    depends_on:
+      clamav:
+        condition: service_healthy
+    restart: unless-stopped
+volumes:
+  signatures:
+  scanner-socket:
