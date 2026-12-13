@@ -4,6 +4,7 @@ import { createServer, request as sendRequest } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { unzipSync } from "fflate";
+import { extractText, getDocumentProxy } from "unpdf";
 import { startEmailCodeSite } from "./support/email-code-site.mjs";
 import { fixtureProviderDelayMs, measureResearchPerformance } from "./support/research-performance.mjs";
 
@@ -490,17 +491,24 @@ test("preview email codes open the workspace and authenticate citation and datas
   const analysis = await verifyAnalysisRun(site, projectApi, scannedDataset, Buffer.from(datasetCsv));
   assert.equal((await site.newClient().request(analysis.runPath + "&download=package")).status, 401);
 
-  await t.test("saved causal wording controls review and verified-ready export", async () => {
-    const manuscriptId = await createResearchProject(site, "Neighbourhood bus timetable study", { pathway: "paper", mode: "completed" });
+  await t.test("both verified-ready exports preserve the corrected revision and its linked reference", async () => {
+    const manuscriptId = await createResearchProject(site, "Household protection and recovery study", { pathway: "paper", mode: "completed" });
     const api = `/api/projects/${manuscriptId}`;
+    const citationSource = await request(api, save);
+    assert.equal(citationSource.status, 200, citationSource.html);
+    const { source: cited } = JSON.parse(citationSource.html);
+    assert.equal(cited.verification, "verified");
+    assert.equal(cited.doi, doi);
     const heading = (id, title) => ({ type: "sectionHeading", attrs: { id, title, level: 1 } });
     const paragraph = (text) => ({ type: "paragraph", content: [{ type: "text", text }] });
-    async function save(conclusion, version) {
+    async function saveManuscript(conclusion, version) {
+      const citedConclusion = paragraph(conclusion + " ");
+      citedConclusion.content.push({ type: "citation", attrs: { sourceId: cited.id } });
       const document = { type: "doc", content: [
-        heading("introduction", "Introduction"), paragraph("The study examined waiting times for local bus services."),
-        heading("methods", "Methods"), paragraph("We compared timetable records and observations across two months."),
-        heading("discussion", "Discussion"), paragraph(conclusion),
-        heading("limits", "Limitations"), paragraph("Observation was limited to a single route."),
+        heading("introduction", "Introduction"), paragraph("The study examined household recovery following flooding."),
+        heading("methods", "Methods"), paragraph("We compared survey responses from two districts."),
+        heading("discussion", "Discussion"), citedConclusion,
+        heading("limits", "Limitations"), paragraph("Observations were limited to households that responded to the survey."),
       ] };
       const response = await request(api, { document, version, operationId: randomUUID(), origin: "autosave" }, "PATCH");
       assert.equal(response.status, 200, response.html);
@@ -512,7 +520,9 @@ test("preview email codes open the workspace and authenticate citation and datas
       return JSON.parse(response.html);
     }
 
-    const initial = await save("The comparison proves the new timetable led to shorter waiting times.", 0);
+    const overstatement = "The comparison proves that protective barriers led to faster recovery.";
+    const correction = "Households reported using protective barriers. This comparison does not establish causation.";
+    const initial = await saveManuscript(overstatement, 0);
     const reviewed = await request(api + "/review");
     assert.equal(reviewed.status, 200, reviewed.html);
     const { report } = JSON.parse(reviewed.html);
@@ -521,13 +531,54 @@ test("preview email codes open the workspace and authenticate citation and datas
     const blocked = await preview(initial);
     assert.equal(blocked.readiness.eligible, false);
     assert.equal((await request(`${api}/export?version=${initial}&format=readiness&ready=1&preview=${blocked.fingerprint}`)).status, 422);
+    for (const format of ["docx", "pdf"]) {
+      const result = await request(`${api}/export?version=${initial}&format=${format}&ready=1&preview=${blocked.fingerprint}`);
+      assert.equal(result.status, 422, result.html);
+    }
 
-    const revised = await save("Waiting times were shorter after the timetable change. This comparison does not establish causation.", initial);
+    const revised = await saveManuscript(correction, initial);
     const ready = await preview(revised);
     assert.equal(ready.readiness.eligible, true, JSON.stringify(ready.readiness));
+    assert.equal(ready.version, revised);
+    assert.equal(ready.referenceCount, 1);
+    assert.equal(ready.pdfAvailable, true);
+    assert.equal((await request(`${api}/export?version=${revised}&format=docx&ready=1&preview=${blocked.fingerprint}`)).status, 409);
     const download = await request(`${api}/export?version=${revised}&format=readiness&ready=1&preview=${ready.fingerprint}`);
     assert.equal(download.status, 200, download.html);
     assert.match(download.html, /Verified ready/);
+
+    const types = { docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", pdf: "application/pdf" };
+    const exports = new Map();
+    for (const [format, type] of Object.entries(types)) {
+      const path = `${api}/export?version=${revised}&format=${format}&ready=1&preview=${ready.fingerprint}`;
+      const file = await request(path);
+      assert.equal(file.status, 200, `${format} download status`);
+      assert.equal(file.headers.get("content-type"), type);
+      assert.equal(file.headers.get("x-penpal-revision"), String(revised + 1));
+      assert.equal(file.headers.get("x-penpal-readiness"), "verified-ready");
+      assert.equal((await site.newClient().request(path)).status, 401);
+      protectedDownloads.push(path);
+      exports.set(format, file.bytes);
+    }
+    const docx = unzipSync(exports.get("docx"));
+    const xml = Buffer.from(docx["word/document.xml"]).toString("utf8");
+    assert.ok(Buffer.from(docx["docProps/core.xml"]).toString("utf8").includes(`<cp:revision>${revised + 1}</cp:revision>`));
+    assert.match(xml, /w:anchor="PenPalRef1"/);
+    assert.match(xml, /w:name="PenPalRef1"/);
+    const pdf = await getDocumentProxy(new Uint8Array(exports.get("pdf")));
+    try {
+      const { info } = await pdf.getMetadata();
+      assert.ok(info.Subject.endsWith(`Revision ${revised + 1}`));
+      assert.ok(await pdf.getDestination("PenPalRef1"));
+      const pages = await Promise.all(Array.from({ length: pdf.numPages }, (_, index) => pdf.getPage(index + 1)));
+      const annotations = await Promise.all(pages.map((page) => page.getAnnotations()));
+      assert.ok(annotations.flat().some(({ dest }) => dest === "PenPalRef1"));
+      const { text } = await extractText(pdf, { mergePages: true });
+      for (const contents of [xml, text.replace(/\s+/g, " ")]) {
+        for (const phrase of [correction, "(Example, 2024)", sourceTitle, doi]) assert.ok(contents.includes(phrase), `Export includes ${phrase}`);
+        assert.ok(!contents.includes(overstatement));
+      }
+    } finally { await pdf.loadingTask.destroy(); }
     assert.equal((await preview(initial)).readiness.eligible, false);
   });
 

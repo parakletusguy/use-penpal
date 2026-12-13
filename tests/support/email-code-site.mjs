@@ -51,7 +51,7 @@ function createSiteClient(origin) {
       cookies.set(pair.slice(0, delimiter), pair.slice(delimiter + 1));
     }
     const bytes = Buffer.from(await response.arrayBuffer());
-    return { status: response.status, location: response.headers.get("location"), html: bytes.toString("utf8"), bytes };
+    return { status: response.status, location: response.headers.get("location"), headers: response.headers, html: bytes.toString("utf8"), bytes };
   }
 
   async function submit(page, fields, { path = "/login", field = "email" } = {}) {
