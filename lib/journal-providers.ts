@@ -9,6 +9,7 @@ const texts = (values: unknown[], limit = 14) => [...new Set(values.map((value) 
 const issnsOf = (values: unknown[]) => [...new Set(values.flatMap((value) => journalIssn(value) ?? []))].slice(0, 6);
 const bool = (value: unknown) => typeof value === "boolean" ? value : null;
 const source = <T>(value: T, evidence: JournalEvidence, url?: unknown) => ({ value, evidence, publisherUrl: journalUrl(url) });
+const publicationYear = (value: unknown) => typeof value === "number" && Number.isInteger(value) && value >= 1000 && value <= 9999 ? value : undefined;
 
 export function parseDoajJournal(input: unknown, retrievedAt: string): JournalRecord | undefined {
   const record = object(input);
@@ -58,12 +59,13 @@ export function parseOpenAlexJournal(input: unknown, retrievedAt: string): Journ
   const workId = /^https:\/\/openalex\.org\/(W[1-9]\d{0,18})$/.exec(text(work.id, 60));
   const title = text(data.display_name);
   const article = text(work.title);
+  const year = publicationYear(work.publication_year);
   if (!journalId || !workId || !title || data.type !== "journal" || data.is_suspected_hijacked === true) return;
   const evidence = { provider: "openalex", url: `https://openalex.org/sources/${journalId[1]}`, retrievedAt } as const;
   return { id: `openalex:${journalId[1]}`, title, issns: issnsOf([data.issn_l, ...list(data.issn)]), identity: evidence,
     publisher: text(data.host_organization_name) || undefined, indexing: [source("OpenAlex", evidence)],
     access: typeof data.is_oa === "boolean" ? source(data.is_oa ? "open" : "mixed-or-subscription", evidence) : undefined,
-    examples: article ? [{ title: article, type: articleType(article, work.type), evidence: {
+    examples: article && year ? [{ title: article, year, type: articleType(article, work.type), evidence: {
       ...evidence, url: `https://openalex.org/works/${workId[1]}`,
     } }] : [],
   };
@@ -73,12 +75,14 @@ export function parseCrossrefJournal(input: unknown, retrievedAt: string): Journ
   const data = object(input);
   const title = text(list(data["container-title"])[0]);
   const article = text(list(data.title)[0]);
+  const issueDate = list(object(data.published)["date-parts"])[0];
+  const year = publicationYear(list(issueDate)[0]);
   const issns = issnsOf(list(data.ISSN));
   const doi = text(data.DOI, 240);
   if (data.type !== "journal-article" || !title || !issns.length || !/^10\.\d{4,9}\/[^\s]+$/u.test(doi)) return;
   const evidence = { provider: "crossref", url: "https://api.crossref.org/journals/" + issns[0], retrievedAt } as const;
   return { id: "crossref:" + issns[0], title, issns, identity: evidence, publisher: text(data.publisher) || undefined,
-    examples: article ? [{ title: article, type: articleType(article), evidence: { ...evidence,
+    examples: article && year ? [{ title: article, year, type: articleType(article), evidence: { ...evidence,
       url: "https://doi.org/" + doi.split("/").map(encodeURIComponent).join("/") } }] : [], indexing: [],
   };
 }
@@ -110,14 +114,17 @@ export async function discoverJournals(input: JournalSearchInput, context: Journ
   const { fetcher = fetch } = options;
   const terms = journalTerms(input.keywords).slice(0, 10);
   const query = terms.join(" ");
+  const currentYear = new Date().getUTCFullYear();
+  const firstYear = currentYear - 4;
+  const fromDate = `${firstYear}-01-01`;
   const crossref = new URL("https://api.crossref.org/works");
-  crossref.search = new URLSearchParams({ "query.bibliographic": query, filter: "type:journal-article", rows: "24",
-    select: "DOI,title,container-title,ISSN,type,publisher" }).toString();
+  crossref.search = new URLSearchParams({ "query.bibliographic": query, filter: `type:journal-article,from-pub-date:${fromDate}`, rows: "24",
+    select: "DOI,title,container-title,ISSN,type,publisher,published" }).toString();
   if (options.crossrefMailto) crossref.searchParams.set("mailto", options.crossrefMailto);
   const openalex = new URL("https://api.openalex.org/works");
   const typeFilter = input.articleType === "review" ? "review" : "article|review";
-  openalex.search = new URLSearchParams({ search: query, filter: `primary_location.source.type:journal,type:${typeFilter}`,
-    per_page: "24", select: "id,title,type,primary_location" }).toString();
+  openalex.search = new URLSearchParams({ search: query, filter: `primary_location.source.type:journal,type:${typeFilter},from_publication_date:${fromDate}`,
+    per_page: "24", select: "id,title,type,primary_location,publication_year" }).toString();
   if (options.openAlexKey) openalex.searchParams.set("api_key", options.openAlexKey);
   const lookup = AbortSignal.any([options.signal, AbortSignal.timeout(7500)]);
   const searchDoaj = (query: string, size: number, signal: AbortSignal) =>
@@ -140,7 +147,9 @@ export async function discoverJournals(input: JournalSearchInput, context: Journ
     openalex: open.status === "fulfilled" ? "searched" : "unavailable",
     crossref: cross.status === "fulfilled" ? "searched" : "unavailable",
   };
-  const found = [doaj, open, cross].flatMap((result) => result.status === "fulfilled" ? result.value : []);
+  const articleMatches = [open, cross].flatMap((result) => result.status === "fulfilled" ? result.value : [])
+    .filter(({ examples }) => examples.some(({ year }) => year >= firstYear && year <= currentYear));
+  const found = [...(doaj.status === "fulfilled" ? doaj.value : []), ...articleMatches];
   const candidates = rankJournals(mergeJournalRecords(found), { ...input, access: "any", fees: "any", indexing: "any" }, context);
   const issns = [...new Set(candidates.filter(({ indexing }) => !indexing.some(({ value }) => value === "DOAJ"))
     .slice(0, 12).flatMap((item) => item.issns.slice(0, 2)))];

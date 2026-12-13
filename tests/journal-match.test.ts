@@ -5,6 +5,7 @@ import { journalIssn, journalSearchInput, matchJournals, mergeJournalRecords, ra
 import { discoverJournals, parseCrossrefJournal, parseDoajJournal, parseOpenAlexJournal } from "../lib/journal-providers.ts";
 
 const at = "2026-12-05T11:40:00Z";
+const currentYear = new Date().getUTCFullYear();
 const context = { title: "Household credit access", abstract: "Unpublished household survey in coastal districts", topic: "Financial inclusion" };
 const input: JournalSearchInput = { version: 3, keywords: "credit finance", articleType: "research", fees: "any", access: "any", indexing: "any" };
 const doi = "10.1111/example.2026";
@@ -15,8 +16,9 @@ const directory = { id: "d03a48463af545eabc6d02e52d7d8240", bibjson: {
   editorial: { review_process: ["Double anonymous peer review"], review_url: "https://example.org/review" },
   apc: { has_apc: false }, other_charges: { has_other_charges: false }, license: [{ type: "CC BY", url: "https://example.org/licence" }],
 } };
-const crossref = { DOI: doi, type: "journal-article", title: ["A credit access survey in coastal districts"], "container-title": ["Coastal Finance Review"], ISSN: [issn] };
-const open = { id: "https://openalex.org/W55", type: "review", title: "A systematic review of rural credit",
+const crossref = { DOI: doi, type: "journal-article", title: ["A credit access survey in coastal districts"],
+  "container-title": ["Coastal Finance Review"], ISSN: [issn], published: { "date-parts": [[currentYear]] } };
+const open = { id: "https://openalex.org/W55", type: "review", title: "A systematic review of rural credit", publication_year: currentYear,
   primary_location: { source: { id: "https://openalex.org/S42", display_name: "Coastal Finance Review", issn: [issn], is_oa: false, type: "journal" } } };
 
 test("journal records retain authoritative links and never infer zero fees or index coverage from missing metadata", () => {
@@ -43,7 +45,33 @@ test("journal records retain authoritative links and never infer zero fees or in
   assert.equal(ranked.score.articleType, 20);
   assert.equal(ranked.score.transparency, 10);
   assert.equal(ranked.score.typeExample?.evidence.url, "https://doi.org/" + doi);
+  assert.equal(ranked.score.typeExample?.year, currentYear);
   assert.equal(rankJournals(merged, { ...input, articleType: "review" }, context)[0].score.typeExample?.evidence.provider, "openalex");
+});
+
+test("article evidence is recent while direct directory listings remain eligible", async () => {
+  const firstYear = currentYear - 4;
+  const searches: URL[] = [];
+  const fetcher: typeof fetch = async (request) => {
+    const url = new URL(String(request));
+    searches.push(url);
+    if (url.hostname === "doaj.org") return Response.json({ results: decodeURIComponent(url.pathname).includes("issn:") ? [] : [directory] });
+    if (url.hostname === "api.crossref.org") {
+      return Response.json({ message: { items: [
+        { ...crossref, "container-title": ["Credit Finance Historical Record"], ISSN: ["0305-7410"], published: { "date-parts": [[firstYear - 1]] } },
+        { ...crossref, "container-title": ["Current Credit Finance Journal"], ISSN: ["0033-5533"], published: { "date-parts": [[firstYear]] } },
+        { ...crossref, "container-title": ["Undated Credit Finance Journal"], ISSN: ["0952-1895"], published: undefined },
+      ] } });
+    }
+    return Response.json({ results: [{ ...open, publication_year: firstYear - 1 }] });
+  };
+  const result = await discoverJournals(input, context, { signal: new AbortController().signal, fetcher });
+  assert.deepEqual(result.coverage, { doaj: "searched", openalex: "searched", crossref: "searched" });
+  assert.deepEqual(result.matches.map(({ title }) => title).sort(), ["Coastal Finance Review", "Current Credit Finance Journal"]);
+  assert.equal(result.matches.find(({ identity }) => identity.provider === "crossref")?.score.typeExample?.year, firstYear);
+  assert.equal(result.matches.find(({ identity }) => identity.provider === "doaj")?.examples.length, 0);
+  assert.ok(searches.some((url) => url.hostname === "api.crossref.org" && url.searchParams.get("filter")?.includes(`from-pub-date:${firstYear}-01-01`)));
+  assert.ok(searches.some((url) => url.hostname === "api.openalex.org" && url.searchParams.get("filter")?.includes(`from_publication_date:${firstYear}-01-01`)));
 });
 
 test("IJSDS disclosure cannot change eligibility, scores, tie-breaks or placement", () => {
@@ -60,6 +88,13 @@ test("IJSDS disclosure cannot change eligibility, scores, tie-breaks or placemen
   assert.deepEqual(affiliated.map(({ relationship }) => relationship), [null, "ijsds"]);
   assert.deepEqual(unaffiliated.map(({ relationship }) => relationship), [null, null]);
   assert.deepEqual(matchJournals([shape, first], { ...input, indexing: "doaj" }, context), []);
+});
+
+test("multi-keyword matches need more than one shared topic term", () => {
+  const narrow = parseDoajJournal(directory, at)!;
+  const broad = { ...narrow, id: "doaj:broad", title: "Coastal Finance Policy", scope: undefined };
+  assert.deepEqual(rankJournals([narrow, broad], input, context).map(({ id }) => id), [narrow.id]);
+  assert.deepEqual(rankJournals([broad], { ...input, keywords: "finance" }, context).map(({ id }) => id), [broad.id]);
 });
 
 test("directory lookup uses bounded criteria, verifies membership by ISSN and retains partial results", async () => {
