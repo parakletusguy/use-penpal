@@ -60,6 +60,15 @@ test("analysis archives bind the exact script, input and dependencies to the sav
   assert.equal(text(archive["table-1.csv"]), '"Label","Count"\r\n"Available",4\r\n');
   assert.match(text(archive["report.md"]), /had a mean of 3\.5 and a median of 3\.5/);
   assert.match(text(archive["report.md"]), /One record was excluded/);
+  const lfRunner = strToU8(text(runner).replaceAll("\r\n", "\n"));
+  const crlfRunner = strToU8(text(lfRunner).replaceAll("\n", "\r\n"));
+  assert.notEqual(digest(lfRunner), digest(crlfRunner));
+  assert.ok(run.manifest);
+  for (const [local, recorded] of [[lfRunner, crlfRunner], [crlfRunner, lfRunner]]) {
+    const previousRun = { ...run, manifest: { ...run.manifest, runnerSha256: digest(recorded) } };
+    const reproduced = unzipSync(buildAnalysisArchive(previousRun, source, { runner: local, requirements }));
+    assert.deepEqual(reproduced["runner.py"], recorded);
+  }
   assert.throws(() => buildAnalysisArchive(run, source, { runner: strToU8("different"), requirements }), AnalysisArchiveConflict);
   assert.throws(() => buildAnalysisArchive(run, source, { runner, requirements: strToU8("numpy==2.5.4\nscipy==1.18.1") }), AnalysisArchiveConflict);
   assert.throws(() => buildAnalysisArchive({ ...run, dataset_revision: 3 }, source, { runner, requirements }), AnalysisArchiveConflict);

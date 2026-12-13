@@ -93,6 +93,7 @@ def main():
     token = os.environ.get("PENPAL_ANALYSIS_WORKER_TOKEN", "")
     port = int(os.environ.get("PENPAL_ANALYSIS_GATEWAY_PORT", "8090"))
     with make_server(token, command, port) as server:
+        print(f"Analysis gateway listening on 127.0.0.1:{server.server_port}", flush=True)
         server.serve_forever()
 
 
