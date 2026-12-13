@@ -43,7 +43,13 @@ case "$address" in
   127.0.0.1:[0-9]*) ;;
   *) echo 'The scanner gateway must publish a loopback port only.' >&2; exit 1 ;;
 esac
-export PENPAL_TEST_SCAN_URL="http://$address/v1/scan"
+export PENPAL_UPLOAD_SCANNER_URL="http://$address/v1/scan"
+if [ "$#" -gt 0 ]; then
+  "$@"
+  exit
+fi
+
+export PENPAL_TEST_SCAN_URL="$PENPAL_UPLOAD_SCANNER_URL"
 node --test "$folder/clamd.integration.mjs"
 compose stop -t 8 clamav
 PENPAL_TEST_SCAN_UNAVAILABLE=1 node --test "$folder/clamd.integration.mjs"

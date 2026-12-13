@@ -34,11 +34,11 @@ export async function startEmailCodeSite(t, auth, { appUrl, publishableKey = "fi
 
 function createSiteClient(origin) {
   const cookies = new Map();
-  async function request(path, body, method = body ? "POST" : "GET") {
-    const headers = new Headers();
+  async function request(path, body, method = body ? "POST" : "GET", requestHeaders) {
+    const headers = new Headers(requestHeaders);
     headers.set("cookie", [...cookies].map(([key, value]) => key + "=" + value).join("; "));
     if (body) headers.set("origin", origin);
-    if (body && !(body instanceof FormData)) {
+    if (body && !(body instanceof FormData) && !headers.has("content-type")) {
       headers.set("content-type", "application/json");
       body = JSON.stringify(body);
     }
@@ -50,7 +50,8 @@ function createSiteClient(origin) {
       const delimiter = pair.indexOf("=");
       cookies.set(pair.slice(0, delimiter), pair.slice(delimiter + 1));
     }
-    return { status: response.status, location: response.headers.get("location"), html: await response.text() };
+    const bytes = Buffer.from(await response.arrayBuffer());
+    return { status: response.status, location: response.headers.get("location"), html: bytes.toString("utf8"), bytes };
   }
 
   async function submit(page, fields, { path = "/login", field = "email" } = {}) {

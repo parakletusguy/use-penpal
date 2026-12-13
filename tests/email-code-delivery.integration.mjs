@@ -226,6 +226,50 @@ test("preview email codes open the workspace and authenticated researchers can s
   assert.equal(sourcePage.status, 200);
   assert.ok(sourcePage.html.includes(sourceTitle));
 
+  const protectedDownloads = [];
+  if (process.env.PENPAL_TEST_SCAN_MARKER) {
+    await t.test("signed-in uploads pass through the packaged ClamAV scanner before storage", async () => {
+      const marker = process.env.PENPAL_TEST_SCAN_MARKER;
+      assert.ok(process.env.PENPAL_UPLOAD_SCANNER_URL && process.env.PENPAL_UPLOAD_SCANNER_TOKEN);
+      const text = "Introduction\n\nThis document contains synthetic research notes.\n";
+      const cases = [
+        { kind: "manuscript", purpose: "manuscript", clean: text, blocked: text + marker, filename: "manuscript.txt" },
+        { kind: "guidance", purpose: "programme-guide", clean: text, blocked: text + marker, filename: "guide.txt" },
+        { kind: "ethics", purpose: "ethics-support", clean: text, blocked: text + marker, filename: "ethics.txt" },
+        { kind: "dataset", clean: "Measurement,Label\n1,example\n", blocked: `Measurement,Label\n1,${marker}\n`, filename: "measurements.csv" },
+      ];
+      for (const file of cases) {
+        const path = projectApi + (file.kind === "dataset" ? "/datasets" : "/imports");
+        const listing = file.purpose ? `${path}?kind=${file.kind}` : path;
+        const readArchive = async () => {
+          const response = await request(listing);
+          assert.equal(response.status, 200, response.html);
+          return JSON.parse(response.html)[file.purpose ? "imports" : "datasets"];
+        };
+        const upload = (value) => request(path, Buffer.from(value), "POST", {
+          "Content-Type": "application/octet-stream",
+          "x-penpal-file-name": file.filename,
+          ...(file.purpose && { "x-penpal-file-purpose": file.purpose }),
+        });
+        const blocked = await upload(file.blocked);
+        assert.equal(blocked.status, 422, blocked.html);
+        assert.match(blocked.html, /blocked by PenPal/);
+        assert.deepEqual(await readArchive(), []);
+
+        const clean = await upload(file.clean);
+        assert.equal(clean.status, 201, clean.html);
+        const record = JSON.parse(clean.html)[file.purpose ? "manuscript" : "dataset"];
+        const downloadPath = `${path}/${record.id}?download=1`;
+        const download = await request(downloadPath);
+        assert.equal(download.status, 200);
+        assert.deepEqual(download.bytes, Buffer.from(file.clean));
+        assert.deepEqual((await readArchive()).map(({ id }) => id), [record.id]);
+        assert.equal((await site.newClient().request(downloadPath)).status, 401);
+        protectedDownloads.push(downloadPath);
+      }
+    });
+  }
+
   const scopedId = randomUUID();
   const selectedScope = { ...search, subject: "2", affiliationCountry: "ng" };
   const requestsBefore = providerSearches.length;
@@ -260,6 +304,7 @@ test("preview email codes open the workspace and authenticated researchers can s
   }
   assert.equal((await request(jobApi)).status, 404);
   assert.equal((await request(projectApi, save)).status, 404);
+  for (const path of protectedDownloads) assert.equal((await request(path)).status, 404);
 
   await t.test("25 concurrent accounts can read and finish literature searches", async (perf) => {
     await measureResearchPerformance(perf, async (number) => {
