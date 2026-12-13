@@ -95,7 +95,10 @@ function RunDetails({ run, path, disabled, onRerun }: { run: AnalysisRun; path: 
 export function AnalysisWorkspace({ view, endpoint, dirty }: { view: DatasetView; endpoint: string; dirty: boolean }) {
   const path = endpoint + "/analysis";
   const [history, setHistory] = useState<History>();
+  const [historyError, setHistoryError] = useState("");
+  const [historyRequest, setHistoryRequest] = useState(0);
   const [run, setRun] = useState<AnalysisRun>();
+  const [reconnectingRun, setReconnectingRun] = useState<string>();
   const [procedure, setProcedure] = useState<Procedure>("descriptive");
   const [first, setFirst] = useState("");
   const [second, setSecond] = useState("");
@@ -113,9 +116,9 @@ export function AnalysisWorkspace({ view, endpoint, dirty }: { view: DatasetView
     const controller = new AbortController();
     void requestJson<History>(path, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]) })
       .then((result) => { if (!controller.signal.aborted) setHistory(result); })
-      .catch((fault: unknown) => { if (!controller.signal.aborted) setError(message(fault)); });
+      .catch(() => { if (!controller.signal.aborted) setHistoryError("Analysis history could not load."); });
     return () => controller.abort();
-  }, [path]);
+  }, [path, historyRequest]);
 
   useEffect(() => {
     if (!active || !runId) return;
@@ -126,11 +129,15 @@ export function AnalysisWorkspace({ view, endpoint, dirty }: { view: DatasetView
         const response = await requestJson<{ run: AnalysisRun }>(`${path}?run=${runId}`,
           { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]) });
         if (controller.signal.aborted) return;
+        setReconnectingRun(undefined);
         setRun(response.run);
         if (response.run.status === "running") timer = setTimeout(() => void poll(), 1600);
         else setHistory((current) => current && { ...current, runs: current.runs.map((row) => row.id === runId ? response.run : row) });
-      } catch (fault) {
-        if (!controller.signal.aborted) { setError(message(fault)); timer = setTimeout(() => void poll(), 3500); }
+      } catch {
+        if (!controller.signal.aborted) {
+          setReconnectingRun(runId);
+          timer = setTimeout(() => void poll(), 3500);
+        }
       }
     }
     timer = setTimeout(() => void poll(), 1600);
@@ -156,6 +163,7 @@ export function AnalysisWorkspace({ view, endpoint, dirty }: { view: DatasetView
 
   async function readRun(id: string) {
     const result = await requestJson<{ run: AnalysisRun }>(`${path}?run=${id}`, { signal: AbortSignal.timeout(12_000) });
+    setReconnectingRun(undefined);
     setRun(result.run);
     return result.run;
   }
@@ -190,9 +198,18 @@ export function AnalysisWorkspace({ view, endpoint, dirty }: { view: DatasetView
     <h2>Statistical analysis</h2>
     <p>{revisionLabel(view.revision)} · Use the complete records for the selected columns.</p>
     {dirty && <p className="profile-field-note">Save the cleaning changes before starting a run.</p>}
-    {!history && !error && <p role="status">Loading analysis history…</p>}
+    {!history && (historyError ? <div className="form-stack">
+      <p className="notice warning" role="alert">{historyError}</p>
+      <div><button className="button secondary" type="button" onClick={() => {
+        setHistoryError("");
+        setHistoryRequest((request) => request + 1);
+      }}>Retry loading history</button></div>
+    </div> : <p role="status">Loading analysis history…</p>)}
     {history && !history.available && <p className="notice warning">The analysis worker is unavailable in this environment.</p>}
     {error && <p className="notice warning" role="alert">{error}</p>}
+    {active && reconnectingRun === runId && <p className="notice warning" role="status">
+      The latest run status is unavailable. PenPal will check again automatically.
+    </p>}
     {history?.available && <>
       <div className="methods-mapping">
         <label className="field">Analysis method<select value={procedure} disabled={busy} onChange={(event) => {
