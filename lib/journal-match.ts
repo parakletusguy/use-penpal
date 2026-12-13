@@ -115,7 +115,8 @@ function rankScore(journal: JournalRecord, input: JournalSearchInput, context: J
   const contextTerms = journalTerms([context.topic, context.title, context.abstract].join(" ")).filter((word) => !requested.includes(word)).slice(0, 36);
   const terms = new Set(journalTerms([journal.title, ...(journal.scope?.value ?? []), ...journal.examples.map(({ title }) => title)].join(" ")));
   const matchedTerms = requested.filter((word) => terms.has(word));
-  if (!matchedTerms.length) return;
+  const minimumMatches = requested.length > 1 ? 2 : 1;
+  if (matchedTerms.length < minimumMatches) return;
   const requestedFit = matchedTerms.length / requested.length;
   const contextFit = contextTerms.length ? contextTerms.filter((word) => terms.has(word)).length / contextTerms.length : requestedFit;
   const scope = Math.round(50 * (0.85 * requestedFit + 0.15 * contextFit));

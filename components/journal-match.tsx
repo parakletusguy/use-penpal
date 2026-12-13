@@ -107,7 +107,7 @@ export function JournalMatching({ projectId, title, version, keywords, hasAbstra
         <div className="field"><label htmlFor={formId + "-keywords"}>Topic keywords</label>
           <input id={formId + "-keywords"} value={input.keywords} maxLength={180} minLength={2} required disabled={pending}
             onChange={(event) => setInput({ ...input, keywords: event.target.value })} />
-          <p className="profile-field-note">PenPal sends these keywords to DOAJ, OpenAlex and Crossref. The manuscript {hasAbstract ? "and abstract stay" : "stays"} in PenPal.</p>
+          <p className="profile-field-note">PenPal sends these keywords to DOAJ, OpenAlex and Crossref. The manuscript {hasAbstract ? "and abstract stay" : "stays"} in PenPal. For multi-keyword searches, a match needs at least two of those terms.</p>
         </div>
         <div className="field"><label htmlFor={formId + "-type"}>Article type</label>
           <select id={formId + "-type"} value={input.articleType} disabled={pending} onChange={(event) => {

@@ -90,6 +90,13 @@ test("IJSDS disclosure cannot change eligibility, scores, tie-breaks or placemen
   assert.deepEqual(matchJournals([shape, first], { ...input, indexing: "doaj" }, context), []);
 });
 
+test("multi-keyword matches need more than one shared topic term", () => {
+  const narrow = parseDoajJournal(directory, at)!;
+  const broad = { ...narrow, id: "doaj:broad", title: "Coastal Finance Policy", scope: undefined };
+  assert.deepEqual(rankJournals([narrow, broad], input, context).map(({ id }) => id), [narrow.id]);
+  assert.deepEqual(rankJournals([broad], { ...input, keywords: "finance" }, context).map(({ id }) => id), [broad.id]);
+});
+
 test("directory lookup uses bounded criteria, verifies membership by ISSN and retains partial results", async () => {
   const requests: URL[] = [];
   const fetcher: typeof fetch = async (request) => {
