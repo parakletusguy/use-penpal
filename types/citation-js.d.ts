@@ -6,6 +6,12 @@ declare module "citation-js" {
       };
     };
     constructor(record: unknown);
+    format(kind: "bibliography", options: {
+      format: "text";
+      template: "apa" | "penpal-harvard-article";
+      lang: "en-US";
+      asEntryArray: true;
+    }): [string, string][];
     format(kind: "citation" | "bibliography", options: {
       format: "text";
       template: "apa" | "harvard1" | "penpal-harvard-article";

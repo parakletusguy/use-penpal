@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { formatCitationStyles, formatCitations } from "../lib/citations.ts";
+import { draftSchema } from "../lib/workflow.ts";
+import { citationCatalog, formatCitationStyles, formatCitations } from "../lib/citations.ts";
+import { citationLabels, referenceOrder } from "../lib/citation-labels.ts";
+import { revisionLines } from "../lib/revision-model.ts";
 import { assessMetadata, getWork, mergeDiscoveryRecords, normalizeDoi, resolveDoi, searchCrossref, searchWorks, toDiscoveryRecord } from "../lib/providers.ts";
 import { citedSourceIds, draftInput, manualSourceInput, projectInput, searchesCrossref, searchInput, sourceTextInput, type SavedSource } from "../lib/workflow.ts";
 
@@ -286,6 +289,48 @@ test("the two named citation styles format the same stable source ID", () => {
   assert.equal(projectInput.parse(project).citation_style, "apa");
   assert.equal(projectInput.parse({ ...project, citation_style: "harvard1" }).citation_style, "harvard1");
   assert.equal(projectInput.safeParse({ ...project, citation_style: "invented" }).success, false);
+});
+
+test("same-author dates follow the cited subset, including insertion previews, undo and revision history", () => {
+  const sources = ["Water (2025)", "Delta", "Alpine"].map((title, i): SavedSource => {
+    const id = SOURCE_ID.slice(0, -1) + i;
+    const doi = "10.1234/2025." + i;
+    const row = { ...hills, title, doi };
+    const { reference } = assessMetadata(row, { ...article, DOI: doi, title: [title] });
+    return { ...row, id, reference, verification: "verified", verifiedAt: RETRIEVED };
+  });
+  const [water, delta, alpine] = sources;
+  const catalog = citationCatalog(sources);
+  const draft = (...ids: string[]) => draftSchema.parse({ type: "doc", content: [{ type: "paragraph",
+    content: ids.map((sourceId) => ({ type: "citation", attrs: { sourceId } })) }] });
+  for (const style of ["apa", "harvard1"] as const) {
+    const items = catalog[style];
+    const first = citationLabels(items, [water.id, water.id]);
+    assert.equal(first[0].inline, "(Perrin, 2025)");
+    assert.equal(first[2].inline, "(Perrin, 2025a)");
+    const pair = citationLabels(items, [water.id, alpine.id]);
+    assert.equal(pair[0].inline, "(Perrin, 2025b)");
+    assert.equal(pair[2].inline, "(Perrin, 2025a)");
+    assert.match(pair[0].bibliography, /\(2025b\).*Water \(2025\).*Article e00642.*10\.1234\/2025\.0/);
+    const used = formatCitations([alpine, water], style).sort(referenceOrder);
+    assert.deepEqual(used.map((item) => item.bibliography), [pair[2].bibliography, pair[0].bibliography]);
+    assert.equal(citationLabels(items, [alpine.id, water.id, delta.id])[0].inline, "(Perrin, 2025c)");
+    assert.equal(citationLabels(items, [water.id])[0].inline, "(Perrin, 2025)");
+    assert.deepEqual(revisionLines(draft(water.id), items), ["(Perrin, 2025)"]);
+    assert.deepEqual(revisionLines(draft(water.id, alpine.id), items), ["(Perrin, 2025b)(Perrin, 2025a)"]);
+  }
+});
+
+test("undated manual references keep their provenance and date separators in both styles", () => {
+  const manual = ["Alpha", "Beta"].map((title, i): SavedSource => ({
+    ...record, id: SOURCE_ID.slice(0, -1) + i, title, authors: ["Survey Office"], provider: "manual",
+    workId: null, doi: null, year: null, manualType: "report", verification: "unresolved", reference: null, verifiedAt: null,
+  }));
+  const { apa, harvard1 } = formatCitationStyles(manual);
+  assert.equal(apa[0].inline, "(Survey Office, n.d.-a)");
+  assert.equal(harvard1[1].inline, "(Survey Office, no date b)");
+  assert.match(harvard1[1].bibliography, /\(no date b\)/);
+  assert.ok([...apa, ...harvard1].every((item) => item.status === "user-supplied"));
 });
 
 test("drafts retain a unique list of stable citation IDs and reject arbitrary nodes", () => {

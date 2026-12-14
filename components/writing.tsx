@@ -1,14 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import { Node, type JSONContent } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import type { Node as EditorNode } from "@tiptap/pm/model";
 import { NodeSelection } from "@tiptap/pm/state";
 import { Bold, BookOpen, Check, Download, History, Italic, Quote, Save, SearchCheck, Table2 } from "lucide-react";
-import type { CitationOption } from "@/lib/citations";
+import { citationLabels, referenceOrder, type CitationOption } from "@/lib/citation-labels";
 import { ProjectRequestError, projectRequest } from "@/lib/api-client";
 import type { AuditSource, CitationLocation } from "@/lib/citation-audit";
 import { readClaimSpan } from "@/lib/claims";
@@ -39,11 +39,10 @@ const format = StarterKit.configure({
   underline: false, trailingNode: false,
 });
 
-function createCitationPresentation(options: Record<CitationStyle, Map<string, CitationOption>>, projectId: string,
-  initialStyle: CitationStyle) {
-  let style = initialStyle;
+function createCitationPresentation(initial: Map<string, CitationOption>, projectId: string) {
+  let options = initial;
   const views = new Set<() => void>();
-  const lookup = (id: string) => options[style].get(id);
+  const lookup = (id: string) => options.get(id);
   const linkAttributes = (source: CitationOption) => source.status === "user-supplied"
     ? { title: "User-supplied citation", "aria-label": source.inline + " · User supplied" } : {};
   const unresolved = "Unresolved citation";
@@ -104,8 +103,8 @@ function createCitationPresentation(options: Record<CitationStyle, Map<string, C
   });
   return {
     extension,
-    setStyle(nextStyle: CitationStyle) {
-      style = nextStyle;
+    setOptions(next: Map<string, CitationOption>) {
+      options = next;
       for (const redraw of views) redraw();
     },
   };
@@ -178,13 +177,11 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
   const initialized = useRef(false);
   const active = useRef(false);
   const storageKey = draftStoragePrefix + ownerId + ":" + id;
-  const optionsByStyle = useMemo(() => ({
-    apa: new Map(citationOptions.apa.map((item) => [item.id, item])),
-    harvard1: new Map(citationOptions.harvard1.map((item) => [item.id, item])),
-  }), [citationOptions]);
-  const citations = citationOptions[citationStyle];
-  const options = optionsByStyle[citationStyle];
-  const [presentation] = useState(() => createCitationPresentation(optionsByStyle, id, initialCitationStyle));
+  const citations = useMemo(() => citationLabels(citationOptions[citationStyle], activeIds),
+    [citationOptions, citationStyle, activeIds]);
+  const options = useMemo(() => new Map(citations.map((item) => [item.id, item])), [citations]);
+  const [presentation] = useState(() => createCitationPresentation(options, id));
+  useLayoutEffect(() => { presentation.setOptions(options); }, [presentation, options]);
   const [tableExtension] = useState(() => ManuscriptTable.configure({ onEdit: (editor, position, table) => {
     setTableEdit({ position, document: editor.state.doc, table });
   } }));
@@ -200,7 +197,8 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
     onUpdate({ editor }) {
       const current = draftSchema.safeParse(editor.getJSON());
       if (current.success) {
-        setActiveIds(citedSourceIds(current.data));
+        const ids = citedSourceIds(current.data);
+        setActiveIds((previous) => previous.length === ids.length && previous.every((id, i) => ids[i] === id) ? previous : ids);
         remember(current.data);
       } else setLocalStored(false);
       setEditCount((value) => value + 1);
@@ -259,7 +257,6 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
 
   function applyStyle(style: CitationStyle) {
     selectedStyle.current = style;
-    presentation.setStyle(style);
     setCitationStyle(style);
   }
 
@@ -554,7 +551,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
   const used = activeIds.flatMap((sourceId) => {
     const item = options.get(sourceId);
     return item ? [item] : [];
-  }).sort((a, b) => a.bibliography.localeCompare(b.bibliography));
+  }).sort(referenceOrder);
   const unresolved = activeIds.length - used.length;
   const sectionTitle = outlineOf(structuredDraft).find(({ id }) => id === currentSection)?.title ?? "Manuscript";
 
@@ -677,7 +674,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
         </div>
       </div>
       {history && <RevisionHistory projectId={id} savedVersion={savedRevision} canRestore={status === "saved"}
-        citations={optionsByStyle} onRestore={acceptSavedRevision} onClose={() => setHistory(false)} onExport={(selected) => {
+        citations={citationOptions} onRestore={acceptSavedRevision} onClose={() => setHistory(false)} onExport={(selected) => {
           setHistory(false);
           setExportVersion(selected);
         }} />}
