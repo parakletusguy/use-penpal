@@ -6,6 +6,7 @@ import test from "node:test";
 import { unzipSync } from "fflate";
 import { extractText, getDocumentProxy } from "unpdf";
 import { startEmailCodeSite } from "./support/email-code-site.mjs";
+import { verifyPrivacyLifecycle } from "./support/privacy-lifecycle.mjs";
 import { fixtureProviderDelayMs, measureResearchPerformance } from "./support/research-performance.mjs";
 
 const previewOrigin = process.env.PENPAL_TEST_PREVIEW_ORIGIN;
@@ -82,13 +83,21 @@ function useProviderFixtures(t) {
   return { searches, claimRequests };
 }
 
-function createSupabaseGateway(captureUser) {
+function createSupabaseGateway(captureUser, deletion) {
   return createServer((request, response) => {
     const incoming = new URL(request.url, "http://127.0.0.1");
     const auth = incoming.pathname.startsWith("/auth/v1/");
     if (!auth && !incoming.pathname.startsWith("/rest/v1/")) return response.writeHead(404).end();
     if (incoming.pathname === "/auth/v1/user") {
       captureUser(request.headers.authorization);
+    }
+    if (request.method === "DELETE" && incoming.pathname.startsWith("/auth/v1/admin/users/")) {
+      if (incoming.pathname !== "/auth/v1/admin/users/" + deletion.ownerId) return response.writeHead(403).end();
+      // Simulate an interruption before Auth receives the request, then forward the retry.
+      if (++deletion.attempts === 1) {
+        return response.writeHead(500, { "Content-Type": "application/json" })
+          .end(JSON.stringify({ code: 500, msg: "Fixture interruption" }));
+      }
     }
     const target = new URL(auth ? authOrigin : databaseOrigin);
     target.pathname = incoming.pathname.slice((auth ? "/auth/v1" : "/rest/v1").length);
@@ -196,10 +205,16 @@ test("preview email codes open the workspace and authenticate citation and datas
   assert.ok(marker && process.env.PENPAL_UPLOAD_SCANNER_URL && process.env.PENPAL_UPLOAD_SCANNER_TOKEN,
     "Start the packaged scanner with workers/upload-scan/test-compose.sh");
   const { searches: providerSearches, claimRequests } = useProviderFixtures(t);
+  for (const url of [authOrigin, inboxOrigin, databaseOrigin]) {
+    assert.match(url, /^http:\/\/127\.0\.0\.1:\d+$/, "Use only the disposable loopback services for the privacy tests");
+  }
+  assert.equal(previewOrigin, "https://preview.penpal.example.test");
+  process.env.PENPAL_ACCOUNT_DELETION_ENABLED = "1";
   process.env.SUPABASE_SECRET_KEY = fixtureRoleKey("service_role");
   process.env.OPENAI_API_KEY = "ci-claim-response-fixture";
   let userAuthorization;
-  const gateway = createSupabaseGateway((value) => { userAuthorization = value; });
+  const deletion = { ownerId: null, attempts: 0 };
+  const gateway = createSupabaseGateway((value) => { userAuthorization = value; }, deletion);
   const site = await startEmailCodeSite(t, gateway, {
     appUrl: previewOrigin, publishableKey: fixtureRoleKey("anon"),
   });
@@ -641,5 +656,18 @@ test("preview email codes open the workspace and authenticate citation and datas
     const packageResponse = await request(analysis.runPath + "&download=package");
     assert.equal(packageResponse.status, 200);
     assert.deepEqual(JSON.parse(Buffer.from(unzipSync(packageResponse.bytes)["job.json"])).rows, [[1], [2], [3]]);
+  });
+
+  await t.test("private exports and deletion receipts remain scoped through an interrupted account removal", async () => {
+    const other = site.newClient();
+    await signIn("another-researcher@penpal.example.test", "Your PenPal sign-in code", other);
+    const otherId = await createResearchProject(other, "Independent survivor project");
+    const secondSession = site.newClient();
+    await delay(1100);
+    await signIn(email, "Your PenPal sign-in code", secondSession);
+    await verifyPrivacyLifecycle({
+      site, secondSession, email, other, otherId, id, source, evidenceQuote, analysis, datasetCsv, deletion,
+      readCodeEmail: () => readMessage(email, seen),
+    });
   });
 });
