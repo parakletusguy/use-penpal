@@ -83,6 +83,16 @@ test("an accepted email code opens the protected workspace and persists on reloa
   assertCodeMessage(page.html, "Check your inbox for a six-digit sign-in code.");
   assert.equal(codeRequests, 1);
 
+  const field = page.html.match(/<input\b[^>]*\bname="code"[^>]*>/i)?.[0] ?? "";
+  assert.match(field, /pattern="\[0-9\]\{6\}"/i);
+  assert.doesNotMatch(field, /maxlength="6"/i, "Pasting a longer code must not silently verify its first six digits");
+  for (const invalid of [code + "78", "12345", "12345a"]) {
+    page = await submit(page, { email, intent: "verify", code: invalid });
+    assertCodeMessage(page.html, invalid.length > 6 ? "Do not shorten" : "Enter the six-digit code");
+    assert.equal(verificationAttempts, 0, "Invalid formats never reach the provider");
+    assert.equal((await request("/app")).location, "/login");
+  }
+
   page = await submit(page, { email, intent: "verify", code: "999999" });
   assertCodeMessage(page.html, "Check your latest email");
   assert.equal((await request("/app")).location, "/login");

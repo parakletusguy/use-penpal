@@ -2,6 +2,7 @@
 
 import { redirect } from "next/navigation";
 import { z } from "zod";
+import { emailCodeError } from "@/lib/email-code";
 import { createProject } from "@/lib/repository";
 import { requireSession, sessionClient } from "@/lib/supabase";
 import { projectInput, projectPath } from "@/lib/workflow";
@@ -24,7 +25,8 @@ export async function signIn(state: SignInState, form: FormData): Promise<SignIn
   const codeStep = { step: "code" as const, email: email.data };
   if (intent === "verify") {
     const token = String(form.get("code") ?? "").trim();
-    if (!/^\d{6}$/.test(token)) return { ...codeStep, message: "Enter the six-digit code from your email." };
+    const message = emailCodeError(token);
+    if (message) return { ...codeStep, message };
 
     const client = await sessionClient();
     if (!client) return { ...codeStep, message: "Sign-in is not configured for this environment." };
