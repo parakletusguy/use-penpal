@@ -100,13 +100,16 @@ function useProviderFixtures(t) {
   return { searches, claimRequests };
 }
 
-function createSupabaseGateway(captureUser, deletion) {
+function createSupabaseGateway(captureUser, deletion, renewal) {
   return createServer((request, response) => {
     const incoming = new URL(request.url, "http://127.0.0.1");
     const auth = incoming.pathname.startsWith("/auth/v1/");
     if (!auth && !incoming.pathname.startsWith("/rest/v1/")) return response.writeHead(404).end();
     if (incoming.pathname === "/auth/v1/user") {
       captureUser(request.headers.authorization);
+    }
+    if (incoming.pathname === "/auth/v1/token" && incoming.searchParams.get("grant_type") === "refresh_token") {
+      renewal.requests++;
     }
     if (request.method === "DELETE" && incoming.pathname.startsWith("/auth/v1/admin/users/")) {
       if (incoming.pathname !== "/auth/v1/admin/users/" + deletion.ownerId) return response.writeHead(403).end();
@@ -119,9 +122,25 @@ function createSupabaseGateway(captureUser, deletion) {
     const target = new URL(auth ? authOrigin : databaseOrigin);
     target.pathname = incoming.pathname.slice((auth ? "/auth/v1" : "/rest/v1").length);
     target.search = incoming.search;
-    const forward = sendRequest(target, {
-      method: request.method, headers: { ...request.headers, host: target.host },
-    }, (upstream) => {
+    const headers = { ...request.headers, host: target.host };
+    const expire = renewal.expireNext && target.pathname === "/verify";
+    if (expire) headers["accept-encoding"] = "identity";
+    const forward = sendRequest(target, { method: request.method, headers }, (upstream) => {
+      if (expire && upstream.statusCode === 200) {
+        // Advance only the SDK's expiry hint. Supabase still issues both
+        // tokens and performs the real refresh on the next workspace visit.
+        renewal.expireNext = false;
+        let body = "";
+        upstream.setEncoding("utf8");
+        upstream.on("data", (chunk) => { body += chunk; });
+        upstream.on("end", () => {
+          const session = JSON.parse(body);
+          session.expires_at = Math.floor(Date.now() / 1000) - 1;
+          response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+          response.end(JSON.stringify(session));
+        });
+        return;
+      }
       response.writeHead(upstream.statusCode, upstream.headers);
       upstream.pipe(response);
     });
@@ -235,7 +254,8 @@ test("preview email codes open the workspace and authenticate citation and datas
   process.env.OPENAI_API_KEY = "ci-claim-response-fixture";
   let userAuthorization;
   const deletion = { ownerId: null, attempts: 0 };
-  const gateway = createSupabaseGateway((value) => { userAuthorization = value; }, deletion);
+  const renewal = { requests: 0, expireNext: false };
+  const gateway = createSupabaseGateway((value) => { userAuthorization = value; }, deletion, renewal);
   const site = await startEmailCodeSite(t, gateway, {
     appUrl: previewOrigin, publishableKey: fixtureRoleKey("anon"),
   });
@@ -264,6 +284,7 @@ test("preview email codes open the workspace and authenticate citation and datas
       assert.ok(page.html.includes("from your latest PenPal email"), "Code entry can resume in another browser");
       assert.equal((await request("/app")).location, "/login");
     }
+    const renewOnFirstVisit = renewal.expireNext;
     const accepted = await submit(page, { email: address, intent: "verify", code });
     assert.equal(accepted.status, 303);
     assert.equal(accepted.location, "/app");
@@ -271,6 +292,11 @@ test("preview email codes open the workspace and authenticate citation and datas
       const workspace = await request("/app");
       assert.equal(workspace.status, 200);
       assert.ok(workspace.html.includes("Your projects"), "Signed-in workspace opens on " + visit);
+      if (renewOnFirstVisit && visit === "initial visit") {
+        assert.ok(workspace.headers.getSetCookie().length > 0, "The browser received the renewed session");
+        assert.match(workspace.headers.get("cache-control") ?? "", /no-store/);
+        assert.equal(workspace.headers.get("pragma"), "no-cache");
+      }
     }
   }
 
@@ -284,7 +310,7 @@ test("preview email codes open the workspace and authenticate citation and datas
     return id;
   }
 
-  await t.test("registration, sign-out and returning sign-in use one confirmed account without a server key", async () => {
+  await t.test("registration, returning sign-in and renewal use one confirmed account without a server key", async () => {
     assert.ok(!process.env.SUPABASE_SECRET_KEY);
     await enterCode(email, "Confirm your PenPal email address", site);
     const account = await confirmedIdentity();
@@ -294,7 +320,11 @@ test("preview email codes open the workspace and authenticate citation and datas
     userAuthorization = undefined;
     await delay(1100);
     const otherBrowser = site.newClient();
+    assert.equal(renewal.requests, 0);
+    renewal.expireNext = true;
     await enterCode(email, "Your PenPal sign-in code", site, otherBrowser);
+    assert.equal(renewal.expireNext, false);
+    assert.equal(renewal.requests, 1, "Reload reused the refreshed session without repeating the exchange");
     assert.equal(await confirmedIdentity(), account);
     assert.ok(userAuthorization !== firstSession, "The returning researcher has a fresh session");
     assert.equal((await otherBrowser.request("/app")).location, "/login", "Only the browser that entered the code signs in");

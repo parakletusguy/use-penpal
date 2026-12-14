@@ -27,30 +27,44 @@ function assertCodeMessage(html, expected) {
   assert.ok(notice[2].includes(expected), "The code field describes the current sign-in step");
 }
 
-function fixtureSession() {
+function fixtureSession(expired = false) {
+  const expiresAt = Math.floor(Date.now() / 1000) + (expired ? -1 : 3600);
   const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
   const header = encode({ alg: "HS256", typ: "JWT" });
   const payload = encode({ sub: user.id, email, aud: user.aud, role: user.role,
-    is_anonymous: false, exp: Math.floor(Date.now() / 1000) + 3600 });
+    is_anonymous: false, exp: expiresAt });
   const signature = createHmac("sha256", "local-fixture").update(header + "." + payload).digest("base64url");
   return { access_token: [header, payload, signature].join("."), refresh_token: "fixture-refresh",
-    expires_in: 3600, token_type: "bearer", user };
+    expires_in: 3600, expires_at: expiresAt, token_type: "bearer", user };
 }
 
 test("an accepted email code opens the protected workspace and persists on reload", { timeout: 30_000 }, async (t) => {
   let codeRequests = 0;
   let verificationAttempts = 0;
   let signOuts = 0;
+  let refreshes = 0;
+  let revoked = false;
   const auth = createServer(async (request, response) => {
     const url = new URL(request.url, "http://localhost");
     const respond = (status, value) => {
       response.writeHead(status, { "content-type": "application/json" });
       response.end(JSON.stringify(value));
     };
-    if (request.method === "POST" && ["/auth/v1/otp", "/auth/v1/verify"].includes(url.pathname)) {
+    if (request.method === "POST" && ["/auth/v1/otp", "/auth/v1/verify", "/auth/v1/token"].includes(url.pathname)) {
       let raw = "";
       for await (const chunk of request) raw += chunk;
       const input = JSON.parse(raw);
+      if (url.pathname === "/auth/v1/token") {
+        refreshes++;
+        assert.equal(url.searchParams.get("grant_type"), "refresh_token");
+        assert.equal(input.refresh_token, "fixture-refresh");
+        return revoked
+          ? respond(400, { code: "refresh_token_not_found", msg: "The session has ended" })
+          : respond(200, fixtureSession());
+      }
+      if (url.pathname === "/auth/v1/verify" && input.type === "email" && input.token_hash === "fixture-link") {
+        return respond(200, fixtureSession(true));
+      }
       if (input.email !== email) return respond(400, { msg: "Unexpected fixture email" });
       if (url.pathname === "/auth/v1/otp") {
         if (url.searchParams.get("redirect_to") !== process.env.APP_URL + "/auth/callback") {
@@ -121,6 +135,7 @@ test("an accepted email code opens the protected workspace and persists on reloa
   const accepted = await submit(page, { email, intent: "verify", code });
   assert.equal(accepted.status, 303);
   assert.equal(accepted.location, "/app");
+  assert.match(accepted.headers.get("cache-control") ?? "", /no-store/);
   assert.equal(verificationAttempts, 2);
   for (const visit of ["initial visit", "reload"]) {
     const workspace = await request("/app");
@@ -129,4 +144,42 @@ test("an accepted email code opens the protected workspace and persists on reloa
   }
   await signOut();
   assert.equal(signOuts, 1);
+  assert.equal(refreshes, 0, "A fresh session does not require renewal");
+
+  const callback = "/auth/callback?token_hash=fixture-link&type=email";
+  await t.test("the compatibility callback and renewed session stay private across reloads", async () => {
+    const invalid = await request("/auth/callback?token_hash=invalid&type=email");
+    assert.equal(invalid.location, "/login?expired=1");
+    assert.equal(invalid.headers.get("referrer-policy"), "no-referrer");
+    assert.match(invalid.headers.get("cache-control") ?? "", /no-store/);
+    assert.equal((await request("/app")).location, "/login");
+
+    const signedIn = await request(callback);
+    assert.equal(signedIn.status, 307);
+    assert.equal(signedIn.location, "/app");
+    assert.equal(signedIn.headers.get("referrer-policy"), "no-referrer");
+    assert.ok(signedIn.headers.getSetCookie().length > 0);
+    const renewed = await request("/app");
+    assert.equal(renewed.status, 200);
+    assert.ok(renewed.headers.getSetCookie().length > 0);
+    for (const { headers } of [signedIn, renewed]) {
+      assert.match(headers.get("cache-control") ?? "", /private/);
+      assert.match(headers.get("cache-control") ?? "", /no-store/);
+      assert.equal(headers.get("pragma"), "no-cache");
+      assert.equal(headers.get("expires"), "0");
+    }
+    assert.equal((await request("/app")).status, 200);
+    assert.equal(refreshes, 1, "The next page uses the new session without another refresh");
+    await signOut();
+  });
+
+  await t.test("a revoked session returns to login and stops refreshing", async () => {
+    revoked = true;
+    assert.equal((await request(callback)).location, "/app");
+    const before = refreshes;
+    assert.equal((await request("/app")).location, "/login");
+    assert.equal((await request("/app/new")).location, "/login");
+    assert.equal(refreshes, before + 1, "The revoked session was cleared");
+    assert.equal((await request("/login")).status, 200);
+  });
 });
