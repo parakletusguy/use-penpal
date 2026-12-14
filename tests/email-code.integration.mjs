@@ -40,6 +40,7 @@ function fixtureSession() {
 test("an accepted email code opens the protected workspace and persists on reload", { timeout: 30_000 }, async (t) => {
   let codeRequests = 0;
   let verificationAttempts = 0;
+  let signOuts = 0;
   const auth = createServer(async (request, response) => {
     const url = new URL(request.url, "http://localhost");
     const respond = (status, value) => {
@@ -64,13 +65,18 @@ test("an accepted email code opens the protected workspace and persists on reloa
         : respond(403, { code: "otp_expired", msg: "Invalid code" });
     }
     if (request.headers.authorization?.startsWith("Bearer eyJ")) {
+      if (request.method === "POST" && url.pathname === "/auth/v1/logout") {
+        assert.equal(url.searchParams.get("scope"), "local");
+        signOuts++;
+        return response.writeHead(204).end();
+      }
       if (url.pathname === "/auth/v1/user") return respond(200, user);
       if (url.pathname === "/rest/v1/research_projects") return respond(200, []);
     }
     respond(404, { msg: "Unknown fixture route" });
   });
 
-  const { request, submit } = await startEmailCodeSite(t, auth);
+  const { request, submit, signOut } = await startEmailCodeSite(t, auth);
 
   assert.equal((await request("/app")).location, "/login");
   const login = await request("/login");
@@ -109,4 +115,6 @@ test("an accepted email code opens the protected workspace and persists on reloa
     assert.equal(workspace.status, 200);
     assert.ok(workspace.html.includes("Your projects"), "The signed-in workspace loads on " + visit);
   }
+  await signOut();
+  assert.equal(signOuts, 1);
 });

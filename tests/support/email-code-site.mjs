@@ -58,9 +58,9 @@ function createSiteClient(origin) {
     return { status: response.status, location: response.headers.get("location"), headers: response.headers, html: bytes.toString("utf8"), bytes };
   }
 
-  async function submit(page, fields, { path = "/login", field = "email" } = {}) {
+  async function submit(page, fields, { path = "/login", field = "email", button } = {}) {
     const formHtml = [...page.html.matchAll(/<form\b[^>]*>[\s\S]*?<\/form>/gi)]
-      .find(([html]) => html.includes(`name="${field}"`))?.[0];
+      .find(([html]) => button ? html.includes(`>${button}</button>`) : html.includes(`name="${field}"`))?.[0];
     assert.ok(formHtml, "Page has a form for " + path);
     const form = new FormData();
     for (const [input] of formHtml.matchAll(/<input\b[^>]*>/g)) {
@@ -69,10 +69,24 @@ function createSiteClient(origin) {
         form.append(name, unescapeAttribute(input.match(/\bvalue="([^"]*)"/)?.[1] ?? ""));
       }
     }
-    assert.ok([...form.keys()].some((key) => key.startsWith("$ACTION_REF_")), "Form has a server action");
+    assert.ok([...form.keys()].some((key) => /^\$ACTION_(REF|ID)_/.test(key)), "Form has a server action");
     for (const [name, value] of Object.entries(fields)) form.append(name, value);
     return request(path, form);
   }
 
-  return { request, submit, clearSession: () => cookies.clear() };
+  async function signOut() {
+    const workspace = await request("/app");
+    assert.equal(workspace.status, 200);
+    const result = await submit(workspace, {}, { path: "/app", button: "Sign out" });
+    assert.equal(result.status, 303);
+    assert.equal(result.location, "/login");
+    // Keep the cookie jar intact. The app must end its own session.
+    for (const path of ["/app", "/app/new"]) {
+      const blocked = await request(path);
+      assert.equal(blocked.status, 307);
+      assert.equal(blocked.location, "/login");
+    }
+  }
+
+  return { request, submit, signOut, clearSession: () => cookies.clear() };
 }
