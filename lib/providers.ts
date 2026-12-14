@@ -62,7 +62,8 @@ export function toDiscoveryRecord(input: unknown, retrievedAt: string): Discover
   const id = workPattern.exec(text(work.id) ?? "");
   const title = text(work.display_name);
   if (!id || !title) return null;
-  const authors = list(work.authorships).slice(0, 100)
+  const authorships = list(work.authorships);
+  const authors = authorships.slice(0, 100)
     .map((entry) => text(object(object(entry).author).display_name, 200))
     .filter((name): name is string => name !== null);
 
@@ -71,6 +72,7 @@ export function toDiscoveryRecord(input: unknown, retrievedAt: string): Discover
     title,
     doi: normalizeDoi(work.doi),
     authors,
+    ...(authors.length !== authorships.length && { incompleteAuthors: true }),
     year: year(work.publication_year),
     publication: text(object(object(work.primary_location).source).display_name, 300),
     abstract: reconstructAbstract(work.abstract_inverted_index),
@@ -134,7 +136,8 @@ export async function searchWorks(input: SearchInput, signal?: AbortSignal, onUs
 
 export async function getWork(id: string, signal?: AbortSignal) {
   const result = await openAlex(openAlexUrl("/works/" + id), signal);
-  return toDiscoveryRecord(result, new Date().toISOString());
+  const record = toDiscoveryRecord(result, new Date().toISOString());
+  return record?.workId === id ? record : null;
 }
 
 function crossrefAuthors(work: JsonObject) {
@@ -143,8 +146,9 @@ function crossrefAuthors(work: JsonObject) {
     const name = object(raw);
     const family = text(name.family, 200);
     const given = text(name.given, 200);
+    const suffix = text(name.suffix, 40);
     const literal = text(name.name, 200);
-    if (family) names.push(given ? { family, given } : { family });
+    if (family) names.push({ family, ...(given && { given }), ...(suffix && { suffix }) });
     else if (literal) names.push({ literal });
   }
   return names;
@@ -166,7 +170,8 @@ function toReference(work: JsonObject, fallbackDoi: string): ReferenceRecord | n
   const title = crossrefTitle(work);
   const issued = crossrefYear(work);
   const names = crossrefAuthors(work);
-  if (!title || !issued || !names.length) return null;
+  // Skipping a malformed entry would change the publication order, including the lead author.
+  if (!title || !issued || !names.length || names.length !== list(work.author).length) return null;
   const type = work.type === "monograph" || work.type === "book" || work.type === "edited-book"
     ? "book" : work.type === "report" ? "report" : work.type === "proceedings-article"
       ? "paper-conference" : work.type === "book-chapter" ? "chapter" : "article-journal";
@@ -179,7 +184,36 @@ function toReference(work: JsonObject, fallbackDoi: string): ReferenceRecord | n
     const value = text(work[field], 220);
     if (value) reference[field] = value;
   }
+  const articleNumber = text(work["article-number"], 220);
+  if (type === "article-journal" && articleNumber && (!reference.page || reference.page === articleNumber)) {
+    reference.number = articleNumber;
+    delete reference.page;
+  }
   return reference;
+}
+
+function nameWords(name: string) {
+  return words(name.replace(/['’]/g, "")).replace(/ı/g, "i");
+}
+
+function authorMatches(display: string, author: ReferenceRecord["author"][number]) {
+  let name = nameWords(display);
+  if (author.literal) return name === nameWords(author.literal);
+  const family = nameWords(author.family ?? "");
+  const suffix = nameWords(author.suffix ?? "");
+  if (suffix && name.endsWith(" " + suffix)) name = name.slice(0, -suffix.length - 1);
+  if (name === family) return true;
+  // OpenAlex display names can put the family name first or last.
+  const given = name.endsWith(" " + family) ? name.slice(0, -family.length - 1)
+    : name.startsWith(family + " ") ? name.slice(family.length + 1) : null;
+  if (given === null) return false;
+  if (!author.given) return true;
+  const expected = nameWords(author.given).split(" ");
+  // Compare shared positions. An omitted middle name supplies no contrary evidence.
+  return given.split(" ").every((part, index) => {
+    const other = expected[index];
+    return !other || part === other || (part[0] === other[0] && (part.length === 1 || other.length === 1));
+  });
 }
 
 export function assessMetadata(record: DiscoveryRecord, metadata: unknown): VerificationResult {
@@ -188,18 +222,17 @@ export function assessMetadata(record: DiscoveryRecord, metadata: unknown): Veri
   if (!doi || !record.doi) return { status: "unresolved", reference: null };
   if (doi !== record.doi) return { status: "conflict", reference: null };
   const reference = toReference(work, doi);
-  if (!reference || !record.year || !record.authors[0]) return { status: "unresolved", reference: null };
-
-  const firstAuthor = words(record.authors[0]);
-  const expectedAuthor = reference.author[0];
-  const authorMatches = expectedAuthor.family
-    ? firstAuthor.endsWith(" " + words(expectedAuthor.family)) ||
-      firstAuthor.startsWith(words(expectedAuthor.family) + " ") ||
-      firstAuthor === words(expectedAuthor.family)
-    : firstAuthor === words(expectedAuthor.literal ?? "");
-  const matchingTitle = [reference.title, text(list(work.title)[0]) ?? ""]
-    .some((title) => words(title) === words(record.title));
-  const matches = authorMatches && matchingTitle && record.year === reference.issued["date-parts"][0][0];
+  const title = words(record.title);
+  const mainTitle = words(text(list(work.title)[0]) ?? "");
+  if (!reference || !title || !mainTitle || !record.year || !record.authors.length || record.incompleteAuthors ||
+    record.authors.some((name) => !nameWords(name)) ||
+    reference.author.some((name) => !nameWords(name.family ?? name.literal ?? ""))) {
+    return { status: "unresolved", reference: null };
+  }
+  const matchingTitle = title === mainTitle || title === words(reference.title);
+  const matchingAuthors = record.authors.every((name, index) =>
+    reference.author[index] && authorMatches(name, reference.author[index]));
+  const matches = matchingAuthors && matchingTitle && record.year === reference.issued["date-parts"][0][0];
 
   return matches ? { status: "verified", reference } : { status: "conflict", reference: null };
 }
@@ -286,7 +319,7 @@ function crossrefRecord(work: JsonObject, retrievedAt: string): DiscoveryRecord 
   if (!doi || !title) return null;
   return {
     workId: null, provider: "crossref", doi, title, abstract: null, retrievedAt,
-    authors: crossrefAuthors(work).map(({ literal, given, family }) => literal ?? [given, family].filter(Boolean).join(" ")),
+    authors: crossrefAuthors(work).map(({ literal, given, family, suffix }) => literal ?? [given, family, suffix].filter(Boolean).join(" ")),
     year: crossrefYear(work),
     publication: text(list(work["container-title"])[0], 350) ?? text(work.publisher, 350),
     url: "https://doi.org/" + doiPath(doi),

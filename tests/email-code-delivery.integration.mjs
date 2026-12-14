@@ -17,6 +17,10 @@ const productionOrigin = "https://production.penpal.example.test";
 const doi = "10.1234/penpal-ci-citation";
 const sourceTitle = "Household flood protection and recovery";
 const workId = "W40001";
+const disputedId = "W40002";
+const disputedDoi = "10.1234/penpal-ci-disputed";
+const disputedTitle = "Water storage measurements";
+const partner = { id: "W40003", doi: "10.1234/penpal-ci-river", title: "River monitoring survey" };
 const claimText = "The study reported protective measures";
 const evidenceQuote = "Households in both districts reported using protective barriers.";
 
@@ -42,6 +46,7 @@ function useProviderFixtures(t) {
   };
   const reference = {
     DOI: doi, title: [sourceTitle], author: [{ given: "Ada", family: "Example" }],
+    "article-number": "e00482", volume: "12", issue: "3",
     published: { "date-parts": [[2024]] }, "container-title": ["Example Research Review"], type: "journal-article",
   };
   globalThis.fetch = async (input, options) => {
@@ -53,6 +58,12 @@ function useProviderFixtures(t) {
         return Response.json({ results: [work] });
       }
       if (url.pathname === `/works/${workId}`) return Response.json(work);
+      if (url.pathname === `/works/${partner.id}`) return Response.json({
+        ...work, id: `https://openalex.org/${partner.id}`, doi: partner.doi, display_name: partner.title,
+      });
+      if (url.pathname === `/works/${disputedId}`) return Response.json({
+        ...work, id: `https://openalex.org/${disputedId}`, doi: disputedDoi, display_name: disputedTitle,
+      });
       throw new Error("Unexpected OpenAlex request in the CI fixture");
     }
     if (url.hostname === "api.crossref.org") {
@@ -61,6 +72,12 @@ function useProviderFixtures(t) {
         return Response.json({ message: { items: [reference] } });
       }
       if (url.pathname === `/works/${doi}`) return Response.json({ message: reference });
+      if (url.pathname === `/works/${partner.doi}`) return Response.json({ message: {
+        ...reference, DOI: partner.doi, title: [partner.title], "article-number": "e01833",
+      } });
+      if (url.pathname === `/works/${disputedDoi}`) return Response.json({ message: {
+        ...reference, DOI: disputedDoi, title: [disputedTitle], author: [{ given: "Amara", family: "Example" }],
+      } });
       throw new Error("Unexpected Crossref request in the CI fixture");
     }
     if (url.hostname === "api.openai.com") {
@@ -303,6 +320,7 @@ test("preview email codes open the workspace and authenticate citation and datas
   const { source } = JSON.parse(saved.html);
   assert.equal(source.verification, "verified");
   assert.equal(source.doi, doi);
+  assert.equal(source.reference.number, "e00482");
   const repeated = await request(projectApi, save);
   assert.equal(JSON.parse(repeated.html).source.id, source.id);
 
@@ -312,6 +330,21 @@ test("preview email codes open the workspace and authenticate citation and datas
   const paragraphIndex = 0;
   const paragraph = draft.content.filter(({ type }) => type === "paragraph")[paragraphIndex];
   assert.ok(paragraph, "New project contains a writable paragraph");
+  await t.test("a source with a contradictory given name stays in the library but cannot be cited", async () => {
+    const response = await request(projectApi, { action: "save", workId: disputedId });
+    assert.equal(response.status, 200, response.html);
+    const { source: disputed } = JSON.parse(response.html);
+    assert.equal(disputed.verification, "conflict");
+    assert.equal(disputed.reference, null);
+    assert.equal(disputed.verifiedAt, null);
+    const library = await request(`${projectPath}?view=literature&source=${disputed.id}`);
+    assert.equal(library.status, 200);
+    assert.ok(library.html.includes(disputedTitle));
+    paragraph.content = [{ type: "citation", attrs: { sourceId: disputed.id } }];
+    const blocked = await request(projectApi, { document: draft, version, operationId: randomUUID(), origin: "autosave" }, "PATCH");
+    assert.equal(blocked.status, 422, blocked.html);
+    assert.match(blocked.html, /verified or user-supplied source/);
+  });
   paragraph.content = [{ type: "text", text: claimText + " " },
     { type: "citation", attrs: { sourceId: source.id } }];
   const revision = await request(projectApi, { document: draft, version, operationId: randomUUID(), origin: "autosave" }, "PATCH");
@@ -320,6 +353,7 @@ test("preview email codes open the workspace and authenticate citation and datas
   const writing = await request(`${projectPath}?view=write`);
   assert.equal(writing.status, 200);
   assert.ok(writing.html.includes("Cited references") && writing.html.includes("Example, A."), "Reload shows the verified bibliography");
+  assert.ok(writing.html.includes("Article e00482"), "Reload retains the verified article number");
   const sourcePage = await request(`${projectPath}?view=literature&source=${source.id}`);
   assert.equal(sourcePage.status, 200);
   assert.ok(sourcePage.html.includes(sourceTitle));
@@ -536,7 +570,7 @@ test("preview email codes open the workspace and authenticate citation and datas
     protectedDownloads.push(path);
   });
 
-  await t.test("both verified-ready exports preserve the corrected revision and its linked reference", async () => {
+  await t.test("both verified-ready exports preserve the corrected revision and distinguish same-year references", async () => {
     const manuscriptId = await createResearchProject(site, "Household protection and recovery study", { pathway: "paper", mode: "completed" });
     const api = `/api/projects/${manuscriptId}`;
     const citationSource = await request(api, save);
@@ -544,15 +578,21 @@ test("preview email codes open the workspace and authenticate citation and datas
     const { source: cited } = JSON.parse(citationSource.html);
     assert.equal(cited.verification, "verified");
     assert.equal(cited.doi, doi);
+    const other = await request(api, { action: "save", workId: partner.id });
+    assert.equal(other.status, 200, other.html);
+    const { source: second } = JSON.parse(other.html);
+    assert.equal(second.verification, "verified");
     const heading = (id, title) => ({ type: "sectionHeading", attrs: { id, title, level: 1 } });
     const paragraph = (text) => ({ type: "paragraph", content: [{ type: "text", text }] });
     async function saveManuscript(conclusion, version) {
       const citedConclusion = paragraph(conclusion + " ");
       citedConclusion.content.push({ type: "citation", attrs: { sourceId: cited.id } });
+      const fieldwork = paragraph("The fieldwork included river observations ");
+      fieldwork.content.push({ type: "citation", attrs: { sourceId: second.id } });
       const document = { type: "doc", content: [
         heading("introduction", "Introduction"), paragraph("The study examined household recovery following flooding."),
         heading("methods", "Methods"), paragraph("We compared survey responses from two districts."),
-        heading("discussion", "Discussion"), citedConclusion,
+        heading("discussion", "Discussion"), citedConclusion, fieldwork,
         heading("limits", "Limitations"), paragraph("Observations were limited to households that responded to the survey."),
       ] };
       const response = await request(api, { document, version, operationId: randomUUID(), origin: "autosave" }, "PATCH");
@@ -585,7 +625,7 @@ test("preview email codes open the workspace and authenticate citation and datas
     const ready = await preview(revised);
     assert.equal(ready.readiness.eligible, true, JSON.stringify(ready.readiness));
     assert.equal(ready.version, revised);
-    assert.equal(ready.referenceCount, 1);
+    assert.equal(ready.referenceCount, 2);
     assert.equal(ready.pdfAvailable, true);
     assert.equal((await request(`${api}/export?version=${revised}&format=docx&ready=1&preview=${blocked.fingerprint}`)).status, 409);
     const download = await request(`${api}/export?version=${revised}&format=readiness&ready=1&preview=${ready.fingerprint}`);
@@ -610,17 +650,23 @@ test("preview email codes open the workspace and authenticate citation and datas
     assert.ok(Buffer.from(docx["docProps/core.xml"]).toString("utf8").includes(`<cp:revision>${revised + 1}</cp:revision>`));
     assert.match(xml, /w:anchor="PenPalRef1"/);
     assert.match(xml, /w:name="PenPalRef1"/);
+    assert.match(xml, /w:anchor="PenPalRef2"/);
+    assert.match(xml, /w:name="PenPalRef2"/);
     const pdf = await getDocumentProxy(new Uint8Array(exports.get("pdf")));
     try {
       const { info } = await pdf.getMetadata();
       assert.ok(info.Subject.endsWith(`Revision ${revised + 1}`));
       assert.ok(await pdf.getDestination("PenPalRef1"));
+      assert.ok(await pdf.getDestination("PenPalRef2"));
       const pages = await Promise.all(Array.from({ length: pdf.numPages }, (_, index) => pdf.getPage(index + 1)));
       const annotations = await Promise.all(pages.map((page) => page.getAnnotations()));
       assert.ok(annotations.flat().some(({ dest }) => dest === "PenPalRef1"));
       const { text } = await extractText(pdf, { mergePages: true });
       for (const contents of [xml, text.replace(/\s+/g, " ")]) {
-        for (const phrase of [correction, "(Example, 2024)", sourceTitle, doi]) assert.ok(contents.includes(phrase), `Export includes ${phrase}`);
+        for (const phrase of [correction, "(Example, 2024a)", "(Example, 2024b)", sourceTitle,
+          "Article e00482", doi, partner.title, partner.doi, "Article e01833"]) assert.ok(contents.includes(phrase), `Export includes ${phrase}`);
+        assert.ok(contents.includes("Example, A. (2024a). " + sourceTitle));
+        assert.ok(contents.includes("Example, A. (2024b). " + partner.title));
         assert.ok(!contents.includes(overstatement));
       }
     } finally { await pdf.loadingTask.destroy(); }

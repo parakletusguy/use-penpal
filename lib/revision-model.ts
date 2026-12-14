@@ -1,7 +1,7 @@
 import { z } from "zod";
-import type { CitationOption } from "./citations";
+import { citationLabels, type CitationOption } from "./citation-labels.ts";
 import { tablePlainText } from "./manuscript-table.ts";
-import { citationStyleSchema, draftSchema, draftVersionSchema, type CitationStyle, type Draft } from "./workflow.ts";
+import { citationStyleSchema, citedSourceIds, draftSchema, draftVersionSchema, type CitationStyle, type Draft } from "./workflow.ts";
 
 export type RevisionOrigin = "initial" | "manual" | "autosave" | "restored";
 export type RevisionSummary = {
@@ -32,7 +32,8 @@ export const localDraftSchema = z.strictObject({
 }).refine(({ baseVersion, pending }) => !pending || pending.version === baseVersion);
 export type LocalDraft = z.infer<typeof localDraftSchema>;
 
-export function revisionLines(document: Draft, citations: ReadonlyMap<string, CitationOption>) {
+export function revisionLines(document: Draft, catalog: CitationOption[]) {
+  const citations = new Map(citationLabels(catalog, citedSourceIds(document)).map((option) => [option.id, option]));
   return document.content.flatMap((block) => {
     if (block.type === "sectionHeading") return [block.attrs.title];
     if (block.type === "manuscriptTable") return [tablePlainText(block.attrs)];

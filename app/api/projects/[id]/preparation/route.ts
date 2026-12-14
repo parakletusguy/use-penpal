@@ -31,10 +31,7 @@ export async function GET(request: Request, { params }: Context) {
     const document = withPathwayOutline(parsed.data, project.pathway, project.mode);
     if (profile.profile.dataStage === "collected" || profile.profile.dataStage === "analysed") {
       const sources = await listCitedSources(session, id, citedSourceIds(document));
-      for (const source of sources) {
-        const [citation] = formatCitations([source], project.citation_style);
-        if (citation) citationOptions.set(citation.id, citation);
-      }
+      for (const citation of formatCitations(sources, project.citation_style)) citationOptions.set(citation.id, citation);
     }
     return reply(collectPreparationContext(document, project.draft_version, profile, citationOptions));
   } catch {
