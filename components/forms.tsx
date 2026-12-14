@@ -1,12 +1,28 @@
 "use client";
 
 import { useActionState, useId, useState } from "react";
+import { useFormStatus } from "react-dom";
 import { ArrowRight, BookOpen, ChevronDown, FileText, FolderOpen, GraduationCap, LockKeyhole, ScrollText } from "lucide-react";
 import { signIn, submitProject } from "@/app/actions";
 import { emailCodeError, emailCodeHint, emailCodePattern } from "@/lib/email-code";
 import { defaultCitationStyle, pathways, type CitationStyle, type StudyMode, type StudyPathway } from "@/lib/workflow";
 import { pathwayOutline, templatesFor, type OutlineTemplate } from "@/lib/outline";
 import { CitationStyleSelect } from "@/components/primitives";
+
+function EmailActions() {
+  const { pending, data } = useFormStatus();
+  const resuming = data?.get("intent") === "use-code";
+  return (
+    <div className="email-actions">
+      <button className="button primary" type="submit" disabled={pending}>
+        {pending && !resuming ? "Sending code…" : "Send sign-in code"}<ArrowRight size={18} aria-hidden="true" />
+      </button>
+      <button className="button secondary" type="submit" name="intent" value="use-code" disabled={pending}>
+        {pending && resuming ? "Opening code entry…" : "I already have a code"}
+      </button>
+    </div>
+  );
+}
 
 export function SignInForm() {
   const [state, submit, pending] = useActionState(signIn, null);
@@ -47,9 +63,7 @@ export function SignInForm() {
         <input name="email" type="email" inputMode="email" autoComplete="email" required />
       </label>
       <p className={state ? "notice warning" : "sr-only"} role="status" aria-atomic="true">{state?.message}</p>
-      <button className="button primary" type="submit" disabled={pending}>
-        {pending ? "Sending code…" : "Send sign-in code"}<ArrowRight size={18} aria-hidden="true" />
-      </button>
+      <EmailActions />
     </form>
   );
 }
