@@ -113,6 +113,23 @@ function createCitationPresentation(options: Record<CitationStyle, Map<string, C
 
 type SaveState = "saved" | "changed" | "saving" | "offline" | "failed" | "conflict";
 
+function DraftNotice({ message }: { message: string }) {
+  const [announcement, setAnnouncement] = useState("");
+  useEffect(() => {
+    // The page behind a modal is inert. Let the dialog close and focus return
+    // before publishing the result to the screen reader.
+    const timer = window.setTimeout(() => setAnnouncement(message), 250);
+    return () => window.clearTimeout(timer);
+  }, [message]);
+
+  return (
+    <>
+      {message && <p className="notice" aria-hidden="true">{message}</p>}
+      <p className="sr-only" role="status" aria-atomic="true">{announcement}</p>
+    </>
+  );
+}
+
 export function Writing({ id, ownerId, title, document, version, initialCitationStyle = defaultCitationStyle, citationOptions, auditSources,
   profileTopic, profileReviews, requestedSection, requestedParagraph, requestedAudit, suggestionsAvailable, abstractSourceIds }: {
   id: string; ownerId: string; title: string; document: Draft; version: number;
@@ -358,12 +375,13 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
   }
 
   function openPicker() {
-    if (!editor) return;
+    if (!editor || busy.current) return;
     if (editor.state.selection.$from.parent.type.name !== "paragraph") {
       setMessage("Choose a paragraph or use Write here before inserting a citation.");
       return;
     }
     cursor.current = editor.state.selection.to;
+    setDraftNotice("");
     setFilter("");
     setPicker(true);
   }
@@ -506,7 +524,8 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
   }
 
   function insertCitation() {
-    if (!editor || !options.has(chosen)) return;
+    const citation = options.get(chosen);
+    if (!editor || !citation) return;
     let position = cursor.current ?? editor.state.selection.to;
     const lookBehind = (to: number) => editor.state.doc.textBetween(Math.max(0, to - 1), to, "", " ");
     if (/[.!?]/.test(lookBehind(position))) position -= 1;
@@ -515,6 +534,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
     content.push({ type: "citation", attrs: { sourceId: chosen } });
     if (!editor.commands.insertContentAt(position, content)) return;
     setPicker(false);
+    setDraftNotice(`Inserted citation ${citation.inline}.`);
     void saveDraft();
   }
 
@@ -596,7 +616,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
         </span>
       </p>
       {message && <p className="notice warning" role="alert">{message}</p>}
-      {draftNotice && <p className="notice" role="status">{draftNotice}</p>}
+      <DraftNotice message={draftNotice} />
       {status === "offline" && <p className="notice warning" role="status">
         {localStored ? "Your unsaved edits are kept in this tab. PenPal will retry when you reconnect."
           : "Your unsaved edits are still in the editor. Keep this tab open and retry when you reconnect."}
@@ -618,7 +638,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
               onClick={() => editor?.chain().focus().toggleBold().run()}><Bold size={19} aria-hidden="true" /></button>
             <button className="icon-button" type="button" aria-label="Italic" aria-pressed={formatting?.italic ?? false} disabled={!editor}
               onClick={() => editor?.chain().focus().toggleItalic().run()}><Italic size={19} aria-hidden="true" /></button>
-            <button className="button mint" type="button" disabled={!editor || status === "saving"} onClick={openPicker}>
+            <button className="button mint" type="button" disabled={!editor} aria-disabled={status === "saving"} onClick={openPicker}>
               <Quote size={18} aria-hidden="true" />Insert citation
             </button>
             <button className="button secondary" type="button" disabled={!editor || status === "saving"} onClick={openTable}>

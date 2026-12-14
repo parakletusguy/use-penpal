@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { useActionState, useId, useState } from "react";
 import { ArrowRight, BookOpen, ChevronDown, FileText, FolderOpen, GraduationCap, LockKeyhole, ScrollText } from "lucide-react";
 import { signIn, submitProject } from "@/app/actions";
 import { defaultCitationStyle, pathways, type CitationStyle, type StudyMode, type StudyPathway } from "@/lib/workflow";
@@ -9,6 +9,7 @@ import { CitationStyleSelect } from "@/components/primitives";
 
 export function SignInForm() {
   const [state, submit, pending] = useActionState(signIn, null);
+  const messageId = useId();
   if (state?.step === "code") {
     return (
       <form key="code" className="form-stack" action={submit}>
@@ -16,9 +17,9 @@ export function SignInForm() {
         <p>Signing in as <strong>{state.email}</strong></p>
         <label className="field">Verification code
           <input name="code" type="text" inputMode="numeric" autoComplete="one-time-code"
-            pattern="[0-9]{6}" maxLength={6} required autoFocus />
+            pattern="[0-9]{6}" maxLength={6} aria-describedby={messageId} required autoFocus />
         </label>
-        <p className={state.success ? "notice success" : "notice warning"} role="status">{state.message}</p>
+        <p id={messageId} className={state.success ? "notice success" : "notice warning"} role="status" aria-atomic="true">{state.message}</p>
         <button className="button primary" type="submit" name="intent" value="verify" disabled={pending}>
           Sign in<ArrowRight size={18} aria-hidden="true" />
         </button>
@@ -39,7 +40,7 @@ export function SignInForm() {
       <label className="field">Email address
         <input name="email" type="email" inputMode="email" autoComplete="email" required />
       </label>
-      {state && <p className="notice warning" role="status">{state.message}</p>}
+      <p className={state ? "notice warning" : "sr-only"} role="status" aria-atomic="true">{state?.message}</p>
       <button className="button primary" type="submit" disabled={pending}>
         {pending ? "Sending code…" : "Send sign-in code"}<ArrowRight size={18} aria-hidden="true" />
       </button>
