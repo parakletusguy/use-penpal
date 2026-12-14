@@ -127,3 +127,4 @@ fi
 PENPAL_TEST_AUTH_ORIGIN="http://$(compose port auth 9999)" \
 PENPAL_TEST_INBOX_ORIGIN="http://$(compose port inbox 8025)" \
   node --test tests/email-code-delivery.integration.mjs
+apply_sql tests/fixtures/supabase-auth/verify-deletion.sql
