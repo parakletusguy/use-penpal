@@ -55,7 +55,9 @@ export async function verifyPrivacyLifecycle({
   assert.equal(data.account, null);
   assert.deepEqual(data.projects.map(({ project }) => project.id), [id]);
   const [record] = data.projects;
-  assert.ok(record.sources.some((item) => item.id === source.id && item.doi === source.doi));
+  const exportedSource = record.sources.find((item) => item.id === source.id);
+  assert.equal(exportedSource.verification, "verified");
+  assert.equal(exportedSource.record.doi, source.doi);
   assert.ok(record.evidencePassages.some((item) => item.body === evidenceQuote));
   assert.ok(record.claimAssessments.some((item) => item.status === "supported"));
   assert.ok(record.analysisRuns.some((run) => run.id === analysis.runId && run.result.metrics.mean === 2));
@@ -98,7 +100,8 @@ export async function verifyPrivacyLifecycle({
   const send = { action: "send-code" };
   assert.equal((await anonymous.request(remove, send)).status, 401);
   await delay(1100);
-  assert.equal((await request(remove, send)).status, 200);
+  const sent = await request(remove, send);
+  assert.equal(sent.status, 200, sent.html);
   const message = await readCodeEmail();
   assert.match(message, /Your PenPal sign-in code/);
   const code = message.match(/>(\d{6})<\/span>/)?.[1];
@@ -110,7 +113,8 @@ export async function verifyPrivacyLifecycle({
   assert.equal((await request(remove, { ...confirm, code: wrongCode })).status, 400);
   assert.equal((await anonymous.request(remove, { action: "read", receipt })).status, 404);
   assert.equal(deletion.attempts, 0);
-  assert.equal((await request(remove, confirm)).status, 202);
+  const accepted = await request(remove, confirm);
+  assert.equal(accepted.status, 202, accepted.html);
   assert.equal((await request(accountPath)).status, 401);
   const read = async () => {
     const response = await anonymous.request(remove, { action: "read", receipt });
