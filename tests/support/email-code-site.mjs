@@ -22,11 +22,15 @@ export async function startEmailCodeSite(t, auth, { appUrl, publishableKey = "fi
   process.env.NEXT_PUBLIC_SUPABASE_URL = await listen(t, auth);
   process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = publishableKey;
   process.env.NODE_ENV = "production";
-  const app = next({ dev: false });
+  // Hydrated server actions fetch their redirect target on the listening
+  // origin. Keep that request on this fixture's ephemeral loopback port.
+  const server = createServer();
+  const origin = await listen(t, server);
+  const app = next({ dev: false, hostname: "127.0.0.1", port: server.address().port });
   t.after(() => app.close());
-  const origin = await listen(t, createServer(app.getRequestHandler()));
   process.env.APP_URL = appUrl ?? origin;
   await app.prepare();
+  server.on("request", app.getRequestHandler());
 
   const newClient = () => createSiteClient(origin);
   return { ...newClient(), newClient };
