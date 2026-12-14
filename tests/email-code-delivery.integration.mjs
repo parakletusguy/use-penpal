@@ -229,7 +229,9 @@ test("preview email codes open the workspace and authenticate citation and datas
   }
   assert.equal(previewOrigin, "https://preview.penpal.example.test");
   process.env.PENPAL_ACCOUNT_DELETION_ENABLED = "1";
-  process.env.SUPABASE_SECRET_KEY = fixtureRoleKey("service_role");
+  // Start with the benchmark's sign-in configuration. Only project writes
+  // and later workflows should depend on a server-only Supabase key.
+  delete process.env.SUPABASE_SECRET_KEY;
   process.env.OPENAI_API_KEY = "ci-claim-response-fixture";
   let userAuthorization;
   const deletion = { ownerId: null, attempts: 0 };
@@ -242,8 +244,11 @@ test("preview email codes open the workspace and authenticate citation and datas
   const seen = new Set();
 
   async function signIn(address, heading, client = site) {
-    const { clearSession, request, submit } = client;
-    clearSession();
+    client.clearSession();
+    await enterCode(address, heading, client);
+  }
+
+  async function enterCode(address, heading, { request, submit }) {
     assert.equal((await request("/app")).location, "/login");
     const page = await submit(await request("/login"), { email: address });
     assert.equal(page.status, 200);
@@ -263,10 +268,30 @@ test("preview email codes open the workspace and authenticate citation and datas
     }
   }
 
-  for (const heading of ["Confirm your PenPal email address", "Your PenPal sign-in code"]) {
-    await signIn(email, heading);
-    await delay(1100);
+  async function confirmedIdentity() {
+    assert.ok(userAuthorization, "The workspace requested the authenticated user");
+    const response = await fetch(authOrigin + "/user", { headers: { Authorization: userAuthorization } });
+    assert.equal(response.status, 200);
+    const { id, email: address, email_confirmed_at } = await response.json();
+    assert.equal(address, email);
+    assert.ok(id && email_confirmed_at, "Auth confirmed the expected fixture account");
+    return id;
   }
+
+  await t.test("registration, sign-out and returning sign-in use one confirmed account without a server key", async () => {
+    assert.ok(!process.env.SUPABASE_SECRET_KEY);
+    await enterCode(email, "Confirm your PenPal email address", site);
+    const account = await confirmedIdentity();
+    const firstSession = userAuthorization;
+    assert.equal((await request("/app/new")).status, 200);
+    await site.signOut();
+    userAuthorization = undefined;
+    await delay(1100);
+    await enterCode(email, "Your PenPal sign-in code", site);
+    assert.equal(await confirmedIdentity(), account);
+    assert.ok(userAuthorization !== firstSession, "The returning researcher has a fresh session");
+  });
+  await delay(1100);
 
   for (const [recipient, heading] of [[email, "Existing sign-in link"],
     ["new-researcher@penpal.example.test", "Existing confirmation link"]]) {
@@ -287,6 +312,7 @@ test("preview email codes open the workspace and authenticate citation and datas
   }
 
   const projectTitle = "Household flood protection capstone";
+  process.env.SUPABASE_SECRET_KEY = fixtureRoleKey("service_role");
   const id = await createResearchProject(site, projectTitle);
   const projectPath = `/app/projects/${id}`;
   assert.ok((await request(projectPath)).html.includes(projectTitle));

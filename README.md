@@ -154,7 +154,9 @@ The include streams requests and responses without proxy buffering and disables 
 
 ## Email sign-in setup
 
-In the Supabase project used by the email-code build, enable the Email provider and configure the two templates in **Authentication → Emails**.
+In the Supabase project used by the email-code build, open **Authentication → Sign In / Providers → Email**. Enable email OTP and set **Email OTP length** to **6**. Save and reopen the panel to confirm the length. This is separate from the minimum password length. An eight-digit token will fail verification even when the email template says “six digits”.
+
+For a dedicated benchmark project, enable email confirmation, use the benchmark origin as the Site URL and allow its exact `/auth/callback` address. Configure the dedicated SMTP sender before editing **Authentication → Emails**. Use the following code-only templates for both types of email.
 
 | Supabase template | Subject | HTML body |
 | --- | --- | --- |
