@@ -93,9 +93,9 @@ export function Literature({ projectId, title, initialSources, initialSource, in
   const selectedSaved = selected ? saved.find((source) =>
     ("id" in selected && selected.id === source.id) || sameSource(source, selected)) : undefined;
 
-  function startSearch() {
+  function startSearch(search: SearchInput = input) {
     if (!canStart) return;
-    const term = query.trim();
+    const term = search.query.trim();
     if (term.length < 2 || term.length > 220) {
       setValidation("Enter 2–220 characters to search.");
       return;
@@ -104,7 +104,10 @@ export function Literature({ projectId, title, initialSources, initialSource, in
     setEttaOpen(false);
     setSelected(null);
     setTab("find");
-    discovery.start({ ...input, query: term });
+    if (search.includeCrossref !== input.includeCrossref) {
+      discovery.edit({ includeCrossref: search.includeCrossref });
+    }
+    discovery.start({ ...search, query: term });
   }
 
   function editSearch(changes: Partial<SearchInput>) {
@@ -236,7 +239,7 @@ export function Literature({ projectId, title, initialSources, initialSource, in
       <p className="scope"><strong>Search scope</strong><span>{title}</span></p>
       <p className="etta-query">{query.trim() || "Enter your topic in the search field."}</p>
       <p className="etta-note">Etta sends these search terms to OpenAlex. You can also include Crossref in Discover.</p>
-      <button className="button secondary" type="button" onClick={startSearch} disabled={!canStart}><Search size={17} aria-hidden="true" />Run search</button>
+      <button className="button secondary" type="button" onClick={() => startSearch()} disabled={!canStart}><Search size={17} aria-hidden="true" />Run search</button>
     </>
   );
   const sourceList = tab === "saved" ? saved : lastSuccess?.results;
@@ -245,6 +248,9 @@ export function Literature({ projectId, title, initialSources, initialSource, in
     (!job || job.status === "succeeded"));
   const searchInProgress = starting || retrying || pending;
   const quotaExhausted = job?.errorCode === "discovery_quota_exhausted";
+  const searchWithCrossref = { ...input, includeCrossref: true };
+  const canSearchWithCrossref = canStart && job?.errorCode === "discovery_provider_unavailable" &&
+    job.coverage?.openalex === "unavailable" && !searchesCrossref(job.input) && searchesCrossref(searchWithCrossref);
   const coverage = lastSuccess?.coverage;
   const coverageLimited = coverage?.openalex === "unavailable" || coverage?.crossref === "unavailable";
 
@@ -333,6 +339,12 @@ export function Literature({ projectId, title, initialSources, initialSource, in
                   {quotaExhausted ? <p>The search limit resets at midnight UTC. You can still use your saved sources.</p> : job.retryable
                     ? <button className="button secondary" type="button" onClick={discovery.retry}>Retry search</button>
                     : <p>All three attempts were used. Start a new search when you’re ready.</p>}
+                  {canSearchWithCrossref && <>
+                    <p>You can also send your current search terms to Crossref.</p>
+                    <button className="button secondary" type="button" onClick={() => startSearch(searchWithCrossref)}>
+                      Search with OpenAlex and Crossref
+                    </button>
+                  </>}
                 </div>
               )}
             </>
