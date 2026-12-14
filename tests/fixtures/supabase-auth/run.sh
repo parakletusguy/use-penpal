@@ -123,6 +123,7 @@ CONFIG
   export PENPAL_ANALYSIS_WORKER_URL="$proxy_origin/v1/run"
   export PENPAL_UPLOAD_SCANNER_URL="$proxy_origin/v1/scan"
   export NODE_EXTRA_CA_CERTS="$fixture/workers.crt"
+  node workers/verify-hosted-workers.mjs
 fi
 PENPAL_TEST_AUTH_ORIGIN="http://$(compose port auth 9999)" \
 PENPAL_TEST_INBOX_ORIGIN="http://$(compose port inbox 8025)" \

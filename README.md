@@ -152,6 +152,8 @@ server {
 
 The include streams requests and responses without proxy buffering and disables access logging on this virtual host. Only `/v1/run` and `/v1/scan` are routed. Check the configuration with `nginx -t` before reloading Nginx. Set the Vercel worker URLs to those exact HTTPS paths on the worker hostname. Verify a clean synthetic upload and an analysis run from the preview before using researcher data. CI exercises this same include with temporary certificates, a packaged scanner, and the isolated analysis runner. [Nginx proxy directives](https://nginx.org/en/docs/http/ngx_http_proxy_module.html)
 
+Before enabling uploads and analysis in the benchmark, run `node workers/verify-hosted-workers.mjs` from a trusted shell with the benchmark's worker URLs, tokens, and expected runner SHA-256 loaded as environment variables. The check requires HTTPS, verifies both endpoints reject requests without a token, and sends only a fixed text fixture and three synthetic numeric rows. It checks the scanner's file digest and the analysis worker's runner digest, submitted job and expected mean. A passing check covers the gateways. Follow it with a signed-in benchmark upload, analysis run and download from the deployed app.
+
 ## Email sign-in setup
 
 In the Supabase project used by the email-code build, open **Authentication → Sign In / Providers → Email**. Enable email OTP and set **Email OTP length** to **6**. Save and reopen the panel to confirm the length. This is separate from the minimum password length. An eight-digit token will fail verification even when the email template says “six digits”.
