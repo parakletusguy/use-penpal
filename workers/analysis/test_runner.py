@@ -4,7 +4,9 @@ import math
 import subprocess
 import sys
 import unittest
+from fractions import Fraction
 from pathlib import Path
+from random import Random
 
 from runner import BadInput, execute, json_bytes
 
@@ -131,6 +133,65 @@ class RunnerTests(unittest.TestCase):
             blocked = run("linear-regression", ["number", "number"], rows)
             self.assertEqual(blocked["blockedReason"]["code"], "unreliable-numerics")
             self.assertEqual(blocked["metrics"], {})
+
+    def test_against_rational_reference_calculations(self):
+        # Keep the reference arithmetic independent of the NumPy and SciPy implementations.
+        # All base observations are integers and all scale factors are powers of two.
+        def mean(values):
+            return Fraction(sum(values), len(values))
+
+        def squares(values):
+            average = mean(values)
+            return sum((value - average)**2 for value in values)
+
+        def variance(values):
+            return squares(values) / (len(values) - 1)
+
+        def check(procedure, kinds, rows, expected, **parameters):
+            result = run(procedure, kinds, rows, **parameters)
+            self.assertEqual(result["status"], "completed")
+            for key, value in expected.items():
+                with self.subTest(procedure=procedure, metric=key):
+                    self.assert_close(result["metrics"][key], value, absolute=0 if value else 1e-12)
+
+        rng = Random(312941)
+        for case in range(12):
+            n = rng.randint(7, 30)
+            a = [rng.randrange(-50, 55) for _ in range(n)]
+            b = [rng.randrange(-21, 79) for _ in range(n)]
+            c = [rng.randrange(-10, 45) for _ in range(n + 3)]
+            differences = [u - v for u, v in zip(a, b, strict=True)]
+            cross = sum((u - mean(a)) * (v - mean(b)) for u, v in zip(a, b, strict=True))
+            slope = cross / squares(a)
+            intercept = mean(b) - slope * mean(a)
+            noise = sum((v - slope * u - intercept)**2 for u, v in zip(a, b, strict=True)) / (n - 2)
+            g, h = variance(a) / n, variance(c) / len(c)
+            welch_df = (g + h)**2 / (g*g / (n - 1) + h*h / (len(c) - 1))
+            for power in (0, -610, -298, 298):
+                with self.subTest(case=case, power=power):
+                    factor = math.ldexp(1.0, power)
+                    offset = 2**(30 if power == 298 else 39) if case % 2 else 0
+                    x = [(u + offset) * factor for u in a]
+                    y = [v * factor for v in b]
+                    z = [(u + offset) * factor for u in c]
+                    pair = ["number", "number"]
+                    rows = [[u, v] for u, v in zip(x, y, strict=True)]
+                    check("descriptive", ["number"], [[u] for u in x],
+                          {"mean": float(mean(a) + offset) * factor, "sd": math.sqrt(variance(a)) * factor})
+                    check("one-sample-t", ["number"], [[u] for u in x],
+                          {"t": float(mean(a) - 3) / math.sqrt(variance(a) / n),
+                           "meanDifference": float(mean(a) - 3) * factor}, nullMean=(offset + 3) * factor)
+                    check("paired-t", pair, [[u * factor, v] for u, v in zip(a, y, strict=True)],
+                          {"t": float(mean(differences)) / math.sqrt(variance(differences) / n),
+                           "meanDifference": float(mean(differences)) * factor})
+                    check("welch", ["number", "text"], [[u, "A"] for u in x] + [[v, "B"] for v in z],
+                          {"t": float(mean(a) - mean(c)) / math.sqrt(g + h), "degreesOfFreedom": float(welch_df),
+                           "meanDifference": float(mean(a) - mean(c)) * factor}, groups=["A", "B"])
+                    check("pearson", pair, rows, {"r": float(cross) / math.sqrt(squares(a) * squares(b))})
+                    check("linear-regression", pair, rows,
+                          {"slope": float(slope), "intercept": float(intercept - slope * offset) * factor,
+                           "residualSD": math.sqrt(noise) * factor, "slopeSE": math.sqrt(noise / squares(a)),
+                           "rSquared": float(cross**2 / (squares(a) * squares(b)))})
 
     def test_pearson_and_degenerate_inputs(self):
         result = run("pearson", ["number", "number"], [[1, 1], [2, 3], [3, 2], [4, 4]])

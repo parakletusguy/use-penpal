@@ -132,12 +132,12 @@ async function createResearchProject(client, title, { pathway = "undergraduate",
   return id;
 }
 
-async function verifyAnalysisRun({ request }, projectApi, dataset, csv) {
+async function verifyAnalysisRun({ request }, projectApi, dataset, csv, { parameters, columns, rows, verifyMetrics }) {
   const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
   assert.equal(dataset.sha256, sha256(csv));
 
   const analysisPath = `${projectApi}/datasets/${dataset.id}/analysis`;
-  const settings = { id: randomUUID(), revision: 0, parameters: { procedure: "descriptive", variables: [1] } };
+  const settings = { id: randomUUID(), revision: 0, parameters };
   const started = await request(analysisPath, settings);
   assert.equal(started.status, 202, started.html);
   assert.equal(JSON.parse(started.html).id, settings.id);
@@ -154,9 +154,9 @@ async function verifyAnalysisRun({ request }, projectApi, dataset, csv) {
   } while (Date.now() < deadline);
   assert.equal(run.status, "completed", "Expected a saved worker result: " + JSON.stringify(run));
   assert.deepEqual(run.result.counts, {
-    totalRows: 3, usedRows: 3, missingRows: 0, invalidRows: 0, otherGroupRows: 0,
+    totalRows: rows.length, usedRows: rows.length, missingRows: 0, invalidRows: 0, otherGroupRows: 0,
   });
-  assert.equal(run.result.metrics.mean, 2);
+  verifyMetrics(run.result.metrics);
   assert.deepEqual(run.manifest.dataset, { id: dataset.id, revision: 0, sha256: dataset.sha256, parserVersion: dataset.parser_version });
   assert.equal(run.manifest.runnerSha256, process.env.PENPAL_ANALYSIS_RUNNER_SHA256);
   assert.equal(run.manifest.runnerVersion, "1.0.1");
@@ -166,8 +166,9 @@ async function verifyAnalysisRun({ request }, projectApi, dataset, csv) {
   const files = unzipSync(packageResponse.bytes);
   const job = JSON.parse(Buffer.from(files["job.json"]));
   const manifest = JSON.parse(Buffer.from(files["manifest.json"]));
-  assert.deepEqual(job.columns, [{ id: 1, name: "Measurement", type: "number" }]);
-  assert.deepEqual(job.rows, [[1], [2], [3]]);
+  assert.deepEqual(job.parameters, parameters);
+  assert.deepEqual(job.columns, columns);
+  assert.deepEqual(job.rows, rows);
   assert.equal(sha256(files["job.json"]), run.manifest.inputSha256);
   assert.equal(sha256(files["runner.py"]), run.manifest.runnerSha256);
   assert.deepEqual(JSON.parse(Buffer.from(files["results.json"])), run.result);
@@ -489,8 +490,36 @@ test("preview email codes open the workspace and authenticate citation and datas
 
   assert.ok(scannedDataset, "The scanner integration saved the dataset for analysis");
   assert.ok(confirmedPlan, "Confirm the current methods plan before running the synthetic analysis");
-  const analysis = await verifyAnalysisRun(site, projectApi, scannedDataset, Buffer.from(datasetCsv));
+  const analysis = await verifyAnalysisRun(site, projectApi, scannedDataset, Buffer.from(datasetCsv), {
+    parameters: { procedure: "descriptive", variables: [1] },
+    columns: [{ id: 1, name: "Measurement", type: "number" }],
+    rows: [[1], [2], [3]],
+    verifyMetrics: (metrics) => assert.equal(metrics.mean, 2),
+  });
   assert.equal((await site.newClient().request(analysis.runPath + "&download=package")).status, 401);
+
+  await t.test("Welch inference survives CSV import, small units, storage and exact job replay", async () => {
+    const csv = Buffer.from("Signal,Group,Notes\n2e-90,A,red\n4e-90,A,green\n6e-90,A,blue\n1e-90,B,red\n2e-90,B,green\n3e-90,B,blue\n");
+    const upload = await request(projectApi + "/datasets", csv, "POST", {
+      "Content-Type": "application/octet-stream", "x-penpal-file-name": "signal.csv",
+    });
+    assert.equal(upload.status, 201, upload.html);
+    const { dataset } = JSON.parse(upload.html);
+    const comparison = await verifyAnalysisRun(site, projectApi, dataset, csv, {
+      parameters: { procedure: "welch", variables: [1, 2], groups: ["A", "B"] },
+      columns: [{ id: 1, name: "Signal", type: "number" }, { id: 2, name: "Group", type: "text" }],
+      rows: [[2e-90, "A"], [4e-90, "A"], [6e-90, "A"], [1e-90, "B"], [2e-90, "B"], [3e-90, "B"]],
+      verifyMetrics(metrics) {
+        assert.ok(Math.abs(metrics.t - 2 / Math.sqrt(5 / 3)) < 1e-12);
+        assert.ok(Math.abs(metrics.degreesOfFreedom - 50 / 17) < 1e-12);
+        assert.ok(Math.abs(metrics.pValue - 0.220880840494096) < 1e-12);
+        assert.ok(Math.abs(metrics.meanDifference / 1e-90 - 2) < 1e-12);
+      },
+    });
+    const path = comparison.runPath + "&download=package";
+    assert.equal((await site.newClient().request(path)).status, 401);
+    protectedDownloads.push(path);
+  });
 
   await t.test("both verified-ready exports preserve the corrected revision and its linked reference", async () => {
     const manuscriptId = await createResearchProject(site, "Household protection and recovery study", { pathway: "paper", mode: "completed" });
