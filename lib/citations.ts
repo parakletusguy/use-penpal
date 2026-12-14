@@ -1,6 +1,14 @@
 import Cite from "citation-js";
 import { defaultCitationStyle, type CitationStyle, type SavedSource } from "./workflow.ts";
 
+// Extend the bundled Cite Them Right style's locator slot for journals that use
+// article numbers. Keep the original style, its attribution and page labels intact.
+const styles = Cite.plugins.config.get("@csl").styles;
+const pages = '<text macro="pages"/>';
+styles.add("penpal-harvard-article", styles.get("harvard1").replace(pages,
+  '<choose><if type="article-journal" variable="number" match="all">' +
+  '<text variable="number" prefix="Article "/></if><else>' + pages + '</else></choose>'));
+
 export type CitationOption = {
   id: string;
   title: string;
@@ -33,7 +41,9 @@ export function formatCitations(sources: SavedSource[], citationStyle = defaultC
     const reference = manual ? manualReference(source) : source.verification === "verified" ? source.reference : null;
     if (!reference) return [];
     const cite = new Cite({ id: source.id, ...reference });
-    const style = { format: "text", template: citationStyle, lang: "en-US" } as const;
+    const template = citationStyle === "harvard1" && reference.type === "article-journal" &&
+      "number" in reference && reference.number && !reference.page ? "penpal-harvard-article" : citationStyle;
+    const style = { format: "text", template, lang: "en-US" } as const;
     return [{
       id: source.id, title: reference.title, status: manual ? "user-supplied" : "verified",
       inline: cite.format("citation", style).trim(),

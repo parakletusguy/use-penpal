@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { formatCitationStyles, formatCitations } from "../lib/citations.ts";
-import { assessMetadata, mergeDiscoveryRecords, normalizeDoi, resolveDoi, searchCrossref, searchWorks, toDiscoveryRecord } from "../lib/providers.ts";
+import { assessMetadata, getWork, mergeDiscoveryRecords, normalizeDoi, resolveDoi, searchCrossref, searchWorks, toDiscoveryRecord } from "../lib/providers.ts";
 import { citedSourceIds, draftInput, manualSourceInput, projectInput, searchesCrossref, searchInput, sourceTextInput, type SavedSource } from "../lib/workflow.ts";
 
 const RETRIEVED = "2026-11-27T00:00:00.000Z";
@@ -188,6 +188,61 @@ test("only matching provider-backed metadata produces a citation option", () => 
   assert.match(option.bibliography, /10\.1596\/978-1-4648-1897-4/);
   assert.deepEqual(formatCitations([{ ...record, id: SOURCE_ID, verification: "conflict",
     reference: null, verifiedAt: null }]), []);
+});
+
+const article = {
+  DOI: "10.1234/fixture.hills", type: "journal-article", title: ["Measuring hills"],
+  author: [{ given: "Maya T.", family: "Perrin", suffix: "Jr." }],
+  published: { "date-parts": [[2025]] }, "container-title": ["Example River Journal"],
+  volume: "7", issue: "2", "article-number": "e00642",
+};
+const hills = { ...record, doi: article.DOI, title: article.title[0], authors: ["Maya T. Perrin"], year: 2025 };
+
+test("a work lookup never substitutes a different OpenAlex result", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => Response.json(raw));
+  assert.equal((await getWork("W123"))?.workId, "W123");
+  assert.equal(await getWork("W456"), null);
+});
+
+test("author comparison accepts initials and reversed names but blocks contradictory names in publication order", () => {
+  for (const name of ["M. Perrin", "Perrin, Maya", "M. T. Perrin Jr.", "Perrin, M. T.", "Maya Thomas Perrin"]) {
+    assert.equal(assessMetadata({ ...hills, authors: [name] }, article).status, "verified", name);
+  }
+  for (const name of ["Miles Perrin", "Sam Perrin", "J. Perrin", "Maya R. Perrin", "Maya Perrin Sr."]) {
+    assert.deepEqual(assessMetadata({ ...hills, authors: [name] }, article), { status: "conflict", reference: null }, name);
+  }
+  const coauthors = { ...article, author: [...article.author, { name: "Hill Research Group" }, { family: "Osei", given: "Abena" }] };
+  assert.equal(assessMetadata({ ...hills, authors: ["M. Perrin", "Hill Research Group", "A. Osei"] }, coauthors).status, "verified");
+  assert.equal(assessMetadata({ ...hills, authors: ["M. Perrin", "A. Osei", "Hill Research Group"] }, coauthors).status, "conflict");
+});
+
+test("empty normalized titles and incomplete author metadata cannot verify a citation", () => {
+  assert.equal(assessMetadata({ ...hills, title: "!!!" }, { ...article, title: ["???"] }).status, "unresolved");
+  assert.equal(assessMetadata(hills, { ...article, author: [{}, ...article.author] }).status, "unresolved");
+  const incomplete = toDiscoveryRecord({ ...raw, authorships: [{}, ...raw.authorships] }, RETRIEVED)!;
+  assert.equal(assessMetadata(incomplete, crossref).status, "unresolved");
+  assert.equal(assessMetadata({ ...hills, authors: ["..."] }, { ...article, author: [{ name: "?" }] }).status, "unresolved");
+});
+
+test("APA and Harvard retain suffixes and article numbers without labelling them as page ranges", () => {
+  function render(fields: Record<string, string>) {
+    const { status, reference } = assessMetadata(hills, { ...article, ...fields });
+    assert.equal(status, "verified");
+    assert.equal(reference?.author[0].suffix, "Jr.");
+    return formatCitationStyles([{ ...hills, id: SOURCE_ID, verification: status, reference, verifiedAt: RETRIEVED }]);
+  }
+  for (const styles of [render({}), render({ page: "e00642" })]) {
+    for (const [option] of Object.values(styles)) {
+      assert.match(option.bibliography, /Perrin, .*Jr\./);
+      assert.match(option.bibliography, /7\(2\), Article e00642\./);
+      assert.equal(option.bibliography.split("e00642").length, 2);
+      assert.match(option.inline, /Perrin, 2025/);
+    }
+  }
+  for (const [option] of Object.values(render({ page: "38-46" }))) {
+    assert.match(option.bibliography, /38[–-]46/);
+    assert.doesNotMatch(option.bibliography, /Article e00642/);
+  }
 });
 
 test("manual references keep their provenance and format with or without optional metadata", () => {

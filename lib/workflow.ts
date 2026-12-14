@@ -228,6 +228,7 @@ type BibliographicMetadata = {
 
 export type DiscoveryRecord = BibliographicMetadata & {
   workId: string | null;
+  incompleteAuthors?: boolean;
   provider?: "crossref" | "manual";
   manualType?: ManualSourceInput["manualType"];
   doi: string | null;
@@ -240,7 +241,7 @@ export type ReferenceRecord = {
   type: string;
   title: string;
   DOI: string;
-  author: Array<{ family?: string; given?: string; literal?: string }>;
+  author: Array<{ family?: string; given?: string; suffix?: string; literal?: string }>;
   issued: { "date-parts": [[number]] };
   "container-title"?: string;
   publisher?: string;
