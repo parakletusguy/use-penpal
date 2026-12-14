@@ -172,7 +172,9 @@ go run supabase/templates/preview.go https://use-penpal-git-feat-email-cod-0118e
 
 Paste the generated bodies into their corresponding Supabase templates and keep the existing subjects. The exact preview callback gets a code. All other callbacks use the original body. Keep the original files to restore the previous templates if needed. Request a production sign-in email after saving and verify that its link still opens the workspace. [Supabase conditional email templates](https://supabase.com/docs/guides/auth/auth-email-templates)
 
-Verify delivery with a new test address and a confirmed test account. In each case, enter the six-digit code in PenPal, check that the workspace opens, and reload to verify the session persists. Supabase’s default SMTP only delivers to authorized project team addresses. A test address outside that set needs a configured SMTP provider. [Supabase passwordless email setup](https://supabase.com/docs/guides/auth/auth-email-passwordless) · [Supabase SMTP limits](https://supabase.com/docs/guides/auth/auth-smtp)
+Verify delivery with a new test address and a confirmed test account. In each case, enter the six-digit code in PenPal, check that the workspace opens, and reload to verify the session persists. For the returning account, try opening the login page in a second browser after requesting a code. Enter the same email address, select **I already have a code** and enter the original code. Check that no replacement email arrives and that only the second browser opens the workspace.
+
+Supabase’s default SMTP only delivers to authorized project team addresses. A test address outside that set needs a configured SMTP provider. [Supabase passwordless email setup](https://supabase.com/docs/guides/auth/auth-email-passwordless) · [Supabase SMTP limits](https://supabase.com/docs/guides/auth/auth-smtp)
 
 ## Verify
 

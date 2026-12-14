@@ -23,6 +23,10 @@ export async function signIn(state: SignInState, form: FormData): Promise<SignIn
   if (!email.success) return { step: "email", message: "Enter a valid email address." };
 
   const codeStep = { step: "code" as const, email: email.data };
+  if (intent === "use-code") {
+    // Reopen the form without replacing a code that is already in the inbox.
+    return { ...codeStep, message: "Enter the six-digit code from your latest PenPal email.", success: true };
+  }
   if (intent === "verify") {
     const token = String(form.get("code") ?? "").trim();
     const message = emailCodeError(token);

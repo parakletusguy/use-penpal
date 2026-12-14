@@ -246,9 +246,10 @@ test("preview email codes open the workspace and authenticate citation and datas
     await enterCode(address, heading, client);
   }
 
-  async function enterCode(address, heading, { request, submit }) {
+  async function enterCode(address, heading, { request, submit }, otherBrowser) {
     assert.equal((await request("/app")).location, "/login");
-    const page = await submit(await request("/login"), { email: address });
+    const sender = otherBrowser ?? { request, submit };
+    let page = await sender.submit(await sender.request("/login"), { email: address });
     assert.equal(page.status, 200);
     assert.ok(page.html.includes("one-time-code"), "PenPal offers the code field");
     const body = await readMessage(address, seen);
@@ -256,6 +257,11 @@ test("preview email codes open the workspace and authenticate citation and datas
     assert.ok(!/\bhref\s*=/i.test(body), "Preview email has no clickable sign-in link");
     const code = body.match(/>(\d{6})<\/span>/)?.[1];
     assert.ok(code, "Mailpit received a six-digit code from Supabase Auth");
+    if (otherBrowser) {
+      page = await submit(await request("/login"), { email: address, intent: "use-code" });
+      assert.ok(page.html.includes("from your latest PenPal email"), "Code entry can resume in another browser");
+      assert.equal((await request("/app")).location, "/login");
+    }
     const accepted = await submit(page, { email: address, intent: "verify", code });
     assert.equal(accepted.status, 303);
     assert.equal(accepted.location, "/app");
@@ -285,9 +291,11 @@ test("preview email codes open the workspace and authenticate citation and datas
     await site.signOut();
     userAuthorization = undefined;
     await delay(1100);
-    await enterCode(email, "Your PenPal sign-in code", site);
+    const otherBrowser = site.newClient();
+    await enterCode(email, "Your PenPal sign-in code", site, otherBrowser);
     assert.equal(await confirmedIdentity(), account);
     assert.ok(userAuthorization !== firstSession, "The returning researcher has a fresh session");
+    assert.equal((await otherBrowser.request("/app")).location, "/login", "Only the browser that entered the code signs in");
   });
   await delay(1100);
 

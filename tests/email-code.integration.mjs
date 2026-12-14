@@ -89,6 +89,18 @@ test("an accepted email code opens the protected workspace and persists on reloa
   assertCodeMessage(page.html, "Check your inbox for a six-digit sign-in code.");
   assert.equal(codeRequests, 1);
 
+  const reloaded = await request("/login");
+  const resume = reloaded.html.match(/<button\b([^>]*)>I already have a code<\/button>/)?.[1] ?? "";
+  assert.match(resume, /\bname="intent"/);
+  assert.match(resume, /\bvalue="use-code"/);
+  const invalidEmail = await submit(reloaded, { email: "invalid", intent: "use-code" });
+  assert.match(invalidEmail.html, /Enter a valid email address/);
+  page = await submit(invalidEmail, { email, intent: "use-code" });
+  assertCodeMessage(page.html, "Enter the six-digit code from your latest PenPal email.");
+  assert.equal(codeRequests, 1, "Opening a delivered code does not send a replacement");
+  assert.equal(verificationAttempts, 0);
+  assert.equal((await request("/app")).location, "/login");
+
   const field = page.html.match(/<input\b[^>]*\bname="code"[^>]*>/i)?.[0] ?? "";
   assert.match(field, /pattern="\[0-9\]\{6\}"/i);
   assert.doesNotMatch(field, /maxlength="6"/i, "Pasting a longer code must not silently verify its first six digits");
