@@ -217,7 +217,11 @@ export function Literature({ projectId, title, initialSources, initialSource, in
             </div>
           </aside>
         </div>
-        {selectedSaved && <p className="badge success saved-note" role="status"><Bookmark size={15} aria-hidden="true" />Saved to your project</p>}
+        <p className={selectedSaved ? "badge success saved-note" : "sr-only"} role="status" aria-atomic="true">
+          {selectedSaved && <><Bookmark size={15} aria-hidden="true" />Saved to your project
+            {selectedSaved.verification === "verified" && <span className="sr-only">. Bibliographic metadata verified.</span>}
+          </>}
+        </p>
         {duplicates && <Modal title="Review similar sources" onClose={() => { setDuplicates(null); setSourceError(""); }}>
           <DuplicateReviewDetails projectId={projectId} review={duplicates.details} saving={saving} error={sourceError}
             onBack={() => { setDuplicates(null); setSourceError(""); }}
@@ -350,13 +354,14 @@ export function Literature({ projectId, title, initialSources, initialSource, in
               {coverageLimited && <p>Results from the provider that responded are shown. Search again to check both providers.</p>}
             </div>
           )}
-          {sourceList?.length ? (
-            <>
-              <p className="result-count" aria-live="polite">
+          <p className={sourceList?.length ? "result-count" : "sr-only"} role="status" aria-atomic="true">
+            {sourceList?.length ? <>
                 {previousResults ? `Previous results · ${sourceList.length}` : `${sourceList.length} ${tab === "saved" ? "saved" : "found"}`}
                 {" "}{sourceList.length === 1 ? "source" : "sources"}
                 {tab === "find" && <> for <strong>{lastSuccess?.input.query}</strong>{resultScope && ` · ${resultScope}`}</>}
-              </p>
+            </> : tab === "find" && lastSuccess && showEmpty ? `No sources found for ${lastSuccess.input.query}.` : null}
+          </p>
+          {sourceList?.length ? (
               <ul>
                 {sourceList.map((source) => (
                   <li className="panel source-card" key={resultKey(source)}>
@@ -380,7 +385,6 @@ export function Literature({ projectId, title, initialSources, initialSource, in
                   </li>
                 ))}
               </ul>
-            </>
           ) : showEmpty && (
             <div className="panel empty-panel">
               <span className="tile-icon"><BookOpen size={23} aria-hidden="true" /></span>

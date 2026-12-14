@@ -16,6 +16,17 @@ const user = {
   created_at: "2026-01-01T00:00:00Z",
 };
 
+function assertCodeMessage(html, expected) {
+  const input = html.match(/<input\b[^>]*\bname="code"[^>]*>/i)?.[0];
+  const description = input?.match(/\baria-describedby="([^"]+)"/)?.[1];
+  assert.ok(description, "The verification field identifies its instructions");
+  const notice = [...html.matchAll(/<p\b([^>]*)>([^<]*)<\/p>/gi)]
+    .find(([, attributes]) => attributes.includes('id="' + description + '"'));
+  assert.match(notice?.[1] ?? "", /\brole="status"/);
+  assert.match(notice[1], /\baria-atomic="true"/);
+  assert.ok(notice[2].includes(expected), "The code field describes the current sign-in step");
+}
+
 function fixtureSession() {
   const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
   const header = encode({ alg: "HS256", typ: "JWT" });
@@ -62,16 +73,22 @@ test("an accepted email code opens the protected workspace and persists on reloa
   const { request, submit } = await startEmailCodeSite(t, auth);
 
   assert.equal((await request("/app")).location, "/login");
-  let page = await submit(await request("/login"), { email });
+  const login = await request("/login");
+  assert.match(login.html, /<p\b[^>]*role="status"[^>]*><\/p>/, "An empty live region precedes email errors");
+  const failed = await submit(login, { email: "unavailable@example.test" });
+  assert.match(failed.html, /<p\b[^>]*role="status"[^>]*>[^<]*send a sign-in code[^<]*<\/p>/);
+  let page = await submit(failed, { email });
   assert.equal(page.status, 200);
   assert.ok(/autocomplete="one-time-code"/i.test(page.html), "The code input supports OTP autofill");
+  assertCodeMessage(page.html, "Check your inbox for a six-digit sign-in code.");
   assert.equal(codeRequests, 1);
 
   page = await submit(page, { email, intent: "verify", code: "999999" });
-  assert.ok(page.html.includes("Check your latest email"), "A rejected code offers recovery");
+  assertCodeMessage(page.html, "Check your latest email");
   assert.equal((await request("/app")).location, "/login");
 
   page = await submit(page, { email, intent: "resend" });
+  assertCodeMessage(page.html, "Check your inbox for a six-digit sign-in code.");
   assert.equal(codeRequests, 2);
   const accepted = await submit(page, { email, intent: "verify", code });
   assert.equal(accepted.status, 303);
