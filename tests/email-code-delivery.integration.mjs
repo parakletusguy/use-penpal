@@ -159,6 +159,7 @@ async function verifyAnalysisRun({ request }, projectApi, dataset, csv) {
   assert.equal(run.result.metrics.mean, 2);
   assert.deepEqual(run.manifest.dataset, { id: dataset.id, revision: 0, sha256: dataset.sha256, parserVersion: dataset.parser_version });
   assert.equal(run.manifest.runnerSha256, process.env.PENPAL_ANALYSIS_RUNNER_SHA256);
+  assert.equal(run.manifest.runnerVersion, "1.0.1");
 
   const packageResponse = await request(runPath + "&download=package");
   assert.equal(packageResponse.status, 200);

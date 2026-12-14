@@ -72,6 +72,66 @@ class RunnerTests(unittest.TestCase):
             self.assert_close(result["metrics"]["meanDifference"], 2)
             self.assert_close((result["metrics"]["ciLower"] + result["metrics"]["ciUpper"]) / 2, 2)
 
+    def test_welch_preserves_inference_and_units_at_different_scales(self):
+        def compare(scale):
+            rows = [[value * scale, group] for group, sample in [("A", [2, 4, 6]), ("B", [1, 2, 3])] for value in sample]
+            return run("welch", ["number", "text"], rows, groups=["A", "B"])
+
+        reference = compare(1)["metrics"]
+        for scale in (1e-90, 1e90, 1e-180):
+            with self.subTest(scale=scale):
+                result = compare(scale)
+                self.assertEqual(result["status"], "completed")
+                metrics = result["metrics"]
+                self.assert_close(metrics["t"], 2 / math.sqrt(5 / 3))
+                self.assert_close(metrics["degreesOfFreedom"], 50 / 17)
+                self.assert_close(metrics["pValue"], 0.220880840494096)
+                for key in ("meanDifference", "ciLower", "ciUpper"):
+                    self.assert_close(metrics[key] / scale, reference[key])
+                self.assert_close(result["tables"][0]["rows"][0][2] / scale, 4)
+                self.assert_close(result["tables"][0]["rows"][1][2] / scale, 2)
+
+    def test_t_intervals_and_spread_preserve_original_units(self):
+        values = [0, 0, 0, 0, 1, 2, 3, 4, 5]
+        expected = run("one-sample-t", ["number"], [[n] for n in values], nullMean=0)["metrics"]
+        for offset, scale in [(1e12, 1), (-1e12, 1), (0, 1e-180)]:
+            rows = [[offset + n * scale] for n in values]
+            one = run("one-sample-t", ["number"], rows, nullMean=offset)
+            paired = run("paired-t", ["number", "number"], [[value, offset] for value, in rows])
+            for test in [one, paired]:
+                self.assertEqual(test["status"], "completed")
+                for key in ("t", "pValue", "degreesOfFreedom"):
+                    self.assert_close(test["metrics"][key], expected[key])
+                for key in ("meanDifference", "ciLower", "ciUpper"):
+                    self.assert_close(test["metrics"][key] / scale, expected[key])
+            self.assert_close(run("descriptive", ["number"], rows)["metrics"]["sd"] / scale, math.sqrt(30 / 8))
+
+    def test_regression_preserves_different_units_and_near_perfect_fit_uncertainty(self):
+        for sx, sy in [(1e-90, 1e-90), (1e90, 1e90), (1e-90, 1e90), (1e90, 1e-90)]:
+            rows = [[x * sx, y * sy] for x, y in [(1, 1), (2, 3), (3, 2), (4, 4)]]
+            result = run("linear-regression", ["number", "number"], rows)
+            self.assertEqual(result["status"], "completed")
+            self.assertEqual(result["chart"]["points"], rows)
+            metrics = result["metrics"]
+            self.assert_close(metrics["slope"] / (sy / sx), 0.8)
+            self.assert_close(metrics["intercept"] / sy, 0.5)
+            self.assert_close(metrics["slopeSE"] / (sy / sx), math.sqrt(0.18))
+            self.assert_close(metrics["residualSD"] / sy, math.sqrt(0.9))
+            self.assert_close(metrics["pValue"], 0.2)
+            self.assert_close(run("pearson", ["number", "number"], rows)["metrics"]["r"], 0.8)
+        # The residual vector is orthogonal to both the predictor and the intercept.
+        delta = 2**-30
+        rows = [[i, i + delta * error] for i, error in enumerate([1, -1, -1, 1])]
+        metrics = run("linear-regression", ["number", "number"], rows)["metrics"]
+        self.assert_close(metrics["slopeSE"] / delta, math.sqrt(2 / 5))
+        self.assertLess(metrics["ciLower"], 1)
+        self.assertGreater(metrics["ciUpper"], 1)
+        for sx, sy in [(1e90, 1e-260), (1e-270, 1e80)]:
+            rows = [[x * sx, y * sy] for x, y in [(1, 1), (2, 3), (3, 2), (4, 4)]]
+            blocked = run("linear-regression", ["number", "number"], rows)
+            self.assertEqual(blocked["blockedReason"]["code"], "unreliable-numerics")
+            self.assertEqual(blocked["metrics"], {})
+
     def test_pearson_and_degenerate_inputs(self):
         result = run("pearson", ["number", "number"], [[1, 1], [2, 3], [3, 2], [4, 4]])
         self.assertEqual(result["status"], "completed")

@@ -1,7 +1,7 @@
 import { after, NextResponse } from "next/server";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { analysisManifest, AnalysisArchiveConflict, buildAnalysisArchive, streamExport } from "@/lib/analysis-export";
+import { analysisManifest, AnalysisArchiveConflict, analysisRunnerFile, buildAnalysisArchive, streamExport } from "@/lib/analysis-export";
 import { encodeAnalysisJob, packAnalysisJob } from "@/lib/analysis-job";
 import { analysisRunInput } from "@/lib/analysis-run";
 import { beginAnalysis, executeAnalysis, listAnalysisRuns, readAnalysisRun, type AnalysisScope } from "@/lib/analysis-run-store";
@@ -49,11 +49,11 @@ export async function GET(request: Request, context: Context) {
     }
     if (query.get("download") === "package") {
       if (!run.manifest || !run.result) return missing();
-      if (run.manifest.runnerVersion !== "1.0.0") return reply({ error: "The Python script for this runner version is unavailable." }, 409);
+      const runnerFile = analysisRunnerFile(run.manifest.runnerVersion);
       const source = await readDatasetForAnalysis(scope, run.dataset_revision);
       if (!source) return missing();
       const [runner, requirements] = await Promise.all([
-        readFile(join(process.cwd(), "workers", "analysis", "runner.py")),
+        readFile(join(process.cwd(), "workers", "analysis", runnerFile)),
         readFile(join(process.cwd(), "workers", "analysis", "requirements.txt")),
       ]);
       const archive = buildAnalysisArchive(run, source, { runner, requirements });
