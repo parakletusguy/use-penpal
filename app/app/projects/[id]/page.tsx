@@ -12,7 +12,7 @@ import { MethodsPlanEditor } from "@/components/methods-workspace";
 import { DatasetWorkspace } from "@/components/dataset-workspace";
 import { JournalMatching } from "@/components/journal-match";
 import { ManuscriptReview } from "@/components/manuscript-review";
-import { formatCitationStyles } from "@/lib/citations";
+import { citationCatalog } from "@/lib/citations";
 import { toAuditSource } from "@/lib/citation-audit";
 import { readEvidencePassage } from "@/lib/evidence";
 import { initialJournalKeywords, savedManuscriptAbstract } from "@/lib/journal-match";
@@ -114,7 +114,7 @@ export default async function Workspace({ params, searchParams }: Props) {
               requestedAudit={search.review === "citations"}
               suggestionsAvailable={Boolean(process.env.OPENAI_API_KEY)}
               abstractSourceIds={sources.filter(({ abstract }) => Boolean(abstract?.trim())).map(({ id }) => id)}
-              citationOptions={formatCitationStyles(sources)} auditSources={sources.map(toAuditSource)} />
+              citationOptions={citationCatalog(sources)} auditSources={sources.map(toAuditSource)} />
             : view === "search" ? <ProjectSearchPanel key={id} projectId={id} />
             : view === "data" ? <DatasetWorkspace key={id} projectId={id} />
             : view === "review" ? <>

@@ -1,24 +1,47 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { useActionState, useId, useState } from "react";
+import { useFormStatus } from "react-dom";
 import { ArrowRight, BookOpen, ChevronDown, FileText, FolderOpen, GraduationCap, LockKeyhole, ScrollText } from "lucide-react";
 import { signIn, submitProject } from "@/app/actions";
+import { emailCodeError, emailCodeHint, emailCodePattern } from "@/lib/email-code";
 import { defaultCitationStyle, pathways, type CitationStyle, type StudyMode, type StudyPathway } from "@/lib/workflow";
 import { pathwayOutline, templatesFor, type OutlineTemplate } from "@/lib/outline";
 import { CitationStyleSelect } from "@/components/primitives";
 
+function EmailActions() {
+  const { pending, data } = useFormStatus();
+  const resuming = data?.get("intent") === "use-code";
+  return (
+    <div className="email-actions">
+      <button className="button primary" type="submit" disabled={pending}>
+        {pending && !resuming ? "Sending code…" : "Send sign-in code"}<ArrowRight size={18} aria-hidden="true" />
+      </button>
+      <button className="button secondary" type="submit" name="intent" value="use-code" disabled={pending}>
+        {pending && resuming ? "Opening code entry…" : "I already have a code"}
+      </button>
+    </div>
+  );
+}
+
 export function SignInForm() {
   const [state, submit, pending] = useActionState(signIn, null);
+  const [codeError, setCodeError] = useState("");
+  const messageId = useId();
   if (state?.step === "code") {
     return (
-      <form key="code" className="form-stack" action={submit}>
+      <form key="code" className="form-stack" action={submit} onSubmit={() => setCodeError("")}>
         <input name="email" type="hidden" value={state.email} />
         <p>Signing in as <strong>{state.email}</strong></p>
         <label className="field">Verification code
           <input name="code" type="text" inputMode="numeric" autoComplete="one-time-code"
-            pattern="[0-9]{6}" maxLength={6} required autoFocus />
+            pattern={emailCodePattern} title="Enter exactly six digits" aria-describedby={messageId}
+            aria-invalid={codeError ? true : undefined} required autoFocus
+            onChange={(event) => setCodeError(emailCodeHint(event.currentTarget.value))}
+            onInvalid={(event) => setCodeError(emailCodeError(event.currentTarget.value))} />
         </label>
-        <p className={state.success ? "notice success" : "notice warning"} role="status">{state.message}</p>
+        <p id={messageId} className={state.success && !codeError ? "notice success" : "notice warning"}
+          role="status" aria-atomic="true">{codeError || state.message}</p>
         <button className="button primary" type="submit" name="intent" value="verify" disabled={pending}>
           Sign in<ArrowRight size={18} aria-hidden="true" />
         </button>
@@ -39,10 +62,8 @@ export function SignInForm() {
       <label className="field">Email address
         <input name="email" type="email" inputMode="email" autoComplete="email" required />
       </label>
-      {state && <p className="notice warning" role="status">{state.message}</p>}
-      <button className="button primary" type="submit" disabled={pending}>
-        {pending ? "Sending code…" : "Send sign-in code"}<ArrowRight size={18} aria-hidden="true" />
-      </button>
+      <p className={state ? "notice warning" : "sr-only"} role="status" aria-atomic="true">{state?.message}</p>
+      <EmailActions />
     </form>
   );
 }

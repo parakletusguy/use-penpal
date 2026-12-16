@@ -93,9 +93,9 @@ export function Literature({ projectId, title, initialSources, initialSource, in
   const selectedSaved = selected ? saved.find((source) =>
     ("id" in selected && selected.id === source.id) || sameSource(source, selected)) : undefined;
 
-  function startSearch() {
+  function startSearch(search: SearchInput = input) {
     if (!canStart) return;
-    const term = query.trim();
+    const term = search.query.trim();
     if (term.length < 2 || term.length > 220) {
       setValidation("Enter 2–220 characters to search.");
       return;
@@ -104,7 +104,10 @@ export function Literature({ projectId, title, initialSources, initialSource, in
     setEttaOpen(false);
     setSelected(null);
     setTab("find");
-    discovery.start({ ...input, query: term });
+    if (search.includeCrossref !== input.includeCrossref) {
+      discovery.edit({ includeCrossref: search.includeCrossref });
+    }
+    discovery.start({ ...search, query: term });
   }
 
   function editSearch(changes: Partial<SearchInput>) {
@@ -217,7 +220,11 @@ export function Literature({ projectId, title, initialSources, initialSource, in
             </div>
           </aside>
         </div>
-        {selectedSaved && <p className="badge success saved-note" role="status"><Bookmark size={15} aria-hidden="true" />Saved to your project</p>}
+        <p className={selectedSaved ? "badge success saved-note" : "sr-only"} role="status" aria-atomic="true">
+          {selectedSaved && <><Bookmark size={15} aria-hidden="true" />Saved to your project
+            {selectedSaved.verification === "verified" && <span className="sr-only">. Bibliographic metadata verified.</span>}
+          </>}
+        </p>
         {duplicates && <Modal title="Review similar sources" onClose={() => { setDuplicates(null); setSourceError(""); }}>
           <DuplicateReviewDetails projectId={projectId} review={duplicates.details} saving={saving} error={sourceError}
             onBack={() => { setDuplicates(null); setSourceError(""); }}
@@ -232,7 +239,7 @@ export function Literature({ projectId, title, initialSources, initialSource, in
       <p className="scope"><strong>Search scope</strong><span>{title}</span></p>
       <p className="etta-query">{query.trim() || "Enter your topic in the search field."}</p>
       <p className="etta-note">Etta sends these search terms to OpenAlex. You can also include Crossref in Discover.</p>
-      <button className="button secondary" type="button" onClick={startSearch} disabled={!canStart}><Search size={17} aria-hidden="true" />Run search</button>
+      <button className="button secondary" type="button" onClick={() => startSearch()} disabled={!canStart}><Search size={17} aria-hidden="true" />Run search</button>
     </>
   );
   const sourceList = tab === "saved" ? saved : lastSuccess?.results;
@@ -241,6 +248,9 @@ export function Literature({ projectId, title, initialSources, initialSource, in
     (!job || job.status === "succeeded"));
   const searchInProgress = starting || retrying || pending;
   const quotaExhausted = job?.errorCode === "discovery_quota_exhausted";
+  const searchWithCrossref = { ...input, includeCrossref: true };
+  const canSearchWithCrossref = canStart && job?.errorCode === "discovery_provider_unavailable" &&
+    job.coverage?.openalex === "unavailable" && !searchesCrossref(job.input) && searchesCrossref(searchWithCrossref);
   const coverage = lastSuccess?.coverage;
   const coverageLimited = coverage?.openalex === "unavailable" || coverage?.crossref === "unavailable";
 
@@ -329,6 +339,12 @@ export function Literature({ projectId, title, initialSources, initialSource, in
                   {quotaExhausted ? <p>The search limit resets at midnight UTC. You can still use your saved sources.</p> : job.retryable
                     ? <button className="button secondary" type="button" onClick={discovery.retry}>Retry search</button>
                     : <p>All three attempts were used. Start a new search when you’re ready.</p>}
+                  {canSearchWithCrossref && <>
+                    <p>You can also send your current search terms to Crossref.</p>
+                    <button className="button secondary" type="button" onClick={() => startSearch(searchWithCrossref)}>
+                      Search with OpenAlex and Crossref
+                    </button>
+                  </>}
                 </div>
               )}
             </>
@@ -350,13 +366,14 @@ export function Literature({ projectId, title, initialSources, initialSource, in
               {coverageLimited && <p>Results from the provider that responded are shown. Search again to check both providers.</p>}
             </div>
           )}
-          {sourceList?.length ? (
-            <>
-              <p className="result-count" aria-live="polite">
+          <p className={sourceList?.length ? "result-count" : "sr-only"} role="status" aria-atomic="true">
+            {sourceList?.length ? <>
                 {previousResults ? `Previous results · ${sourceList.length}` : `${sourceList.length} ${tab === "saved" ? "saved" : "found"}`}
                 {" "}{sourceList.length === 1 ? "source" : "sources"}
                 {tab === "find" && <> for <strong>{lastSuccess?.input.query}</strong>{resultScope && ` · ${resultScope}`}</>}
-              </p>
+            </> : tab === "find" && lastSuccess && showEmpty ? `No sources found for ${lastSuccess.input.query}.` : null}
+          </p>
+          {sourceList?.length ? (
               <ul>
                 {sourceList.map((source) => (
                   <li className="panel source-card" key={resultKey(source)}>
@@ -380,7 +397,6 @@ export function Literature({ projectId, title, initialSources, initialSource, in
                   </li>
                 ))}
               </ul>
-            </>
           ) : showEmpty && (
             <div className="panel empty-panel">
               <span className="tile-icon"><BookOpen size={23} aria-hidden="true" /></span>

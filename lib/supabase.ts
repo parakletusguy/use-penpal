@@ -5,7 +5,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { cache } from "react";
 
-export async function sessionClient() {
+export async function sessionClient(responseHeaders?: Headers) {
   const jar = await cookies();
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
@@ -14,7 +14,10 @@ export async function sessionClient() {
   return createServerClient(url, key, {
     cookies: {
       getAll: () => jar.getAll(),
-      setAll(values) {
+      setAll(values, headers) {
+        if (responseHeaders) {
+          for (const [key, value] of Object.entries(headers)) responseHeaders.set(key, value);
+        }
         try {
           for (const { name, value, options } of values) jar.set(name, value, options);
         } catch {

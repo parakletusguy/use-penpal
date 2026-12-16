@@ -14,6 +14,8 @@ The first three migration filenames use the versions recorded in the original Pe
 
 Discover sends search terms to OpenAlex and can also include Crossref with a per-query opt-in. It keeps results from the provider that responded if the other fails. Exact DOI matches appear as one result with both records available for review. Crossref search returns bibliographic metadata, and the abstract filter searches OpenAlex. Saving a result checks DOI, title, first author, and publication year using the provider records. A metadata match and source access are shown independently of claim support. Projects can use APA 7 or Harvard (Cite Them Right, 12th ed.). The citation picker inserts source IDs, and changing style updates citation and bibliography text while preserving their links. Citation style and draft changes use the same version check.
 
+For new verifications, PenPal compares author names in publication order across the available OpenAlex names and the Crossref reference. Initials can match full given names. A conflicting name keeps the source available for review and prevents verified insertion. Missing author entries and titles without letters or digits leave the record unresolved. For journal articles with no page range, APA and PenPal’s Harvard formatter display the Crossref article number when available.
+
 **Add by DOI** accepts a DOI or a DOI.org link in Literature. It resolves the exact identifier through OpenAlex and Crossref and reuses the saved source ID when the DOI already exists in the project. Crossref-only records are saved as metadata and require corroboration before appearing in the verified citation picker.
 
 **Add manually** saves bibliographic details for a work without a DOI. The title is required. Identical entries in the same project reuse the same source ID. Manual entries appear in the source library, citation picker, and draft references with a **User supplied** label.
@@ -66,7 +68,7 @@ In **Data**, open a saved dataset or cleaning revision and choose a procedure. R
 
 Etta’s explanation uses the saved run’s outputs and draws association conclusions for correlation and regression. Download the cleaned CSV for a saved revision or the reproducibility package for a saved run. The package contains the exact input, hash-checked Python script, dependency lock, cleaned data, dictionary, results, tables, and report. Archive each released runner and its dependency lock when shipping a new version so earlier runs can still export matching artifacts.
 
-For a hosted preview, apply the analysis run migration and provision the worker image on an approved Linux Docker host. Set `PENPAL_ANALYSIS_IMAGE` to its immutable digest or local image ID and start `python3 workers/analysis/gateway.py` behind a TLS reverse proxy. Route the configured worker URL to the broker’s loopback `/v1/run` endpoint. Set the same URL-safe random `PENPAL_ANALYSIS_WORKER_TOKEN` on the broker and PenPal, and set `PENPAL_ANALYSIS_WORKER_URL` and `PENPAL_ANALYSIS_RUNNER_SHA256` on PenPal. The runner hash must match the byte-for-byte `runner.py` included in the image. Keep these values in server environment settings. Give the broker a proxy timeout above 33 seconds and an input limit of six MiB. Keep analysis disabled for live data until the preview verifies the configured worker and the release gates pass.
+For a hosted preview, apply the analysis run migration and provision the worker image on a Linux Docker host. Set `PENPAL_ANALYSIS_IMAGE` to its immutable digest or local image ID and start `python3 workers/analysis/gateway.py` behind the [worker HTTPS proxy](#worker-https-proxy). Set the same URL-safe random `PENPAL_ANALYSIS_WORKER_TOKEN` on the broker and PenPal, and set `PENPAL_ANALYSIS_WORKER_URL` and `PENPAL_ANALYSIS_RUNNER_SHA256` on PenPal. The runner hash must match the byte-for-byte `runner.py` included in the image. Keep these values in server environment settings. Keep analysis disabled for live data until the preview verifies the configured worker and the release gates pass.
 
 Choose **Review manuscript** in Write to inspect findings for the latest saved draft. The review checks structure, certainty or causal wording, methods, existing claim assessments, limitations, cross-chapter statements, references, and matching text within the manuscript. Open a finding’s paragraph or source to inspect it. Save acknowledgements or resolutions against the checked revision. Critical findings stay visible until the review no longer detects them. Manuscript changes are made in Write.
 
@@ -122,13 +124,37 @@ The report reads activity from consent through the cohort close or report time, 
 
 PenPal scans manuscript, guide, ethics, and dataset files before storing the original or extracting research content. A blocked file is declined. If the scanner is unavailable or its reply cannot be verified, PenPal asks the researcher to retry. Existing saved files remain available through their project.
 
+On a Linux Docker host, load `PENPAL_UPLOAD_SCANNER_TOKEN` from the host’s secret store and run `docker compose -f workers/upload-scan/compose.yaml up -d --build --wait --wait-timeout 420`. The gateway publishes port 8091 on host loopback. ClamAV shares a Unix socket with the gateway, and FreshClam keeps the signatures in a persistent volume. Keep signature-update access available to the ClamAV container. Route `/v1/scan` to the gateway through the host’s HTTPS reverse proxy and use the same token in PenPal’s server configuration.
+
 Run `node workers/upload-scan/gateway.mjs` on a PenPal-managed host with ClamAV. Set `PENPAL_CLAMD_SOCKET` to the local `clamd` socket and set `PENPAL_UPLOAD_SCANNER_TOKEN` to the same private token used by the app. The gateway listens on loopback port 8091 by default. Set `PENPAL_UPLOAD_SCANNER_PORT` to use a different port. Configure automatic ClamAV signature updates and set `StreamMaxLength` and `MaxFileSize` to at least 3 MiB. Enable `AlertExceedsMax` and `AlertEncrypted` so files that exceed scan limits or cannot be inspected are declined. [ClamAV stream protocol](https://docs.clamav.net/manual/Usage/ClamdProtocol.html#instream)
 
-Set the app’s server-only `PENPAL_UPLOAD_SCANNER_URL` to the gateway’s `/v1/scan` endpoint. For hosted deployment, route it through an HTTPS reverse proxy on the scanner host, allow a 3 MiB request body, and disable request-body logging. The gateway accepts only authenticated binary requests. It returns the scanned file’s SHA-256 with the verdict so the app can match it to the file it submitted.
+Set the app’s server-only `PENPAL_UPLOAD_SCANNER_URL` to the gateway’s `/v1/scan` endpoint through the [worker HTTPS proxy](#worker-https-proxy). The gateway accepts only authenticated binary requests. It returns the scanned file’s SHA-256 with the verdict so the app can match it to the file it submitted.
+
+### Worker HTTPS proxy
+
+On a host running both gateways, use a dedicated Nginx TLS virtual host. Install `workers/nginx-locations.conf` as `/etc/nginx/penpal-workers-locations.conf`. Define these upstreams and the virtual host inside the `http` context, using your certificate paths and worker hostname.
+
+```nginx
+upstream penpal_analysis { server 127.0.0.1:8090; }
+upstream penpal_scanner { server 127.0.0.1:8091; }
+
+server {
+    listen 443 ssl;
+    server_name workers.example.com;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_certificate /path/to/fullchain.pem;
+    ssl_certificate_key /path/to/privkey.pem;
+    include /etc/nginx/penpal-workers-locations.conf;
+}
+```
+
+The include streams requests and responses without proxy buffering and disables access logging on this virtual host. Only `/v1/run` and `/v1/scan` are routed. Check the configuration with `nginx -t` before reloading Nginx. Set the Vercel worker URLs to those exact HTTPS paths on the worker hostname. Verify a clean synthetic upload and an analysis run from the preview before using researcher data. CI exercises this same include with temporary certificates, a packaged scanner, and the isolated analysis runner. [Nginx proxy directives](https://nginx.org/en/docs/http/ngx_http_proxy_module.html)
 
 ## Email sign-in setup
 
-In the Supabase project used by the email-code build, enable the Email provider and configure the two templates in **Authentication → Emails**.
+In the Supabase project used by the email-code build, open **Authentication → Sign In / Providers → Email**. Enable email OTP and set **Email OTP length** to **6**. Save and reopen the panel to confirm the length. This is separate from the minimum password length. An eight-digit token will fail verification even when the email template says “six digits”.
+
+For a dedicated benchmark project, enable email confirmation, use the benchmark origin as the Site URL and allow its exact `/auth/callback` address. Configure the dedicated SMTP sender before editing **Authentication → Emails**. Use the following code-only templates for both types of email.
 
 | Supabase template | Subject | HTML body |
 | --- | --- | --- |
@@ -146,7 +172,9 @@ go run supabase/templates/preview.go https://use-penpal-git-feat-email-cod-0118e
 
 Paste the generated bodies into their corresponding Supabase templates and keep the existing subjects. The exact preview callback gets a code. All other callbacks use the original body. Keep the original files to restore the previous templates if needed. Request a production sign-in email after saving and verify that its link still opens the workspace. [Supabase conditional email templates](https://supabase.com/docs/guides/auth/auth-email-templates)
 
-Verify delivery with a new test address and a confirmed test account. In each case, enter the six-digit code in PenPal, check that the workspace opens, and reload to verify the session persists. Supabase’s default SMTP only delivers to authorized project team addresses. A test address outside that set needs a configured SMTP provider. [Supabase passwordless email setup](https://supabase.com/docs/guides/auth/auth-email-passwordless) · [Supabase SMTP limits](https://supabase.com/docs/guides/auth/auth-smtp)
+Verify delivery with a new test address and a confirmed test account. In each case, enter the six-digit code in PenPal, check that the workspace opens, and reload to verify the session persists. For the returning account, try opening the login page in a second browser after requesting a code. Enter the same email address, select **I already have a code** and enter the original code. Check that no replacement email arrives and that only the second browser opens the workspace.
+
+Supabase’s default SMTP only delivers to authorized project team addresses. A test address outside that set needs a configured SMTP provider. [Supabase passwordless email setup](https://supabase.com/docs/guides/auth/auth-email-passwordless) · [Supabase SMTP limits](https://supabase.com/docs/guides/auth/auth-smtp)
 
 ## Verify
 

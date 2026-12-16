@@ -7,6 +7,7 @@ import {
   deletionReceiptKey, deletionReceiptPattern, deletionReceiptUrl, type AccountDeletionReceipt,
 } from "@/lib/deletion-receipt";
 import { clearLocalDrafts } from "@/lib/local-draft";
+import { emailCodeError, emailCodeHint, emailCodePattern } from "@/lib/email-code";
 
 async function send(action: object, signal?: AbortSignal) {
   const response = await fetch("/api/account/deletion", { method: "POST", cache: "no-store", signal,
@@ -31,6 +32,7 @@ function makeReceipt() {
 export function AccountDeletionControl() {
   const [step, setStep] = useState<"closed" | "review" | "code">("closed");
   const [code, setCode] = useState("");
+  const codeHint = emailCodeHint(code);
   const [phrase, setPhrase] = useState("");
   const [receipt, setReceipt] = useState("");
   const [busy, setBusy] = useState(false);
@@ -86,8 +88,10 @@ export function AccountDeletionControl() {
         {step === "code" && <>
           <label className="field">Verification code
             <input value={code} onChange={(event) => setCode(event.target.value)} autoComplete="one-time-code"
-              inputMode="numeric" maxLength={6} pattern="[0-9]{6}" disabled={busy} required />
+              inputMode="numeric" pattern={emailCodePattern} title="Enter exactly six digits"
+              aria-describedby="deletion-code-hint" aria-invalid={codeHint ? true : undefined} disabled={busy} required />
           </label>
+          <p id="deletion-code-hint" role="status" className={codeHint ? "notice warning" : "sr-only"}>{codeHint}</p>
           <label className="field">Type DELETE to confirm
             <input value={phrase} onChange={(event) => setPhrase(event.target.value)} autoComplete="off" disabled={busy} required />
           </label>
@@ -97,7 +101,7 @@ export function AccountDeletionControl() {
         {receipt && error && <a href={deletionReceiptUrl(receipt)}>Check whether the request was saved</a>}
         <div className="heading-actions">
           <button type="button" className="button secondary" disabled={busy} onClick={() => setStep("closed")}>Cancel</button>
-          <button className="button" disabled={busy || (step === "code" && (!/^\d{6}$/.test(code) || phrase !== "DELETE"))}>
+          <button className="button" disabled={busy || (step === "code" && (!!emailCodeError(code) || phrase !== "DELETE"))}>
             {step === "review" ? "Send verification code" : "Confirm account deletion"}
           </button>
         </div>

@@ -20,7 +20,7 @@ export type JournalContext = { title: string; abstract: string; topic: string };
 export type JournalEvidence = { provider: JournalProvider; url: string; retrievedAt: string };
 export type Sourced<T> = { value: T; evidence: JournalEvidence; publisherUrl?: string };
 type PublicationFees = { apc: boolean | null; otherCharges: boolean | null; prices: Array<{ amount: number; currency: string }>; otherChargesUrl?: string };
-type ArticleExample = { title: string; type: ManuscriptType | null; evidence: JournalEvidence };
+type ArticleExample = { title: string; year: number; type: ManuscriptType | null; evidence: JournalEvidence };
 export type JournalRecord = {
   id: string; title: string; issns: string[]; identity: JournalEvidence; publisher?: string; website?: string;
   scope?: Sourced<string[]>; access?: Sourced<"open" | "mixed-or-subscription">; fees?: Sourced<PublicationFees>;
@@ -29,7 +29,7 @@ export type JournalRecord = {
 };
 export type JournalScore = {
   scope: number; articleType: number; constraints: number | null; transparency: number; total: number;
-  matchedTerms: string[]; typeExample?: ArticleExample;
+  matchedTerms: string[]; scopeExample?: ArticleExample; typeExample?: ArticleExample;
 };
 export type JournalMatch = JournalRecord & { score: JournalScore; relationship: "ijsds" | null };
 export type JournalResponse = { version: number; matches: JournalMatch[]; coverage: Record<JournalProvider, "searched" | "partial" | "unavailable"> };
@@ -108,21 +108,36 @@ export function journalConstraints(journal: JournalRecord, input: JournalSearchI
   return { fits: checks.every(Boolean), score: checks.length ? 20 : null };
 }
 
-function rankScore(journal: JournalRecord, input: JournalSearchInput, context: JournalContext): JournalScore | undefined {
+type RankingStage = "match" | "directory-lookup";
+
+function rankScore(journal: JournalRecord, input: JournalSearchInput, context: JournalContext,
+  stage: RankingStage): JournalScore | undefined {
   const constraints = journalConstraints(journal, input);
   if (!constraints.fits) return;
   const requested = journalTerms(input.keywords).slice(0, 10);
   const contextTerms = journalTerms([context.topic, context.title, context.abstract].join(" ")).filter((word) => !requested.includes(word)).slice(0, 36);
-  const terms = new Set(journalTerms([journal.title, ...(journal.scope?.value ?? []), ...journal.examples.map(({ title }) => title)].join(" ")));
-  const matchedTerms = requested.filter((word) => terms.has(word));
-  if (!matchedTerms.length) return;
-  const requestedFit = matchedTerms.length / requested.length;
-  const contextFit = contextTerms.length ? contextTerms.filter((word) => terms.has(word)).length / contextTerms.length : requestedFit;
-  const scope = Math.round(50 * (0.85 * requestedFit + 0.15 * contextFit));
+  const journalScope = [journal.title, ...(journal.scope?.value ?? [])].join(" ");
+  const minimumMatches = Math.min(requested.length, 2);
+  if (!minimumMatches) return;
+  // Keep candidates eligible for a DOAJ lookup when scope evidence may still be missing.
+  const evidence = stage === "directory-lookup"
+    ? [{ text: [journalScope, ...journal.examples.map(({ title }) => title)].join(" "), article: undefined }]
+    : [{ text: journalScope, article: undefined }, ...journal.examples.map((article) => ({ text: article.title, article }))];
+  const strongest = evidence.flatMap(({ text, article }) => {
+    const terms = new Set(journalTerms(text));
+    const matchedTerms = requested.filter((word) => terms.has(word));
+    if (matchedTerms.length < minimumMatches) return [];
+    const requestedFit = matchedTerms.length / requested.length;
+    const contextFit = contextTerms.length ? contextTerms.filter((word) => terms.has(word)).length / contextTerms.length : requestedFit;
+    return [{ matchedTerms, scopeExample: article, score: 50 * (0.85 * requestedFit + 0.15 * contextFit) }];
+  }).sort((a, b) => b.score - a.score)[0];
+  if (!strongest) return;
+  const scope = Math.round(strongest.score);
   const typeExample = journal.examples.find(({ type }) => type === input.articleType);
   const articleType = typeExample ? 20 : 0;
   const transparency = (journal.instructions ? 5 : 0) + (journal.editorial ? 5 : 0);
-  return { scope, articleType, transparency, constraints: constraints.score, matchedTerms, typeExample,
+  return { scope, articleType, transparency, constraints: constraints.score, matchedTerms: strongest.matchedTerms,
+    scopeExample: strongest.scopeExample, typeExample,
     total: scope + articleType + transparency + (constraints.score ?? 0) };
 }
 
@@ -131,9 +146,10 @@ export function journalRelationship(journal: JournalRecord): JournalMatch["relat
     === "international journal of social work and development studies" ? "ijsds" : null;
 }
 
-export function rankJournals(journals: JournalRecord[], input: JournalSearchInput, context: JournalContext) {
+export function rankJournals(journals: JournalRecord[], input: JournalSearchInput, context: JournalContext,
+  stage: RankingStage = "match") {
   return journals.flatMap((journal) => {
-    const score = rankScore(journal, input, context);
+    const score = rankScore(journal, input, context, stage);
     return score ? [{ ...journal, score }] : [];
   }).sort((a, b) => b.score.total - a.score.total || b.score.scope - a.score.scope || a.title.localeCompare(b.title, "en")
     || (a.id < b.id ? -1 : Number(a.id > b.id)));

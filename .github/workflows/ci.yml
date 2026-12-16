@@ -26,7 +26,13 @@ jobs:
       - run: npm run build
       - run: node --test tests/email-code.integration.mjs
       - run: go test supabase/templates/preview.go supabase/templates/preview_test.go
+      - name: Install the worker TLS proxy
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends nginx-light
       - run: sh tests/fixtures/supabase-auth/run.sh
+        env:
+          PENPAL_TEST_WORKER_TLS: "1"
       - run: node --test workers/upload-scan/gateway.test.mjs
       - run: npm run typecheck
 
@@ -43,7 +49,7 @@ jobs:
 
   upload-scanner:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,3 +61,4 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends clamav-daemon
       - run: sh workers/upload-scan/test-clamd.sh
+      - run: sh workers/upload-scan/test-compose.sh

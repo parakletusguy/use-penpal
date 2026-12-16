@@ -1,5 +1,6 @@
 import { auditCitations, toAuditSource, type DoiCheck } from "./citation-audit.ts";
 import { formatCitations } from "./citations.ts";
+import { referenceOrder } from "./citation-labels.ts";
 import type { ExportReadiness } from "./export-readiness.ts";
 import { defaultExportSettings, type ExportSettings } from "./export-settings.ts";
 import { manuscriptTableBlock } from "./manuscript-table.ts";
@@ -103,14 +104,10 @@ export function prepareManuscriptExport(project: ExportProject, revision: DraftR
       message: (details.length ? details.join(" · ") + ". " : "") + issue.detail + " " + issue.fix,
     });
   }
-  const references = used.flatMap((source) => {
-    try { return formatCitations([source], revision.citation_style); }
-    catch {
-      warnings.push({ title: "Reference could not be formatted", severity: "attention",
-        message: source.title + ". Review the saved source before sharing the manuscript." });
-      return [];
-    }
-  }).sort((left, right) => left.bibliography.localeCompare(right.bibliography, "en") || left.id.localeCompare(right.id));
+  const references = formatCitations(used, revision.citation_style, (source) => {
+    warnings.push({ title: "Reference could not be formatted", severity: "attention",
+      message: source.title + ". Review the saved source before sharing the manuscript." });
+  }).sort(referenceOrder);
   const referenceLookup = new Map(references.map((reference, index) => [reference.id, { ...reference, bookmark: "PenPalRef" + (index + 1) }]));
   for (const reference of references) if (reference.status === "user-supplied") {
     warnings.push({ title: "User-supplied reference", severity: "review", message: reference.title + ". Confirm the bibliographic details." });

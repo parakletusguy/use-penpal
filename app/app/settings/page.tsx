@@ -13,16 +13,22 @@ const date = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "sh
 const planNames = { free: "Free access", researcher: "Researcher access", cohort: "TRCA cohort access" };
 type UsageWindow = Awaited<ReturnType<typeof readAccountUsage>>["day"];
 
-function QuotaWindow({ title, usage }: { title: string; usage: UsageWindow }) {
+function QuotaWindow({ period, usage }: { period: "daily" | "monthly"; usage: UsageWindow }) {
+  const title = period === "daily" ? "Today" : "This month";
   const total = usage.reported + usage.reserved + usage.unconfirmed;
   const remaining = Math.max(0, usage.limit - total);
+  const warning = remaining === 0 ? "Token limit reached." : total / usage.limit >= 0.85 ? "Approaching the token limit." : null;
+  const resetId = `${period}-usage-reset`;
+  const warningId = `${period}-usage-warning`;
   return <article className="panel detail-panel form-stack usage-window">
     <div><h3>{title}</h3><p>{number.format(remaining)} of {number.format(usage.limit)} tokens available</p></div>
-    <meter aria-label={`${title} model usage`} max={usage.limit} value={Math.min(usage.limit, total)} />
+    <meter aria-label={`${title} model usage`} aria-describedby={warning ? warningId + " " + resetId : resetId}
+      max={usage.limit} value={Math.min(usage.limit, total)} />
+    {warning && <p id={warningId} className="notice warning">{warning}</p>}
     <dl><div><dt>Reported</dt><dd>{number.format(usage.reported)}</dd></div>
       <div><dt>Reserved for running tasks</dt><dd>{number.format(usage.reserved)}</dd></div>
       <div><dt>Awaiting usage confirmation</dt><dd>{number.format(usage.unconfirmed)}</dd></div></dl>
-    <p>Resets <time dateTime={usage.resetsAt}>{date.format(new Date(usage.resetsAt))} UTC</time></p>
+    <p id={resetId}>Resets <time dateTime={usage.resetsAt}>{date.format(new Date(usage.resetsAt))} UTC</time></p>
   </article>;
 }
 
@@ -34,8 +40,6 @@ export default async function AccountSettings() {
     hasBillingSubscription(session.id).catch(() => false),
   ]);
   const discoveryLimit = discoveryAttemptLimit();
-  const usedFraction = ({ limit, reported, reserved, unconfirmed }: UsageWindow) => (reported + reserved + unconfirmed) / limit;
-  const maxUse = usage ? Math.max(usedFraction(usage.day), usedFraction(usage.month)) : 0;
   return <>
     <AppHeader email={session.email} />
     <main id="main-content" tabIndex={-1} className="dashboard form-stack usage-settings">
@@ -57,9 +61,7 @@ export default async function AccountSettings() {
         </section>
         <section className="form-stack" aria-labelledby="model-title">
           <div><h2 id="model-title">Etta model usage</h2><p>Usage covers evidence search by meaning, claim checks, matrix suggestions, synthesis, and writing suggestions.</p></div>
-          {maxUse >= 1 ? <p className="notice warning">A model limit has been reached. Your drafts and manual research tools are available.</p>
-            : maxUse >= 0.85 && <p className="notice warning">You are approaching one of your model limits.</p>}
-          <div className="usage-windows"><QuotaWindow title="Today" usage={usage.day} /><QuotaWindow title="This month" usage={usage.month} /></div>
+          <div className="usage-windows"><QuotaWindow period="daily" usage={usage.day} /><QuotaWindow period="monthly" usage={usage.month} /></div>
           <p className="profile-field-note">PenPal reserves an estimate before an Etta task starts. Confirmed usage replaces the estimate. Requests without confirmed usage retain their estimate for the current quota period.</p>
         </section>
         <section className="panel detail-panel form-stack" aria-labelledby="discovery-title">

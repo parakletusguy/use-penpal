@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
-import { createHmac, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { createServer, request as sendRequest } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
+import { unzipSync } from "fflate";
+import { extractText, getDocumentProxy } from "unpdf";
 import { startEmailCodeSite } from "./support/email-code-site.mjs";
+import { verifyPrivacyLifecycle } from "./support/privacy-lifecycle.mjs";
 import { fixtureProviderDelayMs, measureResearchPerformance } from "./support/research-performance.mjs";
 
 const previewOrigin = process.env.PENPAL_TEST_PREVIEW_ORIGIN;
@@ -14,6 +17,12 @@ const productionOrigin = "https://production.penpal.example.test";
 const doi = "10.1234/penpal-ci-citation";
 const sourceTitle = "Household flood protection and recovery";
 const workId = "W40001";
+const disputedId = "W40002";
+const disputedDoi = "10.1234/penpal-ci-disputed";
+const disputedTitle = "Water storage measurements";
+const partner = { id: "W40003", doi: "10.1234/penpal-ci-river", title: "River monitoring survey" };
+const claimText = "The study reported protective measures";
+const evidenceQuote = "Households in both districts reported using protective barriers.";
 
 function fixtureRoleKey(role) {
   const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
@@ -27,6 +36,7 @@ function fixtureRoleKey(role) {
 function useProviderFixtures(t) {
   const originalFetch = globalThis.fetch;
   const searches = [];
+  const claimRequests = [];
   const work = {
     id: `https://openalex.org/${workId}`, display_name: sourceTitle,
     doi: `https://doi.org/${doi}`, publication_year: 2024,
@@ -36,6 +46,7 @@ function useProviderFixtures(t) {
   };
   const reference = {
     DOI: doi, title: [sourceTitle], author: [{ given: "Ada", family: "Example" }],
+    "article-number": "e00482", volume: "12", issue: "3",
     published: { "date-parts": [[2024]] }, "container-title": ["Example Research Review"], type: "journal-article",
   };
   globalThis.fetch = async (input, options) => {
@@ -47,6 +58,12 @@ function useProviderFixtures(t) {
         return Response.json({ results: [work] });
       }
       if (url.pathname === `/works/${workId}`) return Response.json(work);
+      if (url.pathname === `/works/${partner.id}`) return Response.json({
+        ...work, id: `https://openalex.org/${partner.id}`, doi: partner.doi, display_name: partner.title,
+      });
+      if (url.pathname === `/works/${disputedId}`) return Response.json({
+        ...work, id: `https://openalex.org/${disputedId}`, doi: disputedDoi, display_name: disputedTitle,
+      });
       throw new Error("Unexpected OpenAlex request in the CI fixture");
     }
     if (url.hostname === "api.crossref.org") {
@@ -55,15 +72,35 @@ function useProviderFixtures(t) {
         return Response.json({ message: { items: [reference] } });
       }
       if (url.pathname === `/works/${doi}`) return Response.json({ message: reference });
+      if (url.pathname === `/works/${partner.doi}`) return Response.json({ message: {
+        ...reference, DOI: partner.doi, title: [partner.title], "article-number": "e01833",
+      } });
+      if (url.pathname === `/works/${disputedDoi}`) return Response.json({ message: {
+        ...reference, DOI: disputedDoi, title: [disputedTitle], author: [{ given: "Amara", family: "Example" }],
+      } });
       throw new Error("Unexpected Crossref request in the CI fixture");
+    }
+    if (url.hostname === "api.openai.com") {
+      assert.equal(url.pathname, "/v1/responses");
+      assert.equal(options.method, "POST");
+      const payload = JSON.parse(options.body);
+      claimRequests.push(payload);
+      assert.equal(payload.text.format.name, "claim_support");
+      assert.equal(payload.store, false);
+      assert.deepEqual(payload.tools, []);
+      const { claim, access, evidence } = JSON.parse(payload.input);
+      assert.deepEqual({ claim, access, evidence }, { claim: claimText, access: "excerpt", evidence: evidenceQuote });
+      const quote = claimRequests.length === 1 ? "A quotation that the supplied passage does not contain." : evidenceQuote;
+      return Response.json({ status: "completed", usage: { total_tokens: 25 },
+        output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({ reason: "match", quote }) }] }] });
     }
     return originalFetch(input, options);
   };
   t.after(() => { globalThis.fetch = originalFetch; });
-  return searches;
+  return { searches, claimRequests };
 }
 
-function createSupabaseGateway(captureUser) {
+function createSupabaseGateway(captureUser, deletion, renewal) {
   return createServer((request, response) => {
     const incoming = new URL(request.url, "http://127.0.0.1");
     const auth = incoming.pathname.startsWith("/auth/v1/");
@@ -71,12 +108,39 @@ function createSupabaseGateway(captureUser) {
     if (incoming.pathname === "/auth/v1/user") {
       captureUser(request.headers.authorization);
     }
+    if (incoming.pathname === "/auth/v1/token" && incoming.searchParams.get("grant_type") === "refresh_token") {
+      renewal.requests++;
+    }
+    if (request.method === "DELETE" && incoming.pathname.startsWith("/auth/v1/admin/users/")) {
+      if (incoming.pathname !== "/auth/v1/admin/users/" + deletion.ownerId) return response.writeHead(403).end();
+      // Simulate an interruption before Auth receives the request, then forward the retry.
+      if (++deletion.attempts === 1) {
+        return response.writeHead(500, { "Content-Type": "application/json" })
+          .end(JSON.stringify({ code: 500, msg: "Fixture interruption" }));
+      }
+    }
     const target = new URL(auth ? authOrigin : databaseOrigin);
     target.pathname = incoming.pathname.slice((auth ? "/auth/v1" : "/rest/v1").length);
     target.search = incoming.search;
-    const forward = sendRequest(target, {
-      method: request.method, headers: { ...request.headers, host: target.host },
-    }, (upstream) => {
+    const headers = { ...request.headers, host: target.host };
+    const expire = renewal.expireNext && target.pathname === "/verify";
+    if (expire) headers["accept-encoding"] = "identity";
+    const forward = sendRequest(target, { method: request.method, headers }, (upstream) => {
+      if (expire && upstream.statusCode === 200) {
+        // Advance only the SDK's expiry hint. Supabase still issues both
+        // tokens and performs the real refresh on the next workspace visit.
+        renewal.expireNext = false;
+        let body = "";
+        upstream.setEncoding("utf8");
+        upstream.on("data", (chunk) => { body += chunk; });
+        upstream.on("end", () => {
+          const session = JSON.parse(body);
+          session.expires_at = Math.floor(Date.now() / 1000) - 1;
+          response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+          response.end(JSON.stringify(session));
+        });
+        return;
+      }
       response.writeHead(upstream.statusCode, upstream.headers);
       upstream.pipe(response);
     });
@@ -102,24 +166,94 @@ async function readMessage(email, seen) {
   assert.fail("Supabase Auth email did not arrive in the fixture inbox");
 }
 
-async function createResearchProject(client, title) {
+async function createResearchProject(client, title, { pathway = "undergraduate", mode = "proposal" } = {}) {
   const newProject = await client.request("/app/new");
   const id = newProject.html.match(/<input\b(?=[^>]*\bname="id")(?=[^>]*\bvalue="([a-f0-9-]{36})")[^>]*>/)?.[1];
   assert.ok(id, "Project form generated a project ID");
-  const created = await client.submit(newProject, { id, title, pathway: "undergraduate", mode: "proposal", consent: "on" },
+  const created = await client.submit(newProject, { id, title, pathway, mode, consent: "on" },
     { path: "/app/new", field: "id" });
   assert.equal(created.status, 303);
   assert.equal(created.location, `/app/projects/${id}`);
   return id;
 }
 
-test("preview email codes open the workspace and authenticated researchers can save a verified citation", { timeout: 120_000 }, async (t) => {
+async function verifyAnalysisRun({ request }, projectApi, dataset, csv) {
+  const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+  assert.equal(dataset.sha256, sha256(csv));
+
+  const analysisPath = `${projectApi}/datasets/${dataset.id}/analysis`;
+  const settings = { id: randomUUID(), revision: 0, parameters: { procedure: "descriptive", variables: [1] } };
+  const started = await request(analysisPath, settings);
+  assert.equal(started.status, 202, started.html);
+  assert.equal(JSON.parse(started.html).id, settings.id);
+
+  const runPath = `${analysisPath}?run=${settings.id}`;
+  let run;
+  const deadline = Date.now() + 36_000;
+  do {
+    const saved = await request(runPath);
+    assert.equal(saved.status, 200, saved.html);
+    ({ run } = JSON.parse(saved.html));
+    if (run.status !== "running") break;
+    await delay(200);
+  } while (Date.now() < deadline);
+  assert.equal(run.status, "completed", "Expected a saved worker result: " + JSON.stringify(run));
+  assert.deepEqual(run.result.counts, {
+    totalRows: 3, usedRows: 3, missingRows: 0, invalidRows: 0, otherGroupRows: 0,
+  });
+  assert.equal(run.result.metrics.mean, 2);
+  assert.deepEqual(run.manifest.dataset, { id: dataset.id, revision: 0, sha256: dataset.sha256, parserVersion: dataset.parser_version });
+  assert.equal(run.manifest.runnerSha256, process.env.PENPAL_ANALYSIS_RUNNER_SHA256);
+
+  const packageResponse = await request(runPath + "&download=package");
+  assert.equal(packageResponse.status, 200);
+  const files = unzipSync(packageResponse.bytes);
+  const job = JSON.parse(Buffer.from(files["job.json"]));
+  const manifest = JSON.parse(Buffer.from(files["manifest.json"]));
+  assert.deepEqual(job.columns, [{ id: 1, name: "Measurement", type: "number" }]);
+  assert.deepEqual(job.rows, [[1], [2], [3]]);
+  assert.equal(sha256(files["job.json"]), run.manifest.inputSha256);
+  assert.equal(sha256(files["runner.py"]), run.manifest.runnerSha256);
+  assert.deepEqual(JSON.parse(Buffer.from(files["results.json"])), run.result);
+  assert.equal(manifest.resultSha256, run.manifest.resultSha256);
+
+  const replay = await fetch(process.env.PENPAL_ANALYSIS_WORKER_URL, {
+    method: "POST", headers: {
+      authorization: `Bearer ${process.env.PENPAL_ANALYSIS_WORKER_TOKEN}`, "Content-Type": "application/json",
+    },
+    body: Buffer.from(files["job.json"]), signal: AbortSignal.timeout(30_000),
+  });
+  assert.equal(replay.status, 200);
+  const reproduced = await replay.json();
+  assert.equal(reproduced.manifest.resultSha256, run.manifest.resultSha256);
+  assert.deepEqual(reproduced.result, run.result);
+  assert.equal((await request(analysisPath, settings)).status, 202, "A repeated run ID returns the original run");
+  assert.equal((await request(analysisPath, { ...settings, parameters: { procedure: "frequency", variables: [1] } })).status, 409);
+  return { analysisPath, datasetId: dataset.id, runPath, runId: run.id, settings };
+}
+
+test("preview email codes open the workspace and authenticate citation and dataset analysis workflows", { timeout: 180_000 }, async (t) => {
   assert.ok(authOrigin && inboxOrigin && previewOrigin && databaseOrigin && process.env.PENPAL_TEST_JWT_SECRET,
     "Run tests/fixtures/supabase-auth/run.sh");
-  const providerSearches = useProviderFixtures(t);
-  process.env.SUPABASE_SECRET_KEY = fixtureRoleKey("service_role");
+  assert.ok(process.env.PENPAL_ANALYSIS_WORKER_URL && process.env.PENPAL_ANALYSIS_WORKER_TOKEN && process.env.PENPAL_ANALYSIS_RUNNER_SHA256,
+    "Start the container-backed analysis gateway with tests/fixtures/supabase-auth/run.sh");
+  const marker = process.env.PENPAL_TEST_SCAN_MARKER;
+  assert.ok(marker && process.env.PENPAL_UPLOAD_SCANNER_URL && process.env.PENPAL_UPLOAD_SCANNER_TOKEN,
+    "Start the packaged scanner with workers/upload-scan/test-compose.sh");
+  const { searches: providerSearches, claimRequests } = useProviderFixtures(t);
+  for (const url of [authOrigin, inboxOrigin, databaseOrigin]) {
+    assert.match(url, /^http:\/\/127\.0\.0\.1:\d+$/, "Use only the disposable loopback services for the privacy tests");
+  }
+  assert.equal(previewOrigin, "https://preview.penpal.example.test");
+  process.env.PENPAL_ACCOUNT_DELETION_ENABLED = "1";
+  // Start with the benchmark's sign-in configuration. Only project writes
+  // and later workflows should depend on a server-only Supabase key.
+  delete process.env.SUPABASE_SECRET_KEY;
+  process.env.OPENAI_API_KEY = "ci-claim-response-fixture";
   let userAuthorization;
-  const gateway = createSupabaseGateway((value) => { userAuthorization = value; });
+  const deletion = { ownerId: null, attempts: 0 };
+  const renewal = { requests: 0, expireNext: false };
+  const gateway = createSupabaseGateway((value) => { userAuthorization = value; }, deletion, renewal);
   const site = await startEmailCodeSite(t, gateway, {
     appUrl: previewOrigin, publishableKey: fixtureRoleKey("anon"),
   });
@@ -128,10 +262,14 @@ test("preview email codes open the workspace and authenticated researchers can s
   const seen = new Set();
 
   async function signIn(address, heading, client = site) {
-    const { clearSession, request, submit } = client;
-    clearSession();
+    client.clearSession();
+    await enterCode(address, heading, client);
+  }
+
+  async function enterCode(address, heading, { request, submit }, otherBrowser) {
     assert.equal((await request("/app")).location, "/login");
-    const page = await submit(await request("/login"), { email: address });
+    const sender = otherBrowser ?? { request, submit };
+    let page = await sender.submit(await sender.request("/login"), { email: address });
     assert.equal(page.status, 200);
     assert.ok(page.html.includes("one-time-code"), "PenPal offers the code field");
     const body = await readMessage(address, seen);
@@ -139,6 +277,12 @@ test("preview email codes open the workspace and authenticated researchers can s
     assert.ok(!/\bhref\s*=/i.test(body), "Preview email has no clickable sign-in link");
     const code = body.match(/>(\d{6})<\/span>/)?.[1];
     assert.ok(code, "Mailpit received a six-digit code from Supabase Auth");
+    if (otherBrowser) {
+      page = await submit(await request("/login"), { email: address, intent: "use-code" });
+      assert.ok(page.html.includes("from your latest PenPal email"), "Code entry can resume in another browser");
+      assert.equal((await request("/app")).location, "/login");
+    }
+    const renewOnFirstVisit = renewal.expireNext;
     const accepted = await submit(page, { email: address, intent: "verify", code });
     assert.equal(accepted.status, 303);
     assert.equal(accepted.location, "/app");
@@ -146,13 +290,44 @@ test("preview email codes open the workspace and authenticated researchers can s
       const workspace = await request("/app");
       assert.equal(workspace.status, 200);
       assert.ok(workspace.html.includes("Your projects"), "Signed-in workspace opens on " + visit);
+      if (renewOnFirstVisit && visit === "initial visit") {
+        assert.ok(workspace.headers.getSetCookie().length > 0, "The browser received the renewed session");
+        assert.match(workspace.headers.get("cache-control") ?? "", /no-store/);
+        assert.equal(workspace.headers.get("pragma"), "no-cache");
+      }
     }
   }
 
-  for (const heading of ["Confirm your PenPal email address", "Your PenPal sign-in code"]) {
-    await signIn(email, heading);
-    await delay(1100);
+  async function confirmedIdentity() {
+    assert.ok(userAuthorization, "The workspace requested the authenticated user");
+    const response = await fetch(authOrigin + "/user", { headers: { Authorization: userAuthorization } });
+    assert.equal(response.status, 200);
+    const { id, email: address, email_confirmed_at } = await response.json();
+    assert.equal(address, email);
+    assert.ok(id && email_confirmed_at, "Auth confirmed the expected fixture account");
+    return id;
   }
+
+  await t.test("registration, returning sign-in and renewal use one confirmed account without a server key", async () => {
+    assert.ok(!process.env.SUPABASE_SECRET_KEY);
+    await enterCode(email, "Confirm your PenPal email address", site);
+    const account = await confirmedIdentity();
+    const firstSession = userAuthorization;
+    assert.equal((await request("/app/new")).status, 200);
+    await site.signOut();
+    userAuthorization = undefined;
+    await delay(1100);
+    const otherBrowser = site.newClient();
+    assert.equal(renewal.requests, 0);
+    renewal.expireNext = true;
+    await enterCode(email, "Your PenPal sign-in code", site, otherBrowser);
+    assert.equal(renewal.expireNext, false);
+    assert.equal(renewal.requests, 1, "Reload reused the refreshed session without repeating the exchange");
+    assert.equal(await confirmedIdentity(), account);
+    assert.ok(userAuthorization !== firstSession, "The returning researcher has a fresh session");
+    assert.equal((await otherBrowser.request("/app")).location, "/login", "Only the browser that entered the code signs in");
+  });
+  await delay(1100);
 
   for (const [recipient, heading] of [[email, "Existing sign-in link"],
     ["new-researcher@penpal.example.test", "Existing confirmation link"]]) {
@@ -173,6 +348,7 @@ test("preview email codes open the workspace and authenticated researchers can s
   }
 
   const projectTitle = "Household flood protection capstone";
+  process.env.SUPABASE_SECRET_KEY = fixtureRoleKey("service_role");
   const id = await createResearchProject(site, projectTitle);
   const projectPath = `/app/projects/${id}`;
   assert.ok((await request(projectPath)).html.includes(projectTitle));
@@ -206,15 +382,32 @@ test("preview email codes open the workspace and authenticated researchers can s
   const { source } = JSON.parse(saved.html);
   assert.equal(source.verification, "verified");
   assert.equal(source.doi, doi);
+  assert.equal(source.reference.number, "e00482");
   const repeated = await request(projectApi, save);
   assert.equal(JSON.parse(repeated.html).source.id, source.id);
 
   const record = await select("research_projects", `id=eq.${id}&select=draft,draft_version`);
   assert.equal(record.status, 200);
   const [{ draft, draft_version: version }] = await record.json();
-  const paragraph = draft.content.find(({ type }) => type === "paragraph");
+  const paragraphIndex = 0;
+  const paragraph = draft.content.filter(({ type }) => type === "paragraph")[paragraphIndex];
   assert.ok(paragraph, "New project contains a writable paragraph");
-  paragraph.content = [{ type: "text", text: "The study reported protective measures " },
+  await t.test("a source with a contradictory given name stays in the library but cannot be cited", async () => {
+    const response = await request(projectApi, { action: "save", workId: disputedId });
+    assert.equal(response.status, 200, response.html);
+    const { source: disputed } = JSON.parse(response.html);
+    assert.equal(disputed.verification, "conflict");
+    assert.equal(disputed.reference, null);
+    assert.equal(disputed.verifiedAt, null);
+    const library = await request(`${projectPath}?view=literature&source=${disputed.id}`);
+    assert.equal(library.status, 200);
+    assert.ok(library.html.includes(disputedTitle));
+    paragraph.content = [{ type: "citation", attrs: { sourceId: disputed.id } }];
+    const blocked = await request(projectApi, { document: draft, version, operationId: randomUUID(), origin: "autosave" }, "PATCH");
+    assert.equal(blocked.status, 422, blocked.html);
+    assert.match(blocked.html, /verified or user-supplied source/);
+  });
+  paragraph.content = [{ type: "text", text: claimText + " " },
     { type: "citation", attrs: { sourceId: source.id } }];
   const revision = await request(projectApi, { document: draft, version, operationId: randomUUID(), origin: "autosave" }, "PATCH");
   assert.equal(revision.status, 200, revision.html);
@@ -222,9 +415,110 @@ test("preview email codes open the workspace and authenticated researchers can s
   const writing = await request(`${projectPath}?view=write`);
   assert.equal(writing.status, 200);
   assert.ok(writing.html.includes("Cited references") && writing.html.includes("Example, A."), "Reload shows the verified bibliography");
+  assert.ok(writing.html.includes("Article e00482"), "Reload retains the verified article number");
   const sourcePage = await request(`${projectPath}?view=literature&source=${source.id}`);
   assert.equal(sourcePage.status, 200);
   assert.ok(sourcePage.html.includes(sourceTitle));
+
+  const claimsApi = projectApi + "/claims";
+  const evidenceId = randomUUID();
+  let savedClaim;
+  await t.test("claim checks save only grounded evidence and meter each provider call once", async () => {
+    const attached = await request(`${projectApi}/sources/${source.id}/text`, {
+      id: evidenceId, kind: "excerpt", locator: "Synthetic field report, paragraph 1",
+      body: evidenceQuote, origin: { kind: "pasted" }, originUrl: null, rightsBasis: "owner",
+      rightsNote: null, attestation: "source-text-v1",
+    });
+    assert.equal(attached.status, 201, attached.html);
+    const hits = await request(claimsApi, { action: "find-passage", sourceId: source.id, query: "protective barriers" });
+    assert.equal(hits.status, 200, hits.html);
+    const { passages } = JSON.parse(hits.html);
+    assert.equal(passages.length, 1);
+    assert.equal(passages[0].text_id, evidenceId);
+    assert.equal(passages[0].body, evidenceQuote);
+    const input = {
+      action: "assess", id: randomUUID(), sourceId: source.id, draftVersion: version + 1, consent: "claim-evidence-v1",
+      span: { paragraph: paragraphIndex, from: 0, to: claimText.length },
+      passage: { text_id: evidenceId, passage_no: passages[0].passage_no },
+    };
+    assert.equal((await request(claimsApi, { ...input, consent: "not-granted" })).status, 400);
+    assert.equal(claimRequests.length, 0);
+    const rejected = await request(claimsApi, input);
+    assert.equal(rejected.status, 503, rejected.html);
+    assert.equal(claimRequests.length, 1);
+    const empty = await request(claimsApi);
+    assert.equal(empty.status, 200);
+    assert.deepEqual(JSON.parse(empty.html).assessments, []);
+
+    // Etta applies a per-account cooldown to model calls, including failed assessments.
+    assert.equal((await request(claimsApi, input)).status, 429);
+    assert.equal(claimRequests.length, 1);
+    await delay(10_000);
+    const acceptedClaim = await request(claimsApi, input);
+    assert.equal(acceptedClaim.status, 200, acceptedClaim.html);
+    savedClaim = JSON.parse(acceptedClaim.html).assessment;
+    assert.equal(savedClaim.status, "supported");
+    assert.equal(savedClaim.excerpt, evidenceQuote);
+    assert.equal(savedClaim.text_id, evidenceId);
+    assert.equal(savedClaim.passage_no, passages[0].passage_no);
+    assert.deepEqual(JSON.parse((await request(claimsApi, input)).html).assessment, savedClaim);
+    assert.equal(claimRequests.length, 2);
+    const ownerId = JSON.parse(Buffer.from(userAuthorization.split(".")[1], "base64url")).sub;
+    const usage = await fetch(databaseOrigin + "/rpc/read_research_account_usage", {
+      method: "POST", headers: { Authorization: `Bearer ${process.env.SUPABASE_SECRET_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ p_owner_id: ownerId }),
+    });
+    assert.equal(usage.status, 200);
+    const totals = await usage.json();
+    assert.equal(totals.evidenceAttempts, 2);
+    assert.equal(totals.month.reported, 50);
+    assert.equal(totals.month.reserved, 0);
+    assert.equal(totals.month.unconfirmed, 0);
+    assert.equal((await site.newClient().request(claimsApi)).status, 401);
+  });
+
+  const protectedDownloads = [];
+  const datasetCsv = "Measurement,Notes\n1,red\n2,green\n3,blue\n";
+  let scannedDataset;
+  await t.test("signed-in uploads pass through the packaged ClamAV scanner before storage", async () => {
+    const text = "Introduction\n\nThis document contains synthetic research notes.\n";
+    const cases = [
+      { kind: "manuscript", purpose: "manuscript", clean: text, blocked: text + marker, filename: "manuscript.txt" },
+      { kind: "guidance", purpose: "programme-guide", clean: text, blocked: text + marker, filename: "guide.txt" },
+      { kind: "ethics", purpose: "ethics-support", clean: text, blocked: text + marker, filename: "ethics.txt" },
+      { kind: "dataset", clean: datasetCsv, blocked: `Measurement,Notes\n1,${marker}\n`, filename: "measurements.csv" },
+    ];
+    for (const file of cases) {
+      const path = projectApi + (file.kind === "dataset" ? "/datasets" : "/imports");
+      const listing = file.purpose ? `${path}?kind=${file.kind}` : path;
+      const readArchive = async () => {
+        const response = await request(listing);
+        assert.equal(response.status, 200, response.html);
+        return JSON.parse(response.html)[file.purpose ? "imports" : "datasets"];
+      };
+      const upload = (value) => request(path, Buffer.from(value), "POST", {
+        "Content-Type": "application/octet-stream",
+        "x-penpal-file-name": file.filename,
+        ...(file.purpose && { "x-penpal-file-purpose": file.purpose }),
+      });
+      const blocked = await upload(file.blocked);
+      assert.equal(blocked.status, 422, blocked.html);
+      assert.match(blocked.html, /blocked by PenPal/);
+      assert.deepEqual(await readArchive(), []);
+
+      const clean = await upload(file.clean);
+      assert.equal(clean.status, 201, clean.html);
+      const record = JSON.parse(clean.html)[file.purpose ? "manuscript" : "dataset"];
+      if (file.kind === "dataset") scannedDataset = record;
+      const downloadPath = `${path}/${record.id}?download=1`;
+      const download = await request(downloadPath);
+      assert.equal(download.status, 200);
+      assert.deepEqual(download.bytes, Buffer.from(file.clean));
+      assert.deepEqual((await readArchive()).map(({ id }) => id), [record.id]);
+      assert.equal((await site.newClient().request(downloadPath)).status, 401);
+      protectedDownloads.push(downloadPath);
+    }
+  });
 
   const scopedId = randomUUID();
   const selectedScope = { ...search, subject: "2", affiliationCountry: "ng" };
@@ -238,10 +532,188 @@ test("preview email codes open the workspace and authenticated researchers can s
   const conflict = await request(`${projectApi}/discovery`, { id: scopedId, search: { ...selectedScope, affiliationCountry: "GH" } });
   assert.equal(conflict.status, 409, "A reused job ID cannot change its affiliation filter");
 
+  const methodsPath = projectApi + "/methods";
+  const analysisVariable = "Measurement";
+  let confirmedPlan;
+  await t.test("a methods plan must cover the current research profile before confirmation", async () => {
+    const profilePath = projectApi + "/profile";
+    const baselineResponse = await request(profilePath);
+    assert.equal(baselineResponse.status, 200, baselineResponse.html);
+    const { revision: baseline } = JSON.parse(baselineResponse.html);
+    const outcome = {
+      objective: "Summarize observed measurements",
+      question: "What is the mean measurement in the observed sample?",
+      hypothesis: "",
+      variable: analysisVariable,
+      method: "Review the three recorded observations.",
+      evidence: "The Measurement column in measurements.csv.",
+      analysis: "Report the arithmetic mean with the count of included observations.",
+    };
+    const limitations = {
+      ...outcome,
+      objective: "Describe the limits of the observed sample",
+      question: "Which observations support the reported summary?",
+      analysis: "Describe the observed sample and limit the interpretation to those rows.",
+    };
+    async function saveProfile(previous, rows) {
+      const response = await request(profilePath, {
+        action: "save", version: previous.version, operationId: randomUUID(),
+        profile: {
+          ...previous.profile, objectives: rows.map(({ objective }) => objective),
+          questions: rows.map(({ question }) => question), variables: [analysisVariable], dataStage: "collected",
+        },
+      }, "PATCH");
+      assert.equal(response.status, 200, response.html);
+      return JSON.parse(response.html);
+    }
+
+    const { revision: firstProfile } = await saveProfile(baseline, [outcome]);
+    const plan = { design: "quantitative", rationale: "The question asks for a numeric summary of recorded observations.", rows: [outcome] };
+    const initial = await request(methodsPath, {
+      version: 0, profileVersion: firstProfile.version, operationId: randomUUID(), confirm: true, plan,
+    });
+    assert.equal(initial.status, 201, initial.html);
+    const { revision: firstPlan } = JSON.parse(initial.html);
+    assert.ok(firstPlan.confirmed_at);
+    assert.equal(firstPlan.profile_version, firstProfile.version);
+
+    const { revision: revisedProfile, reviews } = await saveProfile(firstProfile, [outcome, limitations]);
+    assert.ok(reviews.some(({ area, changed_version }) => area === "analysis" && changed_version === revisedProfile.version));
+    const stale = await request(methodsPath, {
+      version: firstPlan.version, profileVersion: firstProfile.version, operationId: randomUUID(), confirm: true, plan,
+    });
+    assert.equal(stale.status, 409, stale.html);
+    const update = { version: firstPlan.version, profileVersion: revisedProfile.version, confirm: true };
+    const unmapped = await request(methodsPath, { ...update, operationId: randomUUID(), plan });
+    assert.equal(unmapped.status, 422, unmapped.html);
+    const saved = await request(methodsPath, {
+      ...update, operationId: randomUUID(), plan: { ...plan, rows: [outcome, limitations] },
+    });
+    assert.equal(saved.status, 201, saved.html);
+    confirmedPlan = JSON.parse(saved.html).revision;
+    assert.ok(confirmedPlan.confirmed_at);
+    assert.equal(confirmedPlan.profile_version, revisedProfile.version);
+    const history = await request(`${methodsPath}?version=${firstPlan.version}`);
+    assert.equal(history.status, 200, history.html);
+    assert.deepEqual(JSON.parse(history.html).revision, firstPlan);
+    assert.equal((await site.newClient().request(methodsPath)).status, 401);
+  });
+
+  assert.ok(scannedDataset, "The scanner integration saved the dataset for analysis");
+  assert.ok(confirmedPlan, "Confirm the current methods plan before running the synthetic analysis");
+  const analysis = await verifyAnalysisRun(site, projectApi, scannedDataset, Buffer.from(datasetCsv));
+  assert.equal((await site.newClient().request(analysis.runPath + "&download=package")).status, 401);
+
+  await t.test("both verified-ready exports preserve the corrected revision and distinguish same-year references", async () => {
+    const manuscriptId = await createResearchProject(site, "Household protection and recovery study", { pathway: "paper", mode: "completed" });
+    const api = `/api/projects/${manuscriptId}`;
+    const citationSource = await request(api, save);
+    assert.equal(citationSource.status, 200, citationSource.html);
+    const { source: cited } = JSON.parse(citationSource.html);
+    assert.equal(cited.verification, "verified");
+    assert.equal(cited.doi, doi);
+    const other = await request(api, { action: "save", workId: partner.id });
+    assert.equal(other.status, 200, other.html);
+    const { source: second } = JSON.parse(other.html);
+    assert.equal(second.verification, "verified");
+    const heading = (id, title) => ({ type: "sectionHeading", attrs: { id, title, level: 1 } });
+    const paragraph = (text) => ({ type: "paragraph", content: [{ type: "text", text }] });
+    async function saveManuscript(conclusion, version) {
+      const citedConclusion = paragraph(conclusion + " ");
+      citedConclusion.content.push({ type: "citation", attrs: { sourceId: cited.id } });
+      const fieldwork = paragraph("The fieldwork included river observations ");
+      fieldwork.content.push({ type: "citation", attrs: { sourceId: second.id } });
+      const document = { type: "doc", content: [
+        heading("introduction", "Introduction"), paragraph("The study examined household recovery following flooding."),
+        heading("methods", "Methods"), paragraph("We compared survey responses from two districts."),
+        heading("discussion", "Discussion"), citedConclusion, fieldwork,
+        heading("limits", "Limitations"), paragraph("Observations were limited to households that responded to the survey."),
+      ] };
+      const response = await request(api, { document, version, operationId: randomUUID(), origin: "autosave" }, "PATCH");
+      assert.equal(response.status, 200, response.html);
+      return JSON.parse(response.html).version;
+    }
+    async function preview(version) {
+      const response = await request(`${api}/export?version=${version}`);
+      assert.equal(response.status, 200, response.html);
+      return JSON.parse(response.html);
+    }
+
+    const overstatement = "The comparison proves that protective barriers led to faster recovery.";
+    const correction = "Households reported using protective barriers. This comparison does not establish causation.";
+    const initial = await saveManuscript(overstatement, 0);
+    const reviewed = await request(api + "/review");
+    assert.equal(reviewed.status, 200, reviewed.html);
+    const { report } = JSON.parse(reviewed.html);
+    assert.equal(report.version, initial);
+    assert.equal(report.findings.find(({ category }) => category === "argument")?.location.paragraph, 3);
+    const blocked = await preview(initial);
+    assert.equal(blocked.readiness.eligible, false);
+    assert.equal((await request(`${api}/export?version=${initial}&format=readiness&ready=1&preview=${blocked.fingerprint}`)).status, 422);
+    for (const format of ["docx", "pdf"]) {
+      const result = await request(`${api}/export?version=${initial}&format=${format}&ready=1&preview=${blocked.fingerprint}`);
+      assert.equal(result.status, 422, result.html);
+    }
+
+    const revised = await saveManuscript(correction, initial);
+    const ready = await preview(revised);
+    assert.equal(ready.readiness.eligible, true, JSON.stringify(ready.readiness));
+    assert.equal(ready.version, revised);
+    assert.equal(ready.referenceCount, 2);
+    assert.equal(ready.pdfAvailable, true);
+    assert.equal((await request(`${api}/export?version=${revised}&format=docx&ready=1&preview=${blocked.fingerprint}`)).status, 409);
+    const download = await request(`${api}/export?version=${revised}&format=readiness&ready=1&preview=${ready.fingerprint}`);
+    assert.equal(download.status, 200, download.html);
+    assert.match(download.html, /Verified ready/);
+
+    const types = { docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", pdf: "application/pdf" };
+    const exports = new Map();
+    for (const [format, type] of Object.entries(types)) {
+      const path = `${api}/export?version=${revised}&format=${format}&ready=1&preview=${ready.fingerprint}`;
+      const file = await request(path);
+      assert.equal(file.status, 200, `${format} download status`);
+      assert.equal(file.headers.get("content-type"), type);
+      assert.equal(file.headers.get("x-penpal-revision"), String(revised + 1));
+      assert.equal(file.headers.get("x-penpal-readiness"), "verified-ready");
+      assert.equal((await site.newClient().request(path)).status, 401);
+      protectedDownloads.push(path);
+      exports.set(format, file.bytes);
+    }
+    const docx = unzipSync(exports.get("docx"));
+    const xml = Buffer.from(docx["word/document.xml"]).toString("utf8");
+    assert.ok(Buffer.from(docx["docProps/core.xml"]).toString("utf8").includes(`<cp:revision>${revised + 1}</cp:revision>`));
+    assert.match(xml, /w:anchor="PenPalRef1"/);
+    assert.match(xml, /w:name="PenPalRef1"/);
+    assert.match(xml, /w:anchor="PenPalRef2"/);
+    assert.match(xml, /w:name="PenPalRef2"/);
+    const pdf = await getDocumentProxy(new Uint8Array(exports.get("pdf")));
+    try {
+      const { info } = await pdf.getMetadata();
+      assert.ok(info.Subject.endsWith(`Revision ${revised + 1}`));
+      assert.ok(await pdf.getDestination("PenPalRef1"));
+      assert.ok(await pdf.getDestination("PenPalRef2"));
+      const pages = await Promise.all(Array.from({ length: pdf.numPages }, (_, index) => pdf.getPage(index + 1)));
+      const annotations = await Promise.all(pages.map((page) => page.getAnnotations()));
+      assert.ok(annotations.flat().some(({ dest }) => dest === "PenPalRef1"));
+      const { text } = await extractText(pdf, { mergePages: true });
+      for (const contents of [xml, text.replace(/\s+/g, " ")]) {
+        for (const phrase of [correction, "(Example, 2024a)", "(Example, 2024b)", sourceTitle,
+          "Article e00482", doi, partner.title, partner.doi, "Article e01833"]) assert.ok(contents.includes(phrase), `Export includes ${phrase}`);
+        assert.ok(contents.includes("Example, A. (2024a). " + sourceTitle));
+        assert.ok(contents.includes("Example, A. (2024b). " + partner.title));
+        assert.ok(!contents.includes(overstatement));
+      }
+    } finally { await pdf.loadingTask.destroy(); }
+    assert.equal((await preview(initial)).readiness.eligible, false);
+  });
+
   const ownedTables = [
     ["research_projects", `id=eq.${id}`], ["research_sources", `id=eq.${source.id}`],
     ["research_project_revisions", `project_id=eq.${id}&version=eq.${version + 1}`],
     ["research_discovery_jobs", `id=eq.${jobId}`],
+    ["research_datasets", `id=eq.${analysis.datasetId}&select=id`],
+    ["research_analysis_runs", `id=eq.${analysis.runId}`],
+    ["research_methods_revisions", `project_id=eq.${id}&version=eq.${confirmedPlan.version}`],
   ];
   for (const [table, query] of ownedTables) {
     const owner = await select(table, query);
@@ -260,12 +732,52 @@ test("preview email codes open the workspace and authenticated researchers can s
   }
   assert.equal((await request(jobApi)).status, 404);
   assert.equal((await request(projectApi, save)).status, 404);
+  for (const path of protectedDownloads) assert.equal((await request(path)).status, 404);
+  assert.equal((await request(analysis.runPath + "&download=package")).status, 404);
+  assert.equal((await request(analysis.analysisPath, analysis.settings)).status, 404);
+  assert.equal((await request(`${methodsPath}?version=${confirmedPlan.version}`)).status, 404);
+  assert.equal((await request(claimsApi)).status, 404);
 
   await t.test("25 concurrent accounts can read and finish literature searches", async (perf) => {
     await measureResearchPerformance(perf, async (number) => {
       const client = site.newClient();
       await signIn(`researcher-${number}@penpal.example.test`, "Confirm your PenPal email address", client);
       return { client, projectId: await createResearchProject(client, `Concurrency test project ${number}`) };
+    });
+  });
+
+  await t.test("the original researcher can resume the cited manuscript, methods and saved analysis", async () => {
+    await signIn(email, "Your PenPal sign-in code");
+    const reopened = await request(`${projectPath}?view=write`);
+    assert.equal(reopened.status, 200);
+    assert.ok(reopened.html.includes("Cited references") && reopened.html.includes("Example, A."));
+    const evidence = await request(claimsApi);
+    assert.equal(evidence.status, 200, evidence.html);
+    assert.deepEqual(JSON.parse(evidence.html).assessments, [savedClaim]);
+    const savedAnalysis = await request(analysis.runPath);
+    assert.equal(savedAnalysis.status, 200);
+    const { run } = JSON.parse(savedAnalysis.html);
+    assert.equal(run.result.metrics.mean, 2);
+    const methods = await request(methodsPath);
+    assert.equal(methods.status, 200, methods.html);
+    const { revision: reopenedPlan } = JSON.parse(methods.html);
+    assert.deepEqual(reopenedPlan, confirmedPlan);
+    assert.deepEqual(run.manifest.columns.map(({ name }) => name), [reopenedPlan.plan.rows[0].variable]);
+    const packageResponse = await request(analysis.runPath + "&download=package");
+    assert.equal(packageResponse.status, 200);
+    assert.deepEqual(JSON.parse(Buffer.from(unzipSync(packageResponse.bytes)["job.json"])).rows, [[1], [2], [3]]);
+  });
+
+  await t.test("private exports and deletion receipts remain scoped through an interrupted account removal", async () => {
+    const other = site.newClient();
+    await signIn("another-researcher@penpal.example.test", "Your PenPal sign-in code", other);
+    const otherId = await createResearchProject(other, "Independent survivor project");
+    const secondSession = site.newClient();
+    await delay(1100);
+    await signIn(email, "Your PenPal sign-in code", secondSession);
+    await verifyPrivacyLifecycle({
+      site, secondSession, email, other, otherId, id, source, evidenceQuote, analysis, datasetCsv, deletion,
+      readCodeEmail: () => readMessage(email, seen),
     });
   });
 });

@@ -20,7 +20,7 @@ export function RevisionHistory({ projectId, savedVersion, canRestore, citations
   projectId: string;
   savedVersion: number;
   canRestore: boolean;
-  citations: Record<CitationStyle, Map<string, CitationOption>>;
+  citations: Record<CitationStyle, CitationOption[]>;
   onRestore: (revision: DraftRevision) => void;
   onClose: () => void;
   onExport: (version: number) => void;

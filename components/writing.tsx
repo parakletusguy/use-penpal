@@ -1,14 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import { Node, type JSONContent } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import type { Node as EditorNode } from "@tiptap/pm/model";
 import { NodeSelection } from "@tiptap/pm/state";
 import { Bold, BookOpen, Check, Download, History, Italic, Quote, Save, SearchCheck, Table2 } from "lucide-react";
-import type { CitationOption } from "@/lib/citations";
+import { citationLabels, referenceOrder, type CitationOption } from "@/lib/citation-labels";
 import { ProjectRequestError, projectRequest } from "@/lib/api-client";
 import type { AuditSource, CitationLocation } from "@/lib/citation-audit";
 import { readClaimSpan } from "@/lib/claims";
@@ -39,11 +39,10 @@ const format = StarterKit.configure({
   underline: false, trailingNode: false,
 });
 
-function createCitationPresentation(options: Record<CitationStyle, Map<string, CitationOption>>, projectId: string,
-  initialStyle: CitationStyle) {
-  let style = initialStyle;
+function createCitationPresentation(initial: Map<string, CitationOption>, projectId: string) {
+  let options = initial;
   const views = new Set<() => void>();
-  const lookup = (id: string) => options[style].get(id);
+  const lookup = (id: string) => options.get(id);
   const linkAttributes = (source: CitationOption) => source.status === "user-supplied"
     ? { title: "User-supplied citation", "aria-label": source.inline + " · User supplied" } : {};
   const unresolved = "Unresolved citation";
@@ -104,14 +103,31 @@ function createCitationPresentation(options: Record<CitationStyle, Map<string, C
   });
   return {
     extension,
-    setStyle(nextStyle: CitationStyle) {
-      style = nextStyle;
+    setOptions(next: Map<string, CitationOption>) {
+      options = next;
       for (const redraw of views) redraw();
     },
   };
 }
 
 type SaveState = "saved" | "changed" | "saving" | "offline" | "failed" | "conflict";
+
+function DraftNotice({ message }: { message: string }) {
+  const [announcement, setAnnouncement] = useState("");
+  useEffect(() => {
+    // The page behind a modal is inert. Let the dialog close and focus return
+    // before publishing the result to the screen reader.
+    const timer = window.setTimeout(() => setAnnouncement(message), 250);
+    return () => window.clearTimeout(timer);
+  }, [message]);
+
+  return (
+    <>
+      {message && <p className="notice" aria-hidden="true">{message}</p>}
+      <p className="sr-only" role="status" aria-atomic="true">{announcement}</p>
+    </>
+  );
+}
 
 export function Writing({ id, ownerId, title, document, version, initialCitationStyle = defaultCitationStyle, citationOptions, auditSources,
   profileTopic, profileReviews, requestedSection, requestedParagraph, requestedAudit, suggestionsAvailable, abstractSourceIds }: {
@@ -161,13 +177,11 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
   const initialized = useRef(false);
   const active = useRef(false);
   const storageKey = draftStoragePrefix + ownerId + ":" + id;
-  const optionsByStyle = useMemo(() => ({
-    apa: new Map(citationOptions.apa.map((item) => [item.id, item])),
-    harvard1: new Map(citationOptions.harvard1.map((item) => [item.id, item])),
-  }), [citationOptions]);
-  const citations = citationOptions[citationStyle];
-  const options = optionsByStyle[citationStyle];
-  const [presentation] = useState(() => createCitationPresentation(optionsByStyle, id, initialCitationStyle));
+  const citations = useMemo(() => citationLabels(citationOptions[citationStyle], activeIds),
+    [citationOptions, citationStyle, activeIds]);
+  const options = useMemo(() => new Map(citations.map((item) => [item.id, item])), [citations]);
+  const [presentation] = useState(() => createCitationPresentation(options, id));
+  useLayoutEffect(() => { presentation.setOptions(options); }, [presentation, options]);
   const [tableExtension] = useState(() => ManuscriptTable.configure({ onEdit: (editor, position, table) => {
     setTableEdit({ position, document: editor.state.doc, table });
   } }));
@@ -183,7 +197,8 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
     onUpdate({ editor }) {
       const current = draftSchema.safeParse(editor.getJSON());
       if (current.success) {
-        setActiveIds(citedSourceIds(current.data));
+        const ids = citedSourceIds(current.data);
+        setActiveIds((previous) => previous.length === ids.length && previous.every((id, i) => ids[i] === id) ? previous : ids);
         remember(current.data);
       } else setLocalStored(false);
       setEditCount((value) => value + 1);
@@ -242,7 +257,6 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
 
   function applyStyle(style: CitationStyle) {
     selectedStyle.current = style;
-    presentation.setStyle(style);
     setCitationStyle(style);
   }
 
@@ -358,12 +372,13 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
   }
 
   function openPicker() {
-    if (!editor) return;
+    if (!editor || busy.current) return;
     if (editor.state.selection.$from.parent.type.name !== "paragraph") {
       setMessage("Choose a paragraph or use Write here before inserting a citation.");
       return;
     }
     cursor.current = editor.state.selection.to;
+    setDraftNotice("");
     setFilter("");
     setPicker(true);
   }
@@ -506,7 +521,8 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
   }
 
   function insertCitation() {
-    if (!editor || !options.has(chosen)) return;
+    const citation = options.get(chosen);
+    if (!editor || !citation) return;
     let position = cursor.current ?? editor.state.selection.to;
     const lookBehind = (to: number) => editor.state.doc.textBetween(Math.max(0, to - 1), to, "", " ");
     if (/[.!?]/.test(lookBehind(position))) position -= 1;
@@ -515,6 +531,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
     content.push({ type: "citation", attrs: { sourceId: chosen } });
     if (!editor.commands.insertContentAt(position, content)) return;
     setPicker(false);
+    setDraftNotice(`Inserted citation ${citation.inline}.`);
     void saveDraft();
   }
 
@@ -534,7 +551,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
   const used = activeIds.flatMap((sourceId) => {
     const item = options.get(sourceId);
     return item ? [item] : [];
-  }).sort((a, b) => a.bibliography.localeCompare(b.bibliography));
+  }).sort(referenceOrder);
   const unresolved = activeIds.length - used.length;
   const sectionTitle = outlineOf(structuredDraft).find(({ id }) => id === currentSection)?.title ?? "Manuscript";
 
@@ -596,7 +613,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
         </span>
       </p>
       {message && <p className="notice warning" role="alert">{message}</p>}
-      {draftNotice && <p className="notice" role="status">{draftNotice}</p>}
+      <DraftNotice message={draftNotice} />
       {status === "offline" && <p className="notice warning" role="status">
         {localStored ? "Your unsaved edits are kept in this tab. PenPal will retry when you reconnect."
           : "Your unsaved edits are still in the editor. Keep this tab open and retry when you reconnect."}
@@ -618,7 +635,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
               onClick={() => editor?.chain().focus().toggleBold().run()}><Bold size={19} aria-hidden="true" /></button>
             <button className="icon-button" type="button" aria-label="Italic" aria-pressed={formatting?.italic ?? false} disabled={!editor}
               onClick={() => editor?.chain().focus().toggleItalic().run()}><Italic size={19} aria-hidden="true" /></button>
-            <button className="button mint" type="button" disabled={!editor || status === "saving"} onClick={openPicker}>
+            <button className="button mint" type="button" disabled={!editor} aria-disabled={status === "saving"} onClick={openPicker}>
               <Quote size={18} aria-hidden="true" />Insert citation
             </button>
             <button className="button secondary" type="button" disabled={!editor || status === "saving"} onClick={openTable}>
@@ -657,7 +674,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
         </div>
       </div>
       {history && <RevisionHistory projectId={id} savedVersion={savedRevision} canRestore={status === "saved"}
-        citations={optionsByStyle} onRestore={acceptSavedRevision} onClose={() => setHistory(false)} onExport={(selected) => {
+        citations={citationOptions} onRestore={acceptSavedRevision} onClose={() => setHistory(false)} onExport={(selected) => {
           setHistory(false);
           setExportVersion(selected);
         }} />}

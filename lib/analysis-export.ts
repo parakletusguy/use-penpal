@@ -80,7 +80,16 @@ export function buildAnalysisArchive(run: AnalysisRun, source: DatasetSource, as
   const { dataset, content, settings } = source;
   const job = encodeAnalysisJob(packAnalysisJob(dataset, run.dataset_revision, content, settings, run.parameters));
   if (digest(job) !== manifest.inputSha256) throw new AnalysisArchiveConflict("The saved run input could not be reproduced from this dataset revision.");
-  if (digest(assets.runner) !== manifest.runnerSha256) throw new AnalysisArchiveConflict("The Python script for this runner version is unavailable.");
+  let runner = assets.runner;
+  if (digest(runner) !== manifest.runnerSha256) {
+    // Earlier checkouts could use either line ending. Package only the exact bytes recorded by the worker.
+    const lf = Buffer.from(runner).toString("latin1").replaceAll("\r\n", "\n");
+    const recordedRunner = [lf, lf.replaceAll("\n", "\r\n")]
+      .map((script) => Buffer.from(script, "latin1"))
+      .find((script) => digest(script) === manifest.runnerSha256);
+    if (!recordedRunner) throw new AnalysisArchiveConflict("The Python script for this runner version is unavailable.");
+    runner = recordedRunner;
+  }
   const dependencies = new TextDecoder().decode(assets.requirements).split(/\r?\n/);
   if (!["numpy", "scipy"].every((dependency) => {
     const version = manifest.packages[dependency as "numpy" | "scipy"];
@@ -92,7 +101,7 @@ export function buildAnalysisArchive(run: AnalysisRun, source: DatasetSource, as
   });
   const files: Record<string, Uint8Array> = {
     "job.json": job,
-    "runner.py": assets.runner,
+    "runner.py": runner,
     "requirements.txt": assets.requirements,
     "cleaned-data.csv": cleanedDatasetCsv(content, settings),
     "column-dictionary.csv": csv([["Column ID", "Cleaned name", "Type", "Missing cells", "Invalid cells"], ...quality]),
