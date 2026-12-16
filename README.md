@@ -68,7 +68,15 @@ In **Data**, open a saved dataset or cleaning revision and choose a procedure. R
 
 Etta’s explanation uses the saved run’s outputs and draws association conclusions for correlation and regression. Download the cleaned CSV for a saved revision or the reproducibility package for a saved run. The package contains the exact input, hash-checked Python script, dependency lock, cleaned data, dictionary, results, tables, and report. Archive each released runner and its dependency lock when shipping a new version so earlier runs can still export matching artifacts.
 
-For a hosted preview, apply the analysis run migration and provision the worker image on a Linux Docker host. Set `PENPAL_ANALYSIS_IMAGE` to its immutable digest or local image ID and start `python3 workers/analysis/gateway.py` behind the [worker HTTPS proxy](#worker-https-proxy). Set the same URL-safe random `PENPAL_ANALYSIS_WORKER_TOKEN` on the broker and PenPal, and set `PENPAL_ANALYSIS_WORKER_URL` and `PENPAL_ANALYSIS_RUNNER_SHA256` on PenPal. The runner hash must match the byte-for-byte `runner.py` included in the image. Keep these values in server environment settings. Keep analysis disabled for live data until the preview verifies the configured worker and the release gates pass.
+For a hosted preview, apply the analysis run migration and provision the worker image on a Linux Docker host. On a systemd host, install the release checkout at `/opt/penpal/current` and use [penpal-analysis-gateway.service](workers/analysis/penpal-analysis-gateway.service). Create the dedicated `penpal-analysis` service account with access to the host's approved Docker daemon. Store `PENPAL_ANALYSIS_IMAGE` (the immutable digest or local image ID) and `PENPAL_ANALYSIS_WORKER_TOKEN` in the root-owned `/etc/penpal/analysis-gateway.env` file with mode `0600`. Include `DOCKER_HOST` if the daemon uses a different socket. The unit checks that the image is already available and restarts the gateway after a process failure.
+
+```sh
+sudo install -m 0644 workers/analysis/penpal-analysis-gateway.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now penpal-analysis-gateway.service
+```
+
+Place the loopback gateway behind the [worker HTTPS proxy](#worker-https-proxy). Set the same URL-safe random token on PenPal and configure `PENPAL_ANALYSIS_WORKER_URL` and `PENPAL_ANALYSIS_RUNNER_SHA256` there. The runner hash must match the exact `runner.py` included in the image. When switching releases, update the image and matching hash together and run the HTTPS verification before using the worker with researcher data.
 
 Runner 1.0.1 rescales numerical inputs during estimation and reports results in the original units. Deploy the new image and matching SHA-256 together. Recheck earlier Welch tests on extremely small values, tests with large common offsets, and near-perfect regressions as new runs before interpreting them. Existing results keep their original version and hash. The app uses `runner-1.0.0.py` only to reproduce downloads for that version.
 
