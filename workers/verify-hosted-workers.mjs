@@ -5,6 +5,17 @@ const maxAnalysisResponse = 6 * 1024 * 1024;
 const tokenPattern = /^[A-Za-z0-9_-]{32,128}$/;
 const sha256Pattern = /^[a-f0-9]{64}$/;
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const binaryType = "application/octet-stream";
+
+// The encrypted ZIP contains only fixture.txt with the text "Synthetic PenPal scan fixture."
+// Its test passphrase is penpal-fixture.
+const encryptedUpload = Buffer.from(
+  "UEsDBBQACQAAAF1ukF0AAAAAKgAAAB4AAAALACAAZml4dHVyZS50eHRVVA0ABzOJImsziSJrM4kia3V4CwAB" +
+  "BAAAAAAEAAAAAJQO7k88l06rlA0vtNffYE+Z768f3vK4U1ZzH53KAQ7lZKnghqdF83BrYlBLBwiXPO+BKgAA" +
+  "AB4AAABQSwECFAMUAAkAAABdbpBdlzzvgSoAAAAeAAAACwAgAAAAAAAAAAAAtoEAAAAAZml4dHVyZS50eHRV" +
+  "VA0ABzOJImsziSJrM4kia3V4CwABBAAAAAAEAAAAAFBLBQYAAAAAAQABAFkAAACDAAAAAAA=",
+  "base64",
+);
 
 function config(prefix, path, label) {
   const url = URL.parse(process.env[prefix + "_URL"] ?? "");
@@ -51,11 +62,13 @@ async function readAnalysis(response) {
 }
 
 async function verifyScanner(service) {
-  const body = Buffer.from("PenPal synthetic clean upload check.\n", "utf8");
-  await post(service, body, "application/octet-stream", 12_000, 401, false);
-  const response = await post(service, body, "application/octet-stream", 12_000, 204, true);
-  if (response.headers.get("x-penpal-upload-sha256") !== hash(body)) {
-    throw new Error("Upload scanner returned a digest that does not match the fixture.");
+  const cleanUpload = Buffer.from("PenPal synthetic clean upload check.\n", "utf8");
+  await post(service, cleanUpload, binaryType, 12_000, 401, false);
+  for (const [body, status] of [[cleanUpload, 204], [encryptedUpload, 422]]) {
+    const response = await post(service, body, binaryType, 12_000, status, true);
+    if (response.headers.get("x-penpal-upload-sha256") !== hash(body)) {
+      throw new Error("Upload scanner returned a digest that does not match the fixture for HTTP " + status + ".");
+    }
   }
 }
 
@@ -90,7 +103,7 @@ async function main() {
   const runnerHash = process.env.PENPAL_ANALYSIS_RUNNER_SHA256;
   if (!sha256Pattern.test(runnerHash ?? "")) throw new Error("Configure the expected analysis runner SHA-256.");
   await verifyScanner(scanner);
-  console.log("Upload scanner verified over HTTPS with matching file digest.");
+  console.log("Upload scanner verified over HTTPS. Clean text accepted, encrypted ZIP blocked, both digests matched.");
   await verifyAnalysis(analysis, runnerHash);
   console.log("Analysis worker verified over HTTPS with matching manifest and mean 2 from 3 rows.");
 }
