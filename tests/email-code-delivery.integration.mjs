@@ -3,7 +3,7 @@ import { createHash, createHmac, randomUUID } from "node:crypto";
 import { createServer, request as sendRequest } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
-import { unzipSync } from "fflate";
+import { unzipSync, zipSync } from "fflate";
 import { extractText, getDocumentProxy } from "unpdf";
 import { startEmailCodeSite } from "./support/email-code-site.mjs";
 import { verifyPrivacyLifecycle } from "./support/privacy-lifecycle.mjs";
@@ -745,6 +745,102 @@ test("preview email codes open the workspace and authenticate citation and datas
       }
     } finally { await pdf.loadingTask.destroy(); }
     assert.equal((await preview(initial)).readiness.eligible, false);
+  });
+
+  await t.test("mapped Word imports preserve citations and history across every pathway and study mode", async (pathways) => {
+    const mappedText = "The imported notes describe local interview procedures.";
+    const skippedText = "Unselected note for an unrelated manuscript.";
+    const draftText = "The saved reference informs the existing chapter";
+    const original = Buffer.from(zipSync({ "word/document.xml": Buffer.from(`
+      <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Interview notes</w:t></w:r></w:p>
+        <w:p><w:r><w:t>${mappedText}</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Unrelated notes</w:t></w:r></w:p>
+        <w:p><w:r><w:t>${skippedText}</w:t></w:r></w:p>
+      </w:body></w:document>`) }));
+    const templates = [
+      { pathway: "undergraduate", heading: "Research question" },
+      { pathway: "masters", heading: "Conceptual framework" },
+      { pathway: "doctoral", heading: "Research problem and contribution" },
+      { pathway: "paper", heading: "Background" },
+    ];
+    for (const { pathway, heading } of templates) {
+      for (const mode of ["proposal", "completed"]) {
+        await pathways.test(`${pathway} ${mode}`, async () => {
+          const projectId = await createResearchProject(site, `Mapped manuscript ${pathway} ${mode}`, { pathway, mode });
+          const api = `/api/projects/${projectId}`;
+          const history = `${api}/revisions`;
+          const initial = await request(`${history}?version=0`);
+          assert.equal(initial.status, 200, initial.html);
+          const { document, version } = JSON.parse(initial.html).revision;
+          const headings = document.content.filter(({ type }) => type === "sectionHeading");
+          assert.ok(headings.some(({ attrs }) => attrs.title === heading));
+          assert.ok(headings.some(({ attrs }) => attrs.id === (mode === "proposal" ? "analysis-plan" : "results")));
+          const literature = document.content.findIndex(({ type, attrs }) => type === "sectionHeading" && attrs.id === "literature");
+          assert.ok(literature >= 0 && document.content[literature + 1].type === "paragraph");
+          const savedSource = await request(api, save);
+          assert.equal(savedSource.status, 200, savedSource.html);
+          const { source: cited } = JSON.parse(savedSource.html);
+          assert.equal(cited.verification, "verified");
+          document.content[literature + 1].content = [{ type: "text", text: draftText + " " },
+            { type: "citation", attrs: { sourceId: cited.id } }];
+          const saved = await request(api, { document, version, operationId: randomUUID(), origin: "autosave" }, "PATCH");
+          assert.equal(saved.status, 200, saved.html);
+          const citedVersion = JSON.parse(saved.html).version;
+
+          const archive = await request(`${api}/imports`, original, "POST", {
+            "Content-Type": "application/octet-stream", "x-penpal-file-name": "interview-notes.docx",
+          });
+          assert.equal(archive.status, 201, archive.html);
+          const { manuscript } = JSON.parse(archive.html);
+          assert.equal(manuscript.state, "ready");
+          assert.deepEqual(manuscript.sections.map(({ heading }) => heading), ["Interview notes", "Unrelated notes"]);
+          const importPath = `${api}/imports/${manuscript.id}`;
+          const originalPath = `${importPath}?download=1`;
+          protectedDownloads.push(originalPath);
+          const mapping = { version: citedVersion, operationId: randomUUID(),
+            mapping: [{ kind: "section", id: "literature" }, { kind: "skip" }] };
+          const applied = await request(importPath, mapping);
+          assert.equal(applied.status, 200, applied.html);
+          const { revision: imported } = JSON.parse(applied.html);
+          assert.equal(imported.import_id, manuscript.id);
+          assert.equal(imported.version, citedVersion + 1);
+          assert.deepEqual(imported.document.content[literature + 1].content, document.content[literature + 1].content);
+          assert.equal(imported.document.content[literature + 2].content[0].text, mappedText);
+          assert.doesNotMatch(JSON.stringify(imported.document), /Unselected note/);
+
+          const retry = await request(importPath, mapping);
+          assert.equal(retry.status, 200, retry.html);
+          assert.equal(JSON.parse(retry.html).revision.version, imported.version);
+          const stale = await request(importPath, { ...mapping, operationId: randomUUID() });
+          assert.equal(stale.status, 409, stale.html);
+
+          const restored = await request(history, { version: imported.version, restoreVersion: citedVersion, operationId: randomUUID() });
+          assert.equal(restored.status, 200, restored.html);
+          assert.doesNotMatch(JSON.stringify(JSON.parse(restored.html).revision.document), /imported notes/);
+          const prior = await request(`${history}?version=${imported.version}`);
+          assert.equal(prior.status, 200, prior.html);
+          assert.deepEqual(JSON.parse(prior.html).revision, imported);
+          const retained = await request(originalPath);
+          assert.equal(retained.status, 200, retained.html);
+          assert.deepEqual(retained.bytes, original);
+
+          const previewPath = `${api}/export?version=${imported.version}`;
+          const preview = await request(previewPath);
+          assert.equal(preview.status, 200, preview.html);
+          const { fingerprint, referenceCount } = JSON.parse(preview.html);
+          assert.equal(referenceCount, 1);
+          const exported = await request(`${previewPath}&format=docx&preview=${fingerprint}`);
+          assert.equal(exported.status, 200);
+          assert.equal(exported.headers.get("x-penpal-revision"), String(imported.version + 1));
+          const xml = Buffer.from(unzipSync(exported.bytes)["word/document.xml"]).toString("utf8");
+          for (const expected of [draftText, mappedText, "(Example, 2024)", doi, 'w:anchor="PenPalRef1"']) {
+            assert.ok(xml.includes(expected), `Word export includes ${expected}`);
+          }
+          assert.ok(!xml.includes(skippedText));
+        });
+      }
+    }
   });
 
   const ownedTables = [
