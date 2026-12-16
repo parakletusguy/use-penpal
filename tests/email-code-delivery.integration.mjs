@@ -15,6 +15,7 @@ const authOrigin = process.env.PENPAL_TEST_AUTH_ORIGIN;
 const databaseOrigin = process.env.PENPAL_TEST_DATABASE_ORIGIN;
 const productionOrigin = "https://production.penpal.example.test";
 const doi = "10.1234/penpal-ci-citation";
+const publishedDoi = "10.1234/penpal-ci-published-copy";
 const sourceTitle = "Household flood protection and recovery";
 const workId = "W40001";
 const disputedId = "W40002";
@@ -37,6 +38,7 @@ function useProviderFixtures(t) {
   const originalFetch = globalThis.fetch;
   const searches = [];
   const claimRequests = [];
+  let copyVersion = "submittedVersion";
   const work = {
     id: `https://openalex.org/${workId}`, display_name: sourceTitle,
     doi: `https://doi.org/${doi}`, publication_year: 2024,
@@ -58,6 +60,13 @@ function useProviderFixtures(t) {
         return Response.json({ results: [work] });
       }
       if (url.pathname === `/works/${workId}`) return Response.json(work);
+      if (url.pathname === `/works/doi:${publishedDoi}`) {
+        const venue = { id: "https://openalex.org/S40001" };
+        return Response.json({ ...work, locations: [
+          { doi: work.doi, version: "publishedVersion", source: venue },
+          { doi: publishedDoi, version: copyVersion, source: venue },
+        ] });
+      }
       if (url.pathname === `/works/${partner.id}`) return Response.json({
         ...work, id: `https://openalex.org/${partner.id}`, doi: partner.doi, display_name: partner.title,
       });
@@ -72,6 +81,7 @@ function useProviderFixtures(t) {
         return Response.json({ message: { items: [reference] } });
       }
       if (url.pathname === `/works/${doi}`) return Response.json({ message: reference });
+      if (url.pathname === `/works/${publishedDoi}`) return Response.json({ message: { ...reference, DOI: publishedDoi } });
       if (url.pathname === `/works/${partner.doi}`) return Response.json({ message: {
         ...reference, DOI: partner.doi, title: [partner.title], "article-number": "e01833",
       } });
@@ -97,7 +107,7 @@ function useProviderFixtures(t) {
     return originalFetch(input, options);
   };
   t.after(() => { globalThis.fetch = originalFetch; });
-  return { searches, claimRequests };
+  return { searches, claimRequests, markCopyPublished: () => { copyVersion = "publishedVersion"; } };
 }
 
 function createSupabaseGateway(captureUser, deletion, renewal) {
@@ -242,7 +252,7 @@ test("preview email codes open the workspace and authenticate citation and datas
   const marker = process.env.PENPAL_TEST_SCAN_MARKER;
   assert.ok(marker && process.env.PENPAL_UPLOAD_SCANNER_URL && process.env.PENPAL_UPLOAD_SCANNER_TOKEN,
     "Start the packaged scanner with workers/upload-scan/test-compose.sh");
-  const { searches: providerSearches, claimRequests } = useProviderFixtures(t);
+  const { searches: providerSearches, claimRequests, markCopyPublished } = useProviderFixtures(t);
   for (const url of [authOrigin, inboxOrigin, databaseOrigin]) {
     assert.match(url, /^http:\/\/127\.0\.0\.1:\d+$/, "Use only the disposable loopback services for the privacy tests");
   }
@@ -796,6 +806,41 @@ test("preview email codes open the workspace and authenticate citation and datas
     const packageResponse = await request(analysis.runPath + "&download=package");
     assert.equal(packageResponse.status, 200);
     assert.deepEqual(JSON.parse(Buffer.from(unzipSync(packageResponse.bytes)["job.json"])).rows, [[1], [2], [3]]);
+  });
+
+  await t.test("a published DOI upgrades the existing source and keeps its DOI in the saved bibliography", async () => {
+    const aliasProject = await createResearchProject(site, "Published DOI project");
+    const path = `/api/projects/${aliasProject}`;
+    const input = { action: "save-doi", doi: publishedDoi };
+    const initial = await request(path, input);
+    assert.equal(initial.status, 200, initial.html);
+    const initialSource = JSON.parse(initial.html).source;
+    assert.equal(initialSource.verification, "conflict");
+    assert.equal(initialSource.workId, null);
+
+    markCopyPublished();
+    const response = await request(path, input);
+    assert.equal(response.status, 200, response.html);
+    const published = JSON.parse(response.html).source;
+    assert.equal(published.id, initialSource.id);
+    assert.equal(published.verification, "verified");
+    assert.equal(published.reference.DOI, publishedDoi);
+    assert.equal(published.workId, workId);
+    const repeated = await request(path, input);
+    assert.equal(JSON.parse(repeated.html).source.id, published.id);
+
+    const alternate = await request(projectApi, input);
+    assert.equal(alternate.status, 409, alternate.html);
+    const stored = await select("research_projects", `id=eq.${aliasProject}&select=draft,draft_version`);
+    const [{ draft: document, draft_version: version }] = await stored.json();
+    document.content.find(({ type }) => type === "paragraph").content = [
+      { type: "citation", attrs: { sourceId: published.id } },
+    ];
+    const committed = await request(path, { document, version, operationId: randomUUID(), origin: "autosave" }, "PATCH");
+    assert.equal(committed.status, 200, committed.html);
+    const reopened = await request(`/app/projects/${aliasProject}?view=write`);
+    assert.equal(reopened.status, 200, reopened.html);
+    assert.ok(reopened.html.includes(publishedDoi), "The bibliography retains the DOI that the researcher entered");
   });
 
   await t.test("private exports and deletion receipts remain scoped through an interrupted account removal", async () => {

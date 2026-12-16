@@ -13,6 +13,7 @@ type Context = { params: Promise<{ id: string }> };
 type Operation = "literature" | "draft";
 
 const fail = (error: string, status: number) => NextResponse.json({ error }, { status });
+const differentSavedDoi = () => fail("An existing source has a different DOI for this record. Review it in Saved sources.", 409);
 function limitReached(traceId: string) {
   logDiscoveryQuota({ traceId, attempt: 1 });
   return NextResponse.json({ error: dailyLimitMessage, code: "discovery_quota_exhausted", retryable: false, traceId },
@@ -75,7 +76,7 @@ async function handle(request: Request, context: Context, operation: Operation) 
       try {
         const source = await saveDoiSource(session, id, doi, request.signal, doiRequest.data.keepSeparateFrom);
         if (source === "quota") return limitReached(randomUUID());
-        if (source === "conflict") return fail("An existing source has a different DOI for this record. Review it in Saved sources.", 409);
+        if (source === "conflict") return differentSavedDoi();
         if (!source) return fail("Neither provider found this DOI. Check the identifier and try again.", 404);
         return NextResponse.json(source);
       } catch {
@@ -98,6 +99,7 @@ async function handle(request: Request, context: Context, operation: Operation) 
     const source = sourceInput.safeParse(input);
     if (!source.success) return fail("Enter a search of 2–220 characters or select a source.", 400);
     const saved = await saveSource(session, id, source.data.workId, request.signal, source.data.keepSeparateFrom);
+    if (saved === "conflict") return differentSavedDoi();
     return saved ? NextResponse.json(saved) : fail("This source is no longer available.", 404);
   } catch {
     return fail(operation === "draft" ? "We couldn’t save your draft. Your changes are still here."

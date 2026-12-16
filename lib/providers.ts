@@ -378,12 +378,25 @@ export async function verifyWork(record: DiscoveryRecord, signal?: AbortSignal):
   }
 }
 
+function isPublishedDoiAtSameVenue(work: unknown, canonicalDoi: string, requestedDoi: string) {
+  const venues = list(object(work).locations).flatMap((raw) => {
+    const location = object(raw);
+    const venue = text(object(location.source).id);
+    const doi = normalizeDoi(location.doi);
+    return location.version === "publishedVersion" && venue && doi ? [{ venue, doi }] : [];
+  });
+  const canonicalVenues = new Set(venues.filter(({ doi }) => doi === canonicalDoi).map(({ venue }) => venue));
+  return venues.some(({ doi, venue }) => doi === requestedDoi && canonicalVenues.has(venue));
+}
+
 export async function resolveDoi(doi: string, signal?: AbortSignal): Promise<{
   record: DiscoveryRecord;
   verification: VerificationResult;
 } | null> {
+  const openAlexDoiUrl = openAlexUrl("/works/doi:" + doiPath(doi));
+  openAlexDoiUrl.searchParams.set("select", fields + ",locations");
   const [openAlexWork, crossref] = await Promise.allSettled([
-    openAlex(openAlexUrl("/works/doi:" + doiPath(doi)), signal),
+    openAlex(openAlexDoiUrl, signal),
     crossrefWork(doi, signal),
   ]);
   const retrievedAt = new Date().toISOString();
@@ -402,6 +415,11 @@ export async function resolveDoi(doi: string, signal?: AbortSignal): Promise<{
 
   const metadata = crossRecord && crossrefRecord(crossRecord, retrievedAt);
   if (metadata?.doi === doi) {
+    if (openRecord?.doi && openAlexWork.status === "fulfilled" && isPublishedDoiAtSameVenue(openAlexWork.value, openRecord.doi, doi)) {
+      const record = { ...openRecord, doi, publication: metadata.publication, abstract: null, publicationStatus: statusFromCrossref };
+      const verification = assessMetadata(record, crossRecord);
+      if (verification.status === "verified") return { record, verification };
+    }
     const status = openRecord?.doi ? "conflict" : openAlexWork.status === "rejected" ? "unavailable" : "unresolved";
     return {
       record: { ...metadata, publicationStatus: statusFromCrossref },

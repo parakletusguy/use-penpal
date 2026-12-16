@@ -129,7 +129,7 @@ function sourceKey(record: DiscoveryRecord) {
 }
 
 async function storeSource(session: Session, projectId: string, record: DiscoveryRecord,
-  result: VerificationResult, duplicate: SavedSource | null, reviewedIds: string[] = []): Promise<SourceSaveResponse | null> {
+  result: VerificationResult, duplicate: SavedSource | null, reviewedIds: string[] = []): Promise<SourceSaveResponse | "conflict" | null> {
   const key = sourceKey(record);
   const { publicationStatus, ...sourceRecord } = record;
   const checks = { ...publicationStatus, ...result.publicationStatus };
@@ -137,6 +137,12 @@ async function storeSource(session: Session, projectId: string, record: Discover
     if (source.doi !== record.doi || source.workId !== record.workId) return { source };
     const savedStatus = await recordPublicationStatus(session, projectId, source, checks);
     return { source: { ...source, publicationStatus: savedStatus } };
+  }
+  async function recoverConcurrentSave() {
+    const matchingWork = record.workId ? await lookupSource(session, projectId, "provider_work_id", record.workId) : null;
+    if (matchingWork?.doi && record.doi && matchingWork.doi !== record.doi) return "conflict" as const;
+    const existing = await lookupSource(session, projectId, "source_key", key) ?? (!record.doi ? matchingWork : null);
+    return existing ? { source: existing } : null;
   }
   const change = {
     verification: result.status,
@@ -154,10 +160,7 @@ async function storeSource(session: Session, projectId: string, record: Discover
     const { data, error } = await (duplicate.workId
       ? update.eq("provider_work_id", duplicate.workId)
       : update.is("provider_work_id", null)).select(sourceColumns).maybeSingle();
-    if (error?.code === "23505") {
-      const existing = await lookupSource(session, projectId, "source_key", key);
-      return existing ? { source: existing } : null;
-    }
+    if (error?.code === "23505") return recoverConcurrentSave();
     if (error) throw error;
     const source = data ? toSource(data as SourceRow) : await lookupSource(session, projectId, "source_key", key);
     return source ? savedWithStatus(source) : null;
@@ -168,11 +171,7 @@ async function storeSource(session: Session, projectId: string, record: Discover
     p_owner_id: session.id, p_project_id: projectId, p_source_key: key, p_record: sourceRecord,
     p_verification: result.status, p_reference: result.reference, p_reviewed_ids: reviewedIds,
   });
-  if (error?.code === "23505") {
-    const existing = await lookupSource(session, projectId, "source_key", key) ??
-      (record.workId && !record.doi ? await lookupSource(session, projectId, "provider_work_id", record.workId) : null);
-    return existing ? { source: existing } : null;
-  }
+  if (error?.code === "23505") return recoverConcurrentSave();
   if (error) throw error;
   const saved = data as SaveResult | null;
   if (!saved) return null;
@@ -202,7 +201,7 @@ export async function saveDoiSource(session: Session, projectId: string, doi: st
   if (!resolved) return existing ? { source: existing } : null;
   const { record, verification } = resolved;
   if (existing?.workId && !record.workId) return { source: existing };
-  const matchingWork = !existing && record.workId
+  const matchingWork = record.workId && record.workId !== existing?.workId
     ? await lookupSource(session, projectId, "provider_work_id", record.workId)
     : null;
   if (matchingWork?.doi && matchingWork.doi !== doi) return "conflict" as const;
