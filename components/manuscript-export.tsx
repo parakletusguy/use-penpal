@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { Download } from "lucide-react";
 import { Modal } from "@/components/primitives";
@@ -17,6 +17,9 @@ export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClo
 }) {
   const path = "/api/projects/" + projectId + "/export?version=" + version;
   const optionsId = useId();
+  const dialogTitle = useRef<HTMLSpanElement>(null);
+  const refreshButton = useRef<HTMLButtonElement>(null);
+  const failedDownload = useRef<HTMLButtonElement>(null);
   const [preview, setPreview] = useState<ManuscriptExportPreview>();
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -46,7 +49,14 @@ export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClo
     return () => controller.abort();
   }, [path, refresh, settingsBody]);
 
+  useEffect(() => {
+    const trigger = failedDownload.current;
+    failedDownload.current = null;
+    if (trigger && document.activeElement === trigger) refreshButton.current?.focus();
+  }, [error]);
+
   function retryPreview() {
+    if (document.activeElement === refreshButton.current) dialogTitle.current?.focus();
     setError("");
     setNotice("");
     setChanged(false);
@@ -55,8 +65,8 @@ export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClo
     setRefresh((count) => count + 1);
   }
 
-  async function download(format: ExportFormat) {
-    if (downloadDisabled || !preview) return;
+  async function download(format: ExportFormat, trigger: HTMLButtonElement) {
+    if (downloadDisabled || !preview || (format === "pdf" && !preview.pdfAvailable)) return;
     setBusy(format);
     setError("");
     setNotice("");
@@ -65,8 +75,11 @@ export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClo
       const response = await fetch(path + "&format=" + format + "&preview=" + preview.fingerprint + approval,
         { method: "POST", body: settingsBody, headers: jsonHeaders, signal: AbortSignal.timeout(30_000) });
       if (!response.ok) {
-        if (response.status === 409) setChanged(true);
         const failure: { error?: string } | null = await response.json().catch(() => null);
+        if (response.status === 409) {
+          failedDownload.current = trigger;
+          setChanged(true);
+        }
         throw new Error(failure?.error ?? "The download could not be prepared.");
       }
       const file = URL.createObjectURL(await response.blob());
@@ -85,12 +98,13 @@ export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClo
     }
   }
 
-  return <Modal title="Export manuscript" onClose={onClose} dismissible={!busy}>
+  return <Modal title={<span ref={dialogTitle} tabIndex={-1}>Export manuscript</span>} onClose={onClose} dismissible={!busy}>
     {pendingEdits && <p className="notice warning">Save current edits and reopen export to include them.</p>}
     <p className={notice ? "notice" : preview || error ? "sr-only" : undefined} role="status" aria-atomic="true">{statusMessage}</p>
     <div className={error ? "notice warning" : "sr-only"}>
       <p role="alert" aria-atomic="true">{error}</p>
-      {error && (!preview || changed) && <button className="text-button inline-link" type="button" onClick={retryPreview}>Refresh preview</button>}
+      {error && (!preview || changed) && <button className="text-button inline-link" type="button" ref={refreshButton}
+        onClick={retryPreview}>Refresh preview</button>}
     </div>
     <div className="form-stack">
       {preview && <div className="export-summary">
@@ -148,14 +162,16 @@ export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClo
           <p className="profile-field-note">Readiness reflects PenPal’s manuscript checks.</p>
         </details>
         <div className="dialog-actions">
-          {preview.warnings.length > 0 && <button className="button secondary" type="button" disabled={downloadDisabled}
-            onClick={() => void download("warnings")}>Download warnings</button>}
-          <button className="button secondary" type="button" disabled={downloadDisabled}
-            onClick={() => void download("readiness")}>{busy === "readiness" ? "Preparing report…" : "Download readiness report"}</button>
-          <button className="button primary" type="button" disabled={downloadDisabled} onClick={() => void download("docx")}>
+          {preview.warnings.length > 0 && <button className="button secondary" type="button" aria-disabled={downloadDisabled || undefined}
+            onClick={(event) => void download("warnings", event.currentTarget)}>Download warnings</button>}
+          <button className="button secondary" type="button" aria-disabled={downloadDisabled || undefined}
+            onClick={(event) => void download("readiness", event.currentTarget)}>{busy === "readiness" ? "Preparing report…" : "Download readiness report"}</button>
+          <button className="button primary" type="button" aria-disabled={downloadDisabled || undefined}
+            onClick={(event) => void download("docx", event.currentTarget)}>
             <Download size={17} aria-hidden="true" />{busy === "docx" ? "Preparing DOCX…" : verified ? "Download DOCX" : "Download draft DOCX"}
           </button>
-          <button className="button secondary" type="button" disabled={downloadDisabled || !preview.pdfAvailable} onClick={() => void download("pdf")}>
+          <button className="button secondary" type="button" disabled={!preview.pdfAvailable} aria-disabled={downloadDisabled || undefined}
+            onClick={(event) => void download("pdf", event.currentTarget)}>
             <Download size={17} aria-hidden="true" />{busy === "pdf" ? "Preparing PDF…" : verified ? "Download PDF" : "Download draft PDF"}
           </button>
         </div>

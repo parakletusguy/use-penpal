@@ -195,6 +195,7 @@ export function AnalysisWorkspace({ view, endpoint, dirty }: { view: DatasetView
   }
 
   function submit() {
+    if (!canStart || !first || (paired && !second)) return;
     if (grouped && (!groupA || !groupB) || procedure === "one-sample-t" && !mean.trim()) {
       setError(grouped ? "Enter the two group values from the dataset." : "Enter a comparison mean.");
       return;
@@ -242,7 +243,8 @@ export function AnalysisWorkspace({ view, endpoint, dirty }: { view: DatasetView
             : <input maxLength={4000} disabled={busy} value={value} onChange={(event) => setValue(event.target.value)} />}</label>)}
       </div>
       {grouped && <p className="profile-field-note">Use the exact values from the grouping column. The test reports the first group mean minus the second.</p>}
-      <div><button className="button primary" type="button" disabled={!canStart || !first || (paired && !second)} onClick={submit}>Run analysis</button></div>
+      <div><button className="button primary" type="button" disabled={!first || (paired && !second) || dirty}
+        aria-disabled={!canStart || undefined} onClick={submit}>Run analysis</button></div>
     </>}
     {run && <RunDetails run={run} path={path} disabled={!canStart} onRerun={() => start(run.parameters, run.dataset_revision)} />}
     {history && history.runs.length > 0 && <section className="form-stack" aria-label="Analysis history">
