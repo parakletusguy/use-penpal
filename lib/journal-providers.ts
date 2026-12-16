@@ -52,6 +52,12 @@ function articleType(title: string, declared?: unknown) {
   return null;
 }
 
+function isPublicationNotice(title: string, declared?: unknown) {
+  return declared === "erratum" || declared === "retraction" ||
+    /^(?:(?:author|publisher|editorial)\s+)?(?:correction|erratum|corrigendum|retraction)(?:\s*[:–—-]|\s+(?:to|for)\b)/iu.test(title) ||
+    /^(?:retraction of|expression of concern)\b/iu.test(title);
+}
+
 export function parseOpenAlexJournal(input: unknown, retrievedAt: string): JournalRecord | undefined {
   const work = object(input);
   const data = object(object(work.primary_location).source);
@@ -65,7 +71,7 @@ export function parseOpenAlexJournal(input: unknown, retrievedAt: string): Journ
   return { id: `openalex:${journalId[1]}`, title, issns: issnsOf([data.issn_l, ...list(data.issn)]), identity: evidence,
     publisher: text(data.host_organization_name) || undefined, indexing: [source("OpenAlex", evidence)],
     access: typeof data.is_oa === "boolean" ? source(data.is_oa ? "open" : "mixed-or-subscription", evidence) : undefined,
-    examples: article && year ? [{ title: article, year, type: articleType(article, work.type), evidence: {
+    examples: article && year && !isPublicationNotice(article, work.type) ? [{ title: article, year, type: articleType(article, work.type), evidence: {
       ...evidence, url: `https://openalex.org/works/${workId[1]}`,
     } }] : [],
   };
@@ -82,7 +88,7 @@ export function parseCrossrefJournal(input: unknown, retrievedAt: string): Journ
   if (data.type !== "journal-article" || !title || !issns.length || !/^10\.\d{4,9}\/[^\s]+$/u.test(doi)) return;
   const evidence = { provider: "crossref", url: "https://api.crossref.org/journals/" + issns[0], retrievedAt } as const;
   return { id: "crossref:" + issns[0], title, issns, identity: evidence, publisher: text(data.publisher) || undefined,
-    examples: article && year ? [{ title: article, year, type: articleType(article), evidence: { ...evidence,
+    examples: article && year && !isPublicationNotice(article) ? [{ title: article, year, type: articleType(article), evidence: { ...evidence,
       url: "https://doi.org/" + doi.split("/").map(encodeURIComponent).join("/") } }] : [], indexing: [],
   };
 }
@@ -150,7 +156,7 @@ export async function discoverJournals(input: JournalSearchInput, context: Journ
   const articleMatches = [open, cross].flatMap((result) => result.status === "fulfilled" ? result.value : [])
     .filter(({ examples }) => examples.some(({ year }) => year >= firstYear && year <= currentYear));
   const found = [...(doaj.status === "fulfilled" ? doaj.value : []), ...articleMatches];
-  const candidates = rankJournals(mergeJournalRecords(found), { ...input, access: "any", fees: "any", indexing: "any" }, context);
+  const candidates = rankJournals(mergeJournalRecords(found), { ...input, access: "any", fees: "any", indexing: "any" }, context, "directory-lookup");
   const issns = [...new Set(candidates.filter(({ indexing }) => !indexing.some(({ value }) => value === "DOAJ"))
     .slice(0, 12).flatMap((item) => item.issns.slice(0, 2)))];
   if (issns.length && !options.signal.aborted) {

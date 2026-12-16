@@ -97,6 +97,42 @@ test("multi-keyword matches need more than one shared topic term", () => {
   assert.deepEqual(rankJournals([broad], { ...input, keywords: "finance" }, context).map(({ id }) => id), [broad.id]);
 });
 
+test("journal matches cite a scope or article that contains the required keywords together", () => {
+  const context = { title: "Class size and reading achievement", topic: "Primary school reading", abstract: "" };
+  const input: JournalSearchInput = { version: 5, keywords: "reading education", articleType: "research",
+    access: "open", fees: "none", indexing: "doaj" };
+  const withEvidence = parseDoajJournal({ ...directory, bibjson: {
+    ...directory.bibjson, title: "Clinical Practice Review", keywords: ["medical education"],
+  } }, at)!;
+  const article = (title: string, path: string) => ({ title, type: "research" as const, year: currentYear,
+    evidence: { provider: "crossref" as const, url: "https://doi.org/10.1111/" + path, retrievedAt: at } });
+  const scattered = { ...withEvidence, examples: [
+    article("Reading cardiac images", "images"), article("Survey of continuing medical education", "training"),
+  ] };
+  const scopeMatch = { ...withEvidence, id: "doaj:scope", issns: ["1068-2341"],
+    title: "Reading Research", scope: { ...withEvidence.scope!, value: ["literacy education"] } };
+  const topicalArticle = article("A study of reading education in primary classrooms", "classrooms");
+  const articleMatch = { ...withEvidence, id: "doaj:article", issns: ["0952-1895"], title: "Interdisciplinary Studies",
+    examples: [topicalArticle] };
+  const matches = matchJournals([scattered, scopeMatch, articleMatch], input, context);
+  assert.deepEqual(new Set(matches.map(({ id }) => id)), new Set([scopeMatch.id, articleMatch.id]));
+  assert.equal(matches.find(({ id }) => id === scopeMatch.id)?.score.scopeExample, undefined);
+  assert.deepEqual(matches.find(({ id }) => id === articleMatch.id)?.score.scopeExample, topicalArticle);
+  assert.deepEqual(matches.map(({ score }) => score.matchedTerms), [["reading", "education"], ["reading", "education"]]);
+});
+
+test("publication notices cannot establish journal scope or article type", () => {
+  const notices = [
+    parseCrossrefJournal({ ...crossref, title: ["Correction to a study of reading education"] }, at)!,
+    parseOpenAlexJournal({ ...open, type: "article", title: "Publisher correction: Reading education" }, at)!,
+    parseOpenAlexJournal({ ...open, type: "erratum", title: "Primary school reading education" }, at)!,
+  ];
+  assert.ok(notices.every(({ examples }) => examples.length === 0));
+  assert.equal(parseCrossrefJournal({
+    ...crossref, title: ["Correction of reading errors in primary education: a case study"],
+  }, at)?.examples.length, 1);
+});
+
 test("directory lookup uses bounded criteria, verifies membership by ISSN and retains partial results", async () => {
   const requests: URL[] = [];
   const fetcher: typeof fetch = async (request) => {
