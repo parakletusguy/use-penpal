@@ -49,7 +49,9 @@ function JournalCard({ match, projectId, articleType }: { match: JournalMatch; p
     <details className="journal-details">
       <summary>Why it matches</summary>
       <ul>
-        <li>Scope relevance {score.scope}/50 · Matched {score.matchedTerms.join(", ")} in available journal metadata and article titles.</li>
+        <li>Scope relevance {score.scope}/50 · Matched {score.matchedTerms.join(", ")} in {score.scopeExample
+          ? <ExternalLink href={score.scopeExample.evidence.url}>{score.scopeExample.title} ({score.scopeExample.year})</ExternalLink>
+          : "the journal title and scope metadata"}.</li>
         <li>Article type {score.articleType}/20 · {score.typeExample
           ? <ExternalLink href={score.typeExample.evidence.url}>{score.typeExample.title} ({score.typeExample.year})</ExternalLink>
           : `No ${manuscriptTypes[articleType].toLowerCase()} example was identified in the retrieved records.`}</li>
@@ -107,7 +109,7 @@ export function JournalMatching({ projectId, title, version, keywords, hasAbstra
         <div className="field"><label htmlFor={formId + "-keywords"}>Topic keywords</label>
           <input id={formId + "-keywords"} value={input.keywords} maxLength={180} minLength={2} required disabled={pending}
             onChange={(event) => setInput({ ...input, keywords: event.target.value })} />
-          <p className="profile-field-note">PenPal sends these keywords to DOAJ, OpenAlex and Crossref. The manuscript {hasAbstract ? "and abstract stay" : "stays"} in PenPal. For multi-keyword searches, a match needs at least two of those terms.</p>
+          <p className="profile-field-note">PenPal sends these keywords to DOAJ, OpenAlex and Crossref. The manuscript {hasAbstract ? "and abstract stay" : "stays"} in PenPal. Multi-keyword searches need at least two terms in the journal’s title and scope or in one recent article title.</p>
         </div>
         <div className="field"><label htmlFor={formId + "-type"}>Article type</label>
           <select id={formId + "-type"} value={input.articleType} disabled={pending} onChange={(event) => {
