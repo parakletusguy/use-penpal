@@ -64,7 +64,11 @@ export function toDiscoveryRecord(input: unknown, retrievedAt: string): Discover
   if (!id || !title) return null;
   const authorships = list(work.authorships);
   const authors = authorships.slice(0, 100)
-    .map((entry) => text(object(object(entry).author).display_name, 200))
+    .map((entry) => {
+      const authorship = object(entry);
+      const creditedName = text(authorship.raw_author_name, 200);
+      return creditedName && nameWords(creditedName) ? creditedName : text(object(authorship.author).display_name, 200);
+    })
     .filter((name): name is string => name !== null);
 
   return {
@@ -72,7 +76,7 @@ export function toDiscoveryRecord(input: unknown, retrievedAt: string): Discover
     title,
     doi: normalizeDoi(work.doi),
     authors,
-    ...(authors.length !== authorships.length && { incompleteAuthors: true }),
+    ...((work.is_authors_truncated === true || authors.length !== authorships.length) && { incompleteAuthors: true }),
     year: year(work.publication_year),
     publication: text(object(object(work.primary_location).source).display_name, 300),
     abstract: reconstructAbstract(work.abstract_inverted_index),
@@ -112,6 +116,7 @@ async function openAlex(url: URL, signal?: AbortSignal, onUsage?: (usage: OpenAl
 
 export async function searchWorks(input: SearchInput, signal?: AbortSignal, onUsage?: (usage: OpenAlexUsage) => void) {
   const url = openAlexUrl("/works");
+  url.searchParams.set("select", fields + ",is_authors_truncated");
   const filters: string[] = [];
   if (input.year !== "all") filters.push("from_publication_date:" + input.year + "-01-01");
   if (input.access !== "all") filters.push("has_abstract:" + (input.access === "abstract"));

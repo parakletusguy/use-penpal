@@ -219,6 +219,39 @@ test("author comparison accepts initials and reversed names but blocks contradic
   assert.equal(assessMetadata({ ...hills, authors: ["M. Perrin", "A. Osei", "Hill Research Group"] }, coauthors).status, "conflict");
 });
 
+test("citation verification compares the credited OpenAlex byline with the publisher deposit", async (t) => {
+  let byline = "Perrin, Maya T.";
+  t.mock.method(globalThis, "fetch", async (url: URL) => {
+    if (url.hostname === "api.crossref.org") return Response.json({ message: article });
+    return Response.json({ ...raw, display_name: hills.title, doi: hills.doi, publication_year: hills.year,
+      authorships: [{ raw_author_name: byline, author: { display_name: "Maya T. Vale" } }] });
+  });
+  const resolved = await resolveDoi(article.DOI);
+  assert.deepEqual(resolved?.record.authors, ["Perrin, Maya T."]);
+  assert.equal(resolved?.verification.status, "verified");
+  assert.equal(resolved?.verification.reference?.author[0].family, "Perrin");
+
+  byline = "Avery Dorn";
+  const profileMatch = await getWork("W123");
+  assert.deepEqual(profileMatch?.authors, ["Avery Dorn"]);
+  assert.equal(assessMetadata(profileMatch!, { ...article, author: [{ given: "Maya", family: "Vale" }] }).status, "conflict");
+
+  byline = "  ";
+  assert.deepEqual((await getWork("W123"))?.authors, ["Maya T. Vale"]);
+});
+
+test("OpenAlex marks provider-truncated search bylines as incomplete", async (t) => {
+  t.mock.method(globalThis, "fetch", async (url: URL) => {
+    assert.ok(url.searchParams.get("select")?.split(",").includes("is_authors_truncated"));
+    return Response.json({ results: [{ ...raw, is_authors_truncated: true }, raw] });
+  });
+  const search = { action: "search", query: "financial inclusion", year: "all", access: "all", publication: "all" } as const;
+  const [partial, complete] = await searchWorks(search);
+  assert.equal(partial.incompleteAuthors, true);
+  assert.equal(assessMetadata(partial, crossref).status, "unresolved");
+  assert.equal(complete.incompleteAuthors, undefined);
+});
+
 test("empty normalized titles and incomplete author metadata cannot verify a citation", () => {
   assert.equal(assessMetadata({ ...hills, title: "!!!" }, { ...article, title: ["???"] }).status, "unresolved");
   assert.equal(assessMetadata(hills, { ...article, author: [{}, ...article.author] }).status, "unresolved");
