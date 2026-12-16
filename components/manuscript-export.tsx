@@ -30,6 +30,9 @@ export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClo
   const settingsChanged = JSON.stringify(settings) !== settingsBody;
   const verified = Boolean(preview?.readiness.eligible && confirmed && !changed && !settingsChanged);
   const downloadDisabled = Boolean(busy) || changed || settingsChanged;
+  const previewMessage = preview ? `Export preview ready for revision ${preview.version + 1}. ${verified ? "Verified ready." : "Draft."}` :
+    "Preparing the export preview…";
+  const statusMessage = error ? "" : busy ? `Preparing ${downloadNames[busy]} download…` : notice || previewMessage;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -84,12 +87,11 @@ export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClo
 
   return <Modal title="Export manuscript" onClose={onClose} dismissible={!busy}>
     {pendingEdits && <p className="notice warning">Save current edits and reopen export to include them.</p>}
-    {!preview && !error && <p role="status">Preparing the export preview…</p>}
-    {error && <div className="notice warning" role="alert">
-      <p>{error}</p>
-      {(!preview || changed) && <button className="text-button inline-link" type="button" onClick={retryPreview}>Refresh preview</button>}
-    </div>}
-    {notice && <p className="notice" role="status">{notice}</p>}
+    <p className={notice ? "notice" : preview || error ? "sr-only" : undefined} role="status" aria-atomic="true">{statusMessage}</p>
+    <div className={error ? "notice warning" : "sr-only"}>
+      <p role="alert" aria-atomic="true">{error}</p>
+      {error && (!preview || changed) && <button className="text-button inline-link" type="button" onClick={retryPreview}>Refresh preview</button>}
+    </div>
     <div className="form-stack">
       {preview && <div className="export-summary">
         <h3>{preview.title}</h3>
