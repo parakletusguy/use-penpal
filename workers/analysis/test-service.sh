@@ -3,8 +3,8 @@ set -eu
 
 image=${1:?Pass the test image as the first argument.}
 folder=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
-fixture=$(mktemp -d)
-unit="penpal-analysis-ci-$(basename "$fixture" | tr '[:upper:].' '[:lower:]-').service"
+fixture=$(mktemp -d /tmp/penpal-analysis-ci.XXXXXX)
+unit="$(basename "$fixture" | tr '[:upper:].' '[:lower:]-').service"
 unit_dir=/run/systemd/system
 drop_in="$unit_dir/$unit.d/test.conf"
 
@@ -32,9 +32,9 @@ CONFIG
 cat > "$fixture/test.conf" <<CONFIG
 [Service]
 User=$(id -un)
-WorkingDirectory="$folder"
+WorkingDirectory=$fixture
 EnvironmentFile=
-EnvironmentFile="$fixture/gateway.env"
+EnvironmentFile=$fixture/gateway.env
 ExecStart=
 ExecStart=/usr/bin/python3 "$folder/gateway.py"
 CONFIG
