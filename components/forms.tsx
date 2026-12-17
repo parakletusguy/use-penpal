@@ -4,6 +4,8 @@ import { useActionState, useId, useState } from "react";
 import { useFormStatus } from "react-dom";
 import { ArrowRight, BookOpen, ChevronDown, FileText, FolderOpen, GraduationCap, LockKeyhole, ScrollText } from "lucide-react";
 import { signIn, submitProject } from "@/app/actions";
+import { ProjectDetailsFields } from "@/components/project-details-fields";
+import { emptyDetails } from "@/lib/project-details";
 import { emailCodeError, emailCodeHint, emailCodePattern } from "@/lib/email-code";
 import { defaultCitationStyle, pathways, type CitationStyle, type StudyMode, type StudyPathway } from "@/lib/workflow";
 import { pathwayOutline, templatesFor, type OutlineTemplate } from "@/lib/outline";
@@ -75,6 +77,8 @@ const pathwayIcons = {
 export function ProjectForm({ id }: { id: string }) {
   const [pathway, setPathway] = useState<StudyPathway>("undergraduate");
   const [title, setTitle] = useState("");
+  const [topic, setTopic] = useState("");
+  const [details, setDetails] = useState(emptyDetails);
   const [mode, setMode] = useState<StudyMode>("proposal");
   const [template, setTemplate] = useState<OutlineTemplate>();
   const [citationStyle, setCitationStyle] = useState<CitationStyle>(defaultCitationStyle);
@@ -132,6 +136,18 @@ export function ProjectForm({ id }: { id: string }) {
               <ChevronDown size={17} aria-hidden="true" />
             </span>
           </label>}
+          <details className="project-details">
+            <summary>Project details (optional)</summary>
+            <div className="form-stack">
+              <p>Skip any field. You can edit these details in your research profile.</p>
+              <label className="field">Research topic
+                <input name="topic" value={topic} maxLength={160} placeholder="Use the working title"
+                  onChange={event => setTopic(event.target.value)} />
+              </label>
+              <ProjectDetailsFields fields={details} disabled={pending}
+                change={(field, value) => setDetails(current => ({ ...current, [field]: value }))} />
+            </div>
+          </details>
         </div>
         <aside className="outline" aria-label="Project outline preview">
           <div className="tile-icon"><FolderOpen aria-hidden="true" size={23} /></div>

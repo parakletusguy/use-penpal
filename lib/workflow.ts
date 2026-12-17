@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { projectDetails, projectTopic } from "./project-details.ts";
 import { manuscriptTableBlock } from "./manuscript-table.ts";
 import { openAlexCountries } from "./openalex-countries.ts";
 import { outlineTemplates, templatesFor } from "./outline.ts";
@@ -26,6 +27,7 @@ export const citationStyleLabels: Record<CitationStyle, string> = {
 };
 
 export const projectInput = z.object({
+  ...projectDetails.shape, topic: projectTopic,
   id: projectIdSchema,
   title: z.string().trim().min(3).max(140),
   pathway: z.enum(pathwayIds),

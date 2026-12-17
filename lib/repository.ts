@@ -4,6 +4,7 @@ import { getSession, writer } from "@/lib/supabase";
 import type { DiscoveryRecord, DuplicateReview, ManualSourceInput, Project,
   ReferenceRecord, SavedSource, SourceSaveResponse, Verification } from "@/lib/workflow";
 import { consentVersion } from "@/lib/workflow";
+import type { ResearchProfile } from "@/lib/research-profile";
 import { getWork, resolveDoi, verifyWork, type VerificationResult } from "@/lib/providers";
 import { reserveDiscoveryAttempt } from "@/lib/discovery-search";
 import type { PublicationStatus } from "@/lib/publication-status";
@@ -38,10 +39,15 @@ export async function ownsProject(session: Session, id: string) {
 }
 
 export async function createProject(session: Session, input: Pick<Project, "id" | "title" | "pathway" | "mode" | "citation_style">,
-  template?: OutlineTemplate) {
-  const { error } = await writer().from("research_projects")
-    .insert({ ...input, owner_id: session.id, consent_version: consentVersion,
-      draft: startManuscript(input.pathway, input.mode, template) });
+  template?: OutlineTemplate, profile?: ResearchProfile) {
+  const draft = startManuscript(input.pathway, input.mode, template);
+  const client = writer();
+  const { error } = profile
+    ? await client.rpc("create_research_project_with_profile", {
+      p_owner_id: session.id, p_project_id: input.id, p_title: input.title, p_pathway: input.pathway,
+      p_mode: input.mode, p_style: input.citation_style, p_consent_version: consentVersion, p_draft: draft, p_profile: profile,
+    })
+    : await client.from("research_projects").insert({ ...input, owner_id: session.id, consent_version: consentVersion, draft });
   if (error?.code === "23505" && await ownsProject(session, input.id)) return;
   if (error) throw error;
 }

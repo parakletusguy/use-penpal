@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { emptyDetails, savedDetails } from "../lib/project-details.ts";
+import { projectInput } from "../lib/workflow.ts";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { PGlite } from "@electric-sql/pglite";
@@ -12,6 +14,25 @@ const project = "639dd174-2504-4473-8741-8aad43a930e3";
 const operation = (no: number) => "10000000-0000-4000-8000-" + String(no).padStart(12, "0");
 const guide = operation(100);
 const rule: CitedRule = { id: operation(200), sourceId: guide, requirement: "Explain eligibility criteria.", locator: "Page 8", chapterId: "methods" };
+
+test("project details stay optional, validate calendar dates and survive older profile editors", () => {
+  const projectForm = { id: project, title: "Study title", pathway: "paper", mode: "proposal", consent: "on" };
+  const initial = startingProfile(projectForm.title);
+  assert.deepEqual(savedDetails(projectInput.parse(projectForm)), {});
+  const form = projectInput.parse({ ...projectForm, degree: " MSc ", discipline: "Education", institution: "Example",
+    language: "English", targetDate: "2028-02-29", topic: " Class sizes " });
+  assert.equal(form.topic, "Class sizes");
+  const saved = { ...initial, ...savedDetails(form) };
+  assert.equal(saved.degree, "MSc");
+  assert.deepEqual(profileWithCitedRules(initial, saved), saved);
+  assert.deepEqual(profileWithCitedRules({ ...initial, ...emptyDetails }, initial), initial);
+  assert.deepEqual(profileWithCitedRules({ ...saved, targetDate: "" }, saved), { ...saved, targetDate: "" });
+  for (const invalid of [{ targetDate: "2027-02-29" }, { targetDate: "0000-12-31" }, { language: "x".repeat(81) },
+    { institution: "Example\u0000University" }, { discipline: "a\nb" }]) {
+    assert.equal(projectInput.safeParse({ ...projectForm, ...invalid }).success, false);
+    assert.equal(researchProfileSchema.safeParse({ ...initial, ...invalid }).success, false);
+  }
+});
 
 test("profile values represent user-recorded facts and chapter links use stable IDs", () => {
   const profile = startingProfile("Rural financial inclusion");
@@ -55,7 +76,8 @@ test("profile revisions are owner-scoped, idempotent and flag only affected area
   `);
   for (const name of ["20261127223611_first_research_workflow.sql", "20261203014111_project_citation_style.sql",
     "20261204062251_research_project_revisions.sql", "20261204064024_research_manuscript_imports.sql",
-    "20261204072829_research_profile_revisions.sql", "20261204075134_research_document_rule_sources.sql"]) {
+    "20261204072829_research_profile_revisions.sql", "20261204075134_research_document_rule_sources.sql",
+    "20261217193200_project_starting_profile.sql"]) {
     await db.exec(await readFile(new URL("../supabase/migrations/" + name, import.meta.url), "utf8"));
   }
   await db.query("insert into auth.users values ($1),($2)", [owner, other]);
@@ -143,4 +165,25 @@ test("profile revisions are owner-scoped, idempotent and flag only affected area
   assert.deepEqual((await db.query("select purpose from public.research_manuscript_imports order by purpose")).rows,
     [{ purpose: "journal-instructions" }, { purpose: "manuscript" }, { purpose: "programme-guide" }]);
   await assert.rejects(db.query("select original from public.research_manuscript_imports"), /permission denied/);
+  await db.exec("reset role");
+  const createWithProfile = (profile: unknown) => db.query(
+    "select public.create_research_project_with_profile($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+    [owner, operation(750), "New study", "masters", "proposal", "apa", "research-discovery-v1",
+      startManuscript("masters", "proposal"), profile]);
+  const setup = { ...startingProfile("Class sizes"), degree: "MSc", targetDate: "2027-02-28" };
+  await db.exec("set role anon");
+  await assert.rejects(createWithProfile(setup), { code: "42501" });
+  await db.exec("reset role; set role authenticated");
+  await assert.rejects(createWithProfile(setup), { code: "42501" });
+  await db.exec("reset role; set role service_role");
+  await assert.rejects(createWithProfile(null), { code: "23502" });
+  const projectSetup = "select profile from public.research_profile_revisions where project_id=$1 and version=0";
+  const setupId = [operation(750)];
+  assert.deepEqual((await db.query("select id from public.research_projects where id=$1", setupId)).rows, []);
+  await createWithProfile(setup);
+  await db.exec("reset role; set role authenticated");
+  await db.query("select set_config('request.jwt.claim.sub',$1,false)", [other]);
+  assert.deepEqual((await db.query(projectSetup, setupId)).rows, []);
+  await db.query("select set_config('request.jwt.claim.sub',$1,false)", [owner]);
+  assert.deepEqual((await db.query(projectSetup, setupId)).rows, [{ profile: setup }]);
 });

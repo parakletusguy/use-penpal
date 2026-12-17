@@ -185,11 +185,11 @@ async function readMessage(email, seen) {
   assert.fail("Supabase Auth email did not arrive in the fixture inbox");
 }
 
-async function createResearchProject(client, title, { pathway = "undergraduate", mode = "proposal" } = {}) {
+async function createResearchProject(client, title, { pathway = "undergraduate", mode = "proposal", details = {} } = {}) {
   const newProject = await client.request("/app/new");
   const id = newProject.html.match(/<input\b(?=[^>]*\bname="id")(?=[^>]*\bvalue="([a-f0-9-]{36})")[^>]*>/)?.[1];
   assert.ok(id, "Project form generated a project ID");
-  const created = await client.submit(newProject, { id, title, pathway, mode, consent: "on" },
+  const created = await client.submit(newProject, { ...details, id, title, pathway, mode, consent: "on" },
     { path: "/app/new", field: "id" });
   assert.equal(created.status, 303);
   assert.equal(created.location, `/app/projects/${id}`);
@@ -370,12 +370,27 @@ test("preview email codes open the workspace and authenticate citation and datas
 
   const projectTitle = "Household flood protection capstone";
   process.env.SUPABASE_SECRET_KEY = fixtureRoleKey("service_role");
-  const id = await createResearchProject(site, projectTitle);
+  const details = { topic: "Household flood protection", degree: "BSc", discipline: "Geography",
+    institution: "Synthetic College", language: "English", targetDate: "2027-02-28" };
+  const id = await createResearchProject(site, projectTitle, { details });
   const projectPath = `/app/projects/${id}`;
   assert.ok((await request(projectPath)).html.includes(projectTitle));
 
   const jobId = randomUUID();
   const projectApi = `/api/projects/${id}`;
+  await t.test("project details reopen and can be edited without replacing the starting profile", async () => {
+    const path = projectApi + "/profile";
+    const { revision } = JSON.parse((await request(path)).html);
+    assert.equal(revision.version, 0);
+    for (const [key, value] of Object.entries(details)) assert.equal(revision.profile[key], value);
+    const update = { action: "save", version: 0, operationId: randomUUID(),
+      profile: { ...revision.profile, institution: "", targetDate: "2027-03-15" } };
+    const changed = await request(path, update, "PATCH");
+    assert.equal(changed.status, 200, changed.html);
+    assert.equal((await request(path, { ...update, operationId: randomUUID() }, "PATCH")).status, 409);
+    assert.deepEqual(JSON.parse((await request(path)).html).revision.profile, update.profile);
+    assert.deepEqual(JSON.parse((await request(path + "?version=0")).html).revision.profile, revision.profile);
+  });
   const search = {
     action: "search", query: "household flood protection", year: "all", access: "all", publication: "all", includeCrossref: true,
   };
