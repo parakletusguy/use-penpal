@@ -5,7 +5,8 @@ import { DatasetImportError, readDatasetFile } from "@/lib/dataset-import";
 import { datasetFilename, listDatasets, storeDataset } from "@/lib/datasets";
 import { ownsProject } from "@/lib/repository";
 import { getSession } from "@/lib/supabase";
-import { uploadScanFailure } from "@/lib/upload-scan";
+import { analysisWorkerConfig } from "@/lib/analysis-worker";
+import { uploadScanFailure, uploadScannerConfigured } from "@/lib/upload-scan";
 import { projectIdSchema } from "@/lib/workflow";
 
 type Context = { params: Promise<{ id: string }> };
@@ -23,7 +24,10 @@ export async function GET(request: Request, { params }: Context) {
     const session = await getSession();
     if (!session) return reply({ error: "Sign in again to open this project’s datasets." }, 401);
     if (!await ownsProject(session, id)) return missing();
-    return reply(await listDatasets(session, id, Number(offset)));
+    return reply({
+      ...await listDatasets(session, id, Number(offset)),
+      configured: { imports: uploadScannerConfigured(), analysis: Boolean(analysisWorkerConfig()) },
+    });
   } catch { return reply({ error: "The dataset list could not be opened." }, 503); }
 }
 
@@ -45,6 +49,7 @@ export async function POST(request: Request, { params }: Context) {
     const session = await getSession();
     if (!session) return reply({ error: "Sign in again to import a dataset." }, 401);
     if (!await ownsProject(session, id)) return missing();
+    if (!uploadScannerConfigured()) return reply({ error: "File scanning is unavailable. New imports are paused." }, 503);
     const body = await readBoundedUpload(request, datasetMaxBytes);
     if (!body) return tooLarge();
     if (!body.length) return reply({ error: "Choose a dataset file with data to import." }, 415);

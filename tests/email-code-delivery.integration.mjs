@@ -539,7 +539,12 @@ test("preview email codes open the workspace and authenticate citation and datas
       const readArchive = async () => {
         const response = await request(listing);
         assert.equal(response.status, 200, response.html);
-        return JSON.parse(response.html)[file.purpose ? "imports" : "datasets"];
+        const records = JSON.parse(response.html);
+        if (file.kind === "dataset") {
+          assert.deepEqual(records.configured, { imports: true, analysis: true });
+          assert.match(response.headers.get("cache-control"), /private, no-store/);
+        }
+        return records[file.purpose ? "imports" : "datasets"];
       };
       const upload = (value) => request(path, Buffer.from(value), "POST", {
         "Content-Type": "application/octet-stream",
@@ -965,6 +970,9 @@ test("preview email codes open the workspace and authenticate citation and datas
     assert.deepEqual(JSON.parse(savedDraft.html).revision.document, document);
 
     const csv = Buffer.from("Measurement,Notes\n4,red\n6,green\n8,blue\n");
+    const settings = await request(otherApi + "/datasets");
+    assert.equal(settings.status, 200);
+    assert.deepEqual(JSON.parse(settings.html).configured, { imports: true, analysis: true });
     const upload = await request(otherApi + "/datasets", csv, "POST", {
       "Content-Type": "application/octet-stream", "x-penpal-file-name": "measurements.csv",
     });

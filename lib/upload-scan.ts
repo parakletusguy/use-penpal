@@ -6,15 +6,23 @@ const failures = {
   unavailable: { error: "PenPal couldn’t complete the file safety scan. Try uploading again later.", status: 503 },
 };
 
-export async function uploadScanFailure(bytes: Uint8Array, signal: AbortSignal) {
+function scannerConfig() {
   const url = URL.parse(process.env.PENPAL_UPLOAD_SCANNER_URL ?? "");
   const token = process.env.PENPAL_UPLOAD_SCANNER_TOKEN;
   if (!url || url.username || url.password || url.search || url.hash || !token || !/^[A-Za-z0-9_-]{32,128}$/.test(token)) {
-    return failures.unavailable;
+    return null;
   }
   const loopback = process.env.VERCEL !== "1" && url.protocol === "http:"
     && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-  if (url.protocol !== "https:" && !loopback) return failures.unavailable;
+  return url.protocol === "https:" || loopback ? { url, token } : null;
+}
+
+export const uploadScannerConfigured = () => Boolean(scannerConfig());
+
+export async function uploadScanFailure(bytes: Uint8Array, signal: AbortSignal) {
+  const config = scannerConfig();
+  if (!config) return failures.unavailable;
+  const { url, token } = config;
 
   try {
     const hash = createHash("sha256").update(bytes).digest("hex");

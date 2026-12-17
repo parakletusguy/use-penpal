@@ -39,6 +39,7 @@ function fixtureSession(expired = false) {
 }
 
 test("an accepted email code opens the protected workspace and persists on reload", { timeout: 30_000 }, async (t) => {
+  const project = "8ec7e4fc-520a-46eb-b427-2a218c5b5e3e";
   let codeRequests = 0;
   let verificationAttempts = 0;
   let signOuts = 0;
@@ -85,7 +86,10 @@ test("an accepted email code opens the protected workspace and persists on reloa
         return response.writeHead(204).end();
       }
       if (url.pathname === "/auth/v1/user") return respond(200, user);
-      if (url.pathname === "/rest/v1/research_projects") return respond(200, []);
+      if (url.pathname === "/rest/v1/research_projects") {
+        return respond(200, url.searchParams.get("id") === "eq." + project ? [{ id: project }] : []);
+      }
+      if (url.pathname === "/rest/v1/research_datasets") return respond(200, []);
     }
     respond(404, { msg: "Unknown fixture route" });
   });
@@ -142,7 +146,31 @@ test("an accepted email code opens the protected workspace and persists on reloa
     assert.equal(workspace.status, 200);
     assert.ok(workspace.html.includes("Your projects"), "The signed-in workspace loads on " + visit);
   }
+  await t.test("dataset checks keep unconfigured imports closed and disclose only flags to the owner", async () => {
+    const path = "/api/projects/" + project + "/datasets";
+    const original = process.env;
+    try {
+      process.env = { ...original, PENPAL_UPLOAD_SCANNER_URL: "", PENPAL_ANALYSIS_WORKER_URL: "" };
+      const unavailable = await request(path);
+      assert.equal(unavailable.status, 200, unavailable.html);
+      assert.deepEqual(JSON.parse(unavailable.html), { datasets: [], next: null, configured: { imports: false, analysis: false } });
+      const blocked = await request(path, Buffer.from("x\n1"), "POST", {
+        "content-type": "application/octet-stream", "x-penpal-file-name": "test.csv",
+      });
+      assert.equal(blocked.status, 503);
+      assert.match(blocked.html, /imports are paused/);
+      process.env.PENPAL_UPLOAD_SCANNER_URL = "https://scanner.example.test/scan";
+      process.env.PENPAL_UPLOAD_SCANNER_TOKEN = "x".repeat(32);
+      const scanner = await request(path);
+      assert.deepEqual(JSON.parse(scanner.html).configured, { imports: true, analysis: false });
+      assert.doesNotMatch(scanner.html, /scanner\.example|x{32}/);
+      assert.equal((await request(path.replace(project, user.id))).status, 404);
+    } finally {
+      process.env = original;
+    }
+  });
   await signOut();
+  assert.equal((await request("/api/projects/" + project + "/datasets")).status, 401);
   assert.equal(signOuts, 1);
   assert.equal(refreshes, 0, "A fresh session does not require renewal");
 
