@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import type { ModelUsageGuard } from "../lib/model-budget.ts";
 import test from "node:test";
 import { embeddingDimensions, requestEmbeddings } from "../lib/embedding-provider.ts";
 import { rankEvidence } from "../lib/evidence-ranking.ts";
@@ -8,6 +9,8 @@ import { evidenceWritingModel } from "../lib/openai-structured.ts";
 import { extractSynthesis } from "../lib/synthesis-provider.ts";
 import { selectSynthesisPassages, synthesisInput } from "../lib/synthesis.ts";
 import { evidenceSearchInput, type EvidenceResult } from "../lib/workflow.ts";
+
+const fixtureBudget: ModelUsageGuard = (_model, _estimate, execute) => execute(() => undefined);
 
 test("matrix edits distinguish recorded details from explicit unknowns", () => {
   const base = {
@@ -45,7 +48,7 @@ test("matrix extraction requires per-request consent and accepts only exact quot
       usage: { total_tokens: 31 },
     });
   });
-  const extract = () => extractMatrixQuote("test-only", "findings", allowed, new AbortController().signal);
+  const extract = () => extractMatrixQuote("test-only", "findings", allowed, new AbortController().signal, fixtureBudget);
   assert.deepEqual(await extract(), { excerpt: { index: 1, quote: allowed[1] }, tokens: 31 });
   assert.deepEqual(await extract(), { excerpt: null, tokens: 31 });
   await assert.rejects(extract, /not in the selected passage/);
@@ -91,7 +94,7 @@ test("synthesis samples distinct sources first and rejects invented quotes and p
     return Response.json({ status: "completed",
       output: [{ type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: JSON.stringify(cases.shift()) }] }] });
   });
-  const run = () => extractSynthesis("fixture-key", "credit access", [first, second], new AbortController().signal);
+  const run = () => extractSynthesis("fixture-key", "credit access", [first, second], new AbortController().signal, fixtureBudget);
   const result = await run();
   assert.equal(result.groups[0].followUp, "settings");
   assert.deepEqual(result.groups[0].excerpts.map(({ text_id, excerpt }) => [text_id, excerpt]),
@@ -131,7 +134,7 @@ test("OpenAI embeddings are aligned by their response index and malformed vector
     assert.deepEqual(JSON.parse(String(init.body)).input, ["Search phrase", "Saved passage"]);
     return Response.json(fixtures.shift());
   });
-  const fetchBatch = () => requestEmbeddings("local-fixture", ["Search phrase", "Saved passage"], new AbortController().signal);
+  const fetchBatch = () => requestEmbeddings("local-fixture", ["Search phrase", "Saved passage"], new AbortController().signal, fixtureBudget);
   assert.deepEqual(await fetchBatch(), { vectors: [JSON.stringify(vector(1)), JSON.stringify(vector(2))], tokens: 19 });
   await assert.rejects(fetchBatch, /Invalid embedding response/);
   await assert.rejects(fetchBatch, /Invalid embedding response/);

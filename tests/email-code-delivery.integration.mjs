@@ -481,13 +481,18 @@ test("preview email codes open the workspace and authenticate citation and datas
     assert.equal(claimRequests.length, 0);
     const rejected = await request(claimsApi, input);
     assert.equal(rejected.status, 503, rejected.html);
+    const rejectedReceipt = JSON.parse(rejected.headers.get("x-penpal-etta"));
+    assert.equal(rejectedReceipt.state, "reported");
+    assert.equal(rejectedReceipt.tokens, 25);
     assert.equal(claimRequests.length, 1);
     const empty = await request(claimsApi);
     assert.equal(empty.status, 200);
     assert.deepEqual(JSON.parse(empty.html).assessments, []);
 
     // Etta applies a per-account cooldown to model calls, including failed assessments.
-    assert.equal((await request(claimsApi, input)).status, 429);
+    const throttled = await request(claimsApi, input);
+    assert.equal(throttled.status, 429);
+    assert.equal(JSON.parse(throttled.headers.get("x-penpal-etta")).state, "limited");
     assert.equal(claimRequests.length, 1);
     // Even a verbatim quote cannot legitimize a response containing a tool request.
     await delay(10_000);
@@ -501,12 +506,19 @@ test("preview email codes open the workspace and authenticate citation and datas
     await delay(10_000);
     const acceptedClaim = await request(claimsApi, input);
     assert.equal(acceptedClaim.status, 200, acceptedClaim.html);
+    const receipt = JSON.parse(acceptedClaim.headers.get("x-penpal-etta"));
+    assert.match(receipt.traceId, /^[\da-f-]{36}$/);
+    assert.notEqual(receipt.traceId, rejectedReceipt.traceId);
+    assert.deepEqual(receipt, { traceId: receipt.traceId, task: "claim-check", version: "claim-support-v1",
+      state: "reported", tokens: 25, estimatedUsd: null });
     savedClaim = JSON.parse(acceptedClaim.html).assessment;
     assert.equal(savedClaim.status, "supported");
     assert.equal(savedClaim.excerpt, evidenceQuote);
     assert.equal(savedClaim.text_id, evidenceId);
     assert.equal(savedClaim.passage_no, passages[0].passage_no);
-    assert.deepEqual(JSON.parse((await request(claimsApi, input)).html).assessment, savedClaim);
+    const replayClaim = await request(claimsApi, input);
+    assert.equal(replayClaim.headers.get("x-penpal-etta"), null);
+    assert.deepEqual(JSON.parse(replayClaim.html).assessment, savedClaim);
     assert.equal(claimRequests.length, 3);
     const ownerId = JSON.parse(Buffer.from(userAuthorization.split(".")[1], "base64url")).sub;
     const usage = await fetch(databaseOrigin + "/rpc/read_research_account_usage", {

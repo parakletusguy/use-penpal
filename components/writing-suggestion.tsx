@@ -1,5 +1,7 @@
 "use client";
 
+import { useEttaUsage } from "@/components/etta-usage";
+
 import Link from "next/link";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { EttaAvatar, Modal } from "@/components/primitives";
@@ -75,6 +77,7 @@ export function WritingSuggestionDialog({ projectId, selected, canApply, initial
   const [error, setError] = useState("");
   const [stale, setStale] = useState(false);
   const [notice, setNotice] = useState("");
+  const [usage, recordUsage] = useEttaUsage();
   const attempt = useRef<{ key: string; id: string } | null>(null);
   const unchanged = suggestion && edited?.trim() === suggestion.original.trim();
 
@@ -82,7 +85,7 @@ export function WritingSuggestionDialog({ projectId, selected, canApply, initial
     return requestJson<T>(path, {
       method: "POST", headers: { "Content-Type": "application/json" },
       signal: AbortSignal.timeout(25_000), body: JSON.stringify(body),
-    });
+    }, "action" in body && body.action === "generate" ? recordUsage : undefined);
   }
 
   async function perform(task: () => Promise<void>) {
@@ -136,6 +139,7 @@ export function WritingSuggestionDialog({ projectId, selected, canApply, initial
 
   return <Modal title={<><EttaAvatar size={32} />{suggestion ? "Review suggested edit" : "Ask Etta to edit"}</>}
     onClose={onClose} dismissible={!busy}>
+    {usage}
     <p className="profile-field-note">{selected.section} · Revision {selected.version + 1}</p>
     {error && <p className="notice warning" role="alert">{error}</p>}
     {notice && <p className="notice" role="status">{notice}</p>}

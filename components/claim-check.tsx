@@ -1,7 +1,10 @@
 "use client";
 
+import { useEttaUsage } from "@/components/etta-usage";
+
 import Link from "next/link";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import type { RunListener } from "@/lib/etta-receipt";
 import { requestJson } from "@/lib/api-client";
 import { claimAccessLabels, claimConsent, claimLabels, claimStatuses, type ClaimAssessment, type ClaimSpan,
   type ClaimStatus } from "@/lib/claims";
@@ -13,10 +16,10 @@ import type { PublicationStatus } from "@/lib/publication-status";
 export type SelectedClaim = { text: string; span: ClaimSpan; sourceIds: string[]; version: number };
 type Citation = { id: string; title: string; status: "verified" | "user-supplied" };
 
-function post<T>(path: string, input: object, signal: AbortSignal) {
+function post<T>(path: string, input: object, signal: AbortSignal, onRun?: RunListener) {
   return requestJson<T>(path, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal,
-  });
+  }, onRun);
 }
 
 function AssessmentDetails({ path, projectId, assessment, title, currentVersion, status, onReviewed }: {
@@ -105,6 +108,7 @@ export function ClaimCheck({ projectId, selected, citations, sources, currentVer
 }) {
   const path = "/api/projects/" + projectId + "/claims";
   const sourceInput = useId();
+  const [usage, recordUsage] = useEttaUsage();
   const [sourceId, setSourceId] = useState(selected?.sourceIds[0] ?? "");
   const [query, setQuery] = useState("");
   const [passages, setPassages] = useState<EvidenceResult[] | null>(null);
@@ -145,7 +149,7 @@ export function ClaimCheck({ projectId, selected, citations, sources, currentVer
         const result = await post<{ assessment: ClaimAssessment }>(path, {
           action: "assess", id, sourceId, draftVersion: selected.version,
           span: selected.span, passage: evidence, consent: claimConsent,
-        }, controller.signal);
+        }, controller.signal, recordUsage);
         if (!controller.signal.aborted) setAssessments([result.assessment]);
       }
     } catch (failure) {
@@ -163,7 +167,7 @@ export function ClaimCheck({ projectId, selected, citations, sources, currentVer
       <div className="field">
         <label htmlFor={sourceInput}>Cited source</label>
         <select id={sourceInput} value={sourceId} disabled={Boolean(pending)} onChange={(event) => {
-          setSourceId(event.target.value); setPassage(null); setPassages(null); setAssessments(null); setError("");
+          setSourceId(event.target.value); recordUsage(null); setPassage(null); setPassages(null); setAssessments(null); setError("");
         }}>
           {citations.filter(({ id }) => selected.sourceIds.includes(id)).map(({ id, title }) => <option key={id} value={id}>{title}</option>)}
         </select>
@@ -197,6 +201,7 @@ export function ClaimCheck({ projectId, selected, citations, sources, currentVer
       </button>
     </div>}
     {error && <p className="notice warning" role="alert">{error}</p>}
+    {usage}
     {!selected && assessments === null && (error
       ? <button type="button" className="button secondary" onClick={() => { setError(""); setAttempt((value) => value + 1); }}>Retry</button>
       : <p role="status">Loading saved claim checks…</p>)}

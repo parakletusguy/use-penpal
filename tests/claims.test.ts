@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import type { ModelUsageGuard } from "../lib/model-budget.ts";
 import test from "node:test";
 import { assessClaimEvidence } from "../lib/claim-provider.ts";
 import { claimRequest, readClaimSpan } from "../lib/claims.ts";
 import type { Draft } from "../lib/workflow.ts";
+
+const fixtureBudget: ModelUsageGuard = (_model, _estimate, execute) => execute(() => undefined);
 
 const sourceId = "a588bf27-cab7-4d69-8fd9-9b641e12cc55";
 const id = "ce72b3bc-1e95-4908-9742-b430d5c311d5";
@@ -47,7 +50,7 @@ test("claim assessment distinguishes association, contradiction and lack of evid
       status: "completed", output: [{ type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: JSON.stringify(answers.shift()) }] }],
     });
   });
-  const run = () => assessClaimEvidence("fixture-key", claim, association, "excerpt", new AbortController().signal);
+  const run = () => assessClaimEvidence("fixture-key", claim, association, "excerpt", new AbortController().signal, fixtureBudget);
   const partial = await run();
   assert.equal(partial.status, "partial");
   assert.equal(partial.excerpt, association);
@@ -74,7 +77,7 @@ test("a grounded claim needs one completed assistant answer without tool request
   ];
   let output: unknown = [];
   t.mock.method(globalThis, "fetch", async () => Response.json({ status: "completed", output }));
-  const run = () => assessClaimEvidence("fixture-key", association, association, "excerpt", new AbortController().signal);
+  const run = () => assessClaimEvidence("fixture-key", association, association, "excerpt", new AbortController().signal, fixtureBudget);
   for (output of invalid) await assert.rejects(run, /Incomplete evidence response/);
   output = [{ type: "reasoning", summary: [] }, answer];
   assert.equal((await run()).status, "supported");

@@ -1,4 +1,5 @@
 import "server-only";
+import { scopedModelGuard } from "@/lib/etta-run";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { ModelBudgetExceeded, type ModelTask, type ModelUsage, type ModelUsageGuard } from "@/lib/model-budget";
@@ -17,7 +18,7 @@ export async function readAccountUsage(ownerId: string) {
 }
 
 export function modelBudget(ownerId: string, task: ModelTask, signal: AbortSignal): ModelUsageGuard {
-  return async (model, estimate, execute) => {
+  return scopedModelGuard(task, async (model, estimate, execute) => {
     signal.throwIfAborted();
     const admin = writer();
     const id = randomUUID();
@@ -41,5 +42,5 @@ export function modelBudget(ownerId: string, task: ModelTask, signal: AbortSigna
       }
       if (result.units !== null && result.units > estimate) console.warn({ event: "etta.model.estimate_exceeded", reservation: id, task, model });
     }
-  };
+  });
 }

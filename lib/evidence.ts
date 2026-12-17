@@ -51,6 +51,7 @@ export async function searchEvidenceByMeaning(session: Session, projectId: strin
     const admin = writer();
     const passages = (missing as EvidencePassage[]).slice(0, batchSize);
     const generated = await requestEmbeddings(key, [query, ...passages.map(({ body }) => body)], signal, modelBudget(session.id, "evidence-search", signal));
+    signal.throwIfAborted();
     tokens = generated.tokens;
     const [embedding, ...vectors] = generated.vectors;
     if (passages.length) {
@@ -61,6 +62,7 @@ export async function searchEvidenceByMeaning(session: Session, projectId: strin
       if (stored.error) throw stored.error;
       indexed = passages.length;
     }
+    signal.throwIfAborted();
     const matched = await session.client.rpc("find_research_evidence_by_meaning", {
       p_project_id: projectId, p_model: embeddingModel, p_embedding: embedding,
     });

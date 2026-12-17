@@ -1,3 +1,4 @@
+import { withEttaRequest } from "@/lib/etta-run";
 import { NextResponse } from "next/server";
 import { getProject, ownsProject } from "@/lib/repository";
 import { getSession } from "@/lib/supabase";
@@ -22,7 +23,9 @@ export async function GET(_request: Request, { params }: Context) {
   }
 }
 
-export async function POST(request: Request, { params }: Context) {
+export const POST = withEttaRequest(["writing-suggestion"], handlePost);
+
+async function handlePost(request: Request, { params }: Context) {
   if (request.headers.get("sec-fetch-site") === "cross-site") return reply({ error: "This request must come from PenPal." }, 403);
   if (request.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() !== "application/json") {
     return reply({ error: "Send the writing request as JSON." }, 415);

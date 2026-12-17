@@ -199,6 +199,9 @@ input[type="radio"], input[type="checkbox"] { accent-color: var(--action); width
 .profile-layout { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(14rem, 1fr); gap: 1rem; align-items: start; }
 .profile-fields { display: grid; gap: .85rem; min-inline-size: 0; padding: 1rem; }
 .profile-fields legend { padding-inline: .35rem; font-weight: 750; color: var(--ink); }
+.etta-usage { min-width: 0; overflow-wrap: anywhere; }
+.etta-usage summary { color: var(--action); cursor: pointer; min-height: 44px; padding-block: 12px; font-weight: 600; }
+.etta-usage p { margin: 0 0 8px; }
 .profile-field-note { color: var(--muted); font-size: .88rem; }
 .profile-banner, .profile-reload { margin-block-end: .8rem; }
 .profile-review { margin-block-start: .6rem; }
