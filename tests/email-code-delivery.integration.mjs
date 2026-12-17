@@ -15,6 +15,7 @@ const authOrigin = process.env.PENPAL_TEST_AUTH_ORIGIN;
 const databaseOrigin = process.env.PENPAL_TEST_DATABASE_ORIGIN;
 const productionOrigin = "https://production.penpal.example.test";
 const doi = "10.1234/penpal-ci-citation";
+const fallbackQuery = "household flood protection during provider interruption";
 const publishedDoi = "10.1234/penpal-ci-published-copy";
 const sourceTitle = "Household flood protection and recovery";
 const workId = "W40001";
@@ -38,6 +39,7 @@ function useProviderFixtures(t) {
   const originalFetch = globalThis.fetch;
   const searches = [];
   const claimRequests = [];
+  let doiLookups = 0;
   let copyVersion = "submittedVersion";
   const work = {
     id: `https://openalex.org/${workId}`, display_name: sourceTitle,
@@ -57,9 +59,13 @@ function useProviderFixtures(t) {
       if (url.pathname === "/works") {
         searches.push({ provider: "openalex", filter: url.searchParams.get("filter") });
         await delay(fixtureProviderDelayMs);
+        if (url.searchParams.get("search") === fallbackQuery) return new Response(null, { status: 429 });
         return Response.json({ results: [work] });
       }
       if (url.pathname === `/works/${workId}`) return Response.json(work);
+      if (url.pathname === "/works/doi:" + doi) {
+        return ++doiLookups === 1 ? new Response(null, { status: 503 }) : Response.json(work);
+      }
       if (url.pathname === `/works/doi:${publishedDoi}`) {
         const venue = { id: "https://openalex.org/S40001" };
         return Response.json({ ...work, locations: [
@@ -371,8 +377,8 @@ test("preview email codes open the workspace and authenticate citation and datas
     action: "search", query: "household flood protection", year: "all", access: "all", publication: "all", includeCrossref: true,
   };
   const jobApi = `/api/jobs/${jobId}`;
-  async function discover(id, input) {
-    const started = await request(`${projectApi}/discovery`, { id, search: input });
+  async function discover(id, input, api = projectApi) {
+    const started = await request(api + "/discovery", { id, search: input });
     assert.equal(started.status, 202, started.html);
     let job = JSON.parse(started.html).job;
     for (let attempt = 0; attempt < 30 && ["queued", "running"].includes(job.status); attempt++) {
@@ -874,6 +880,83 @@ test("preview email codes open the workspace and authenticate citation and datas
   assert.equal((await request(`${methodsPath}?version=${confirmedPlan.version}`)).status, 404);
   assert.equal((await request(claimsApi)).status, 404);
 
+  const otherId = await createResearchProject(site, "Independent survivor project");
+  const otherApi = "/api/projects/" + otherId;
+  const otherDownloads = [];
+  await t.test("the second researcher can recover a Crossref result, cite it, analyse data and export the reviewed draft", async () => {
+    const fallback = await discover(randomUUID(), { ...search, query: fallbackQuery }, otherApi);
+    assert.deepEqual(fallback.coverage, { openalex: "unavailable", crossref: "searched" });
+    const [result] = fallback.results;
+    assert.equal(result.provider, "crossref");
+    assert.equal(result.doi, doi);
+    const lookup = { action: "save-doi", doi: result.doi };
+    const pending = await request(otherApi, lookup);
+    assert.equal(pending.status, 200, pending.html);
+    const { source: partial } = JSON.parse(pending.html);
+    assert.equal(partial.verification, "unavailable");
+    assert.equal(partial.reference, null);
+    assert.notEqual(partial.id, source.id, "The same DOI has a separate library entry per project");
+
+    const initial = await request(otherApi + "/revisions?version=0");
+    assert.equal(initial.status, 200, initial.html);
+    const { document, version } = JSON.parse(initial.html).revision;
+    const note = "Independent flood study notes";
+    document.content.find(({ type }) => type === "paragraph").content = [
+      { type: "text", text: note + " " }, { type: "citation", attrs: { sourceId: partial.id } },
+    ];
+    const write = () => request(otherApi, { document, version, operationId: randomUUID(), origin: "autosave" }, "PATCH");
+    const blocked = await write();
+    assert.equal(blocked.status, 422, blocked.html);
+    assert.match(blocked.html, /verified or user-supplied source/);
+    const verified = await request(otherApi, lookup);
+    assert.equal(verified.status, 200, verified.html);
+    const { source: recovered } = JSON.parse(verified.html);
+    assert.equal(recovered.verification, "verified");
+    assert.equal(recovered.id, partial.id);
+    assert.equal(recovered.reference.DOI, doi);
+    assert.equal(JSON.parse((await request(otherApi, save)).html).source.id, partial.id);
+    const written = await write();
+    assert.equal(written.status, 200, written.html);
+    const revision = JSON.parse(written.html).version;
+
+    const csv = Buffer.from("Measurement,Notes\n4,red\n6,green\n8,blue\n");
+    const upload = await request(otherApi + "/datasets", csv, "POST", {
+      "Content-Type": "application/octet-stream", "x-penpal-file-name": "measurements.csv",
+    });
+    assert.equal(upload.status, 201, upload.html);
+    const { dataset } = JSON.parse(upload.html);
+    const run = await verifyAnalysisRun(site, otherApi, dataset, csv, {
+      parameters: { procedure: "descriptive", variables: [1] },
+      columns: [{ id: 1, name: "Measurement", type: "number" }],
+      rows: [[4], [6], [8]],
+      verifyMetrics: (metrics) => assert.equal(metrics.mean, 6),
+    });
+    otherDownloads.push(run.runPath + "&download=package");
+    const review = await request(otherApi + "/review");
+    assert.equal(review.status, 200, review.html);
+    assert.equal(JSON.parse(review.html).report.version, revision);
+    const path = otherApi + "/export?version=" + revision;
+    const preview = await request(path);
+    assert.equal(preview.status, 200, preview.html);
+    const { referenceCount, fingerprint } = JSON.parse(preview.html);
+    assert.equal(referenceCount, 1);
+    for (const format of ["docx", "pdf"]) {
+      const download = path + "&format=" + format + "&preview=" + fingerprint;
+      const response = await request(download);
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("x-penpal-revision"), String(revision + 1));
+      const contents = format === "docx"
+        ? Buffer.from(unzipSync(response.bytes)["word/document.xml"]).toString()
+        : (await extractText(new Uint8Array(response.bytes), { mergePages: true })).text.replace(/\s+/g, " ");
+      for (const phrase of [note, doi, "(Example, 2024)"]) assert.ok(contents.includes(phrase), format + " includes " + phrase);
+      otherDownloads.push(download);
+    }
+    const resumed = await request("/app/projects/" + otherId + "?view=write");
+    assert.equal(resumed.status, 200);
+    assert.ok(resumed.html.includes(note) && resumed.html.includes(doi));
+    assert.ok(!resumed.html.includes(claimText));
+  });
+
   await t.test("25 concurrent accounts can read and finish literature searches", async (perf) => {
     await measureResearchPerformance(perf, async (number) => {
       const client = site.newClient();
@@ -884,6 +967,9 @@ test("preview email codes open the workspace and authenticate citation and datas
 
   await t.test("the original researcher can resume the cited manuscript, methods and saved analysis", async () => {
     await signIn(email, "Your PenPal sign-in code");
+    for (const path of [otherApi + "/review", otherApi + "/discovery", ...otherDownloads]) {
+      assert.equal((await request(path)).status, 404, "The first researcher cannot access the second project");
+    }
     const reopened = await request(`${projectPath}?view=write`);
     assert.equal(reopened.status, 200);
     assert.ok(reopened.html.includes("Cited references") && reopened.html.includes("Example, A."));
@@ -942,7 +1028,7 @@ test("preview email codes open the workspace and authenticate citation and datas
   await t.test("private exports and deletion receipts remain scoped through an interrupted account removal", async () => {
     const other = site.newClient();
     await signIn("another-researcher@penpal.example.test", "Your PenPal sign-in code", other);
-    const otherId = await createResearchProject(other, "Independent survivor project");
+    assert.equal((await other.request(otherApi + "/review")).status, 200);
     const secondSession = site.newClient();
     await delay(1100);
     await signIn(email, "Your PenPal sign-in code", secondSession);
