@@ -95,6 +95,9 @@ function createCitationPresentation(initial: Map<string, CitationOption>, projec
             redraw();
             return true;
           },
+          // Let a focused citation use native link keys without editing the manuscript.
+          stopEvent: event => dom.hasAttribute("href")
+            && (event.type === "keydown" || event.type === "keypress" || event.type === "keyup"),
           ignoreMutation: () => true,
           destroy() { views.delete(redraw); },
         };
