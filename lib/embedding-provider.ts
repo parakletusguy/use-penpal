@@ -14,7 +14,7 @@ export async function requestEmbeddings(key: string, inputs: string[], signal: A
   return withEstimatedUsage(guard, embeddingModel, body, 0, async (report) => {
     const response = await fetch("https://api.openai.com/v1/embeddings", {
       method: "POST", headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" }, body,
-      cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
+      cache: "no-store", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
     });
     if (!response.ok) {
       recordHttpRejection(response.status, report);

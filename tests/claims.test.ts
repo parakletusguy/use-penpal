@@ -36,6 +36,7 @@ test("claim assessment distinguishes association, contradiction and lack of evid
   ];
   t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
     const request = JSON.parse(String(init.body));
+    assert.equal(init.redirect, "error");
     assert.equal(request.text.format.name, "claim_support");
     assert.deepEqual(request.tools, []);
     assert.equal(request.store, false);
@@ -43,7 +44,7 @@ test("claim assessment distinguishes association, contradiction and lack of evid
     assert.equal(input.evidence, association);
     assert.equal(input.claim, claim);
     return Response.json({
-      status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(answers.shift()) }] }],
+      status: "completed", output: [{ type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: JSON.stringify(answers.shift()) }] }],
     });
   });
   const run = () => assessClaimEvidence("fixture-key", claim, association, "excerpt", new AbortController().signal);
@@ -55,4 +56,26 @@ test("claim assessment distinguishes association, contradiction and lack of evid
   assert.equal((await run()).status, "unsupported");
   await assert.rejects(run, /did not return a quote/);
   await assert.rejects(run, /did not return a quote/);
+});
+
+test("a grounded claim needs one completed assistant answer without tool requests", async (t) => {
+  const answer = {
+    type: "message", role: "assistant", status: "completed",
+    content: [{ type: "output_text", text: JSON.stringify({ reason: "match", quote: association }) }],
+  };
+  const invalid = [
+    [{ type: "function_call", name: "unexpected" }, answer],
+    [answer, { type: "web_search_call" }],
+    [answer, { type: "message", role: "assistant", status: "completed", content: [] }],
+    [{ ...answer, role: "user" }],
+    [{ ...answer, status: "incomplete" }],
+    [{ ...answer, content: [...answer.content, { type: "refusal" }] }],
+    [{ type: "reasoning", status: "incomplete" }, answer],
+  ];
+  let output: unknown = [];
+  t.mock.method(globalThis, "fetch", async () => Response.json({ status: "completed", output }));
+  const run = () => assessClaimEvidence("fixture-key", association, association, "excerpt", new AbortController().signal);
+  for (output of invalid) await assert.rejects(run, /Incomplete evidence response/);
+  output = [{ type: "reasoning", summary: [] }, answer];
+  assert.equal((await run()).status, "supported");
 });

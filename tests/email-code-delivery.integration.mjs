@@ -98,6 +98,7 @@ function useProviderFixtures(t) {
     }
     if (url.hostname === "api.openai.com") {
       assert.equal(url.pathname, "/v1/responses");
+      assert.equal(options.redirect, "error");
       assert.equal(options.method, "POST");
       const payload = JSON.parse(options.body);
       claimRequests.push(payload);
@@ -107,8 +108,10 @@ function useProviderFixtures(t) {
       const { claim, access, evidence } = JSON.parse(payload.input);
       assert.deepEqual({ claim, access, evidence }, { claim: claimText, access: "excerpt", evidence: evidenceQuote });
       const quote = claimRequests.length === 1 ? "A quotation that the supplied passage does not contain." : evidenceQuote;
-      return Response.json({ status: "completed", usage: { total_tokens: 25 },
-        output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({ reason: "match", quote }) }] }] });
+      const answer = { type: "message", role: "assistant", status: "completed",
+        content: [{ type: "output_text", text: JSON.stringify({ reason: "match", quote }) }] };
+      const output = claimRequests.length === 2 ? [{ type: "function_call", name: "unexpected" }, answer] : [answer];
+      return Response.json({ status: "completed", usage: { total_tokens: 25 }, output });
     }
     return originalFetch(input, options);
   };
@@ -471,6 +474,15 @@ test("preview email codes open the workspace and authenticate citation and datas
     // Etta applies a per-account cooldown to model calls, including failed assessments.
     assert.equal((await request(claimsApi, input)).status, 429);
     assert.equal(claimRequests.length, 1);
+    // Even a verbatim quote cannot legitimize a response containing a tool request.
+    await delay(10_000);
+    const unexpected = await request(claimsApi, input);
+    assert.equal(unexpected.status, 503, unexpected.html);
+    assert.equal(claimRequests.length, 2);
+    assert.deepEqual(JSON.parse((await request(claimsApi)).html).assessments, []);
+    const unchanged = await select("research_projects", `id=eq.${id}&select=draft,draft_version`);
+    assert.deepEqual(await unchanged.json(), [{ draft, draft_version: version + 1 }]);
+
     await delay(10_000);
     const acceptedClaim = await request(claimsApi, input);
     assert.equal(acceptedClaim.status, 200, acceptedClaim.html);
@@ -480,7 +492,7 @@ test("preview email codes open the workspace and authenticate citation and datas
     assert.equal(savedClaim.text_id, evidenceId);
     assert.equal(savedClaim.passage_no, passages[0].passage_no);
     assert.deepEqual(JSON.parse((await request(claimsApi, input)).html).assessment, savedClaim);
-    assert.equal(claimRequests.length, 2);
+    assert.equal(claimRequests.length, 3);
     const ownerId = JSON.parse(Buffer.from(userAuthorization.split(".")[1], "base64url")).sub;
     const usage = await fetch(databaseOrigin + "/rpc/read_research_account_usage", {
       method: "POST", headers: { Authorization: `Bearer ${process.env.SUPABASE_SECRET_KEY}`, "Content-Type": "application/json" },
@@ -488,8 +500,8 @@ test("preview email codes open the workspace and authenticate citation and datas
     });
     assert.equal(usage.status, 200);
     const totals = await usage.json();
-    assert.equal(totals.evidenceAttempts, 2);
-    assert.equal(totals.month.reported, 50);
+    assert.equal(totals.evidenceAttempts, 3);
+    assert.equal(totals.month.reported, 75);
     assert.equal(totals.month.reserved, 0);
     assert.equal(totals.month.unconfirmed, 0);
     assert.equal((await site.newClient().request(claimsApi)).status, 401);

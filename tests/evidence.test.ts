@@ -41,7 +41,7 @@ test("matrix extraction requires per-request consent and accepts only exact quot
     assert.deepEqual(body.tools, []);
     assert.deepEqual(JSON.parse(body.input).passages.map(({ text }: { text: string }) => text), allowed);
     return Response.json({
-      status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(answers.shift()) }] }],
+      status: "completed", output: [{ type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: JSON.stringify(answers.shift()) }] }],
       usage: { total_tokens: 31 },
     });
   });
@@ -89,7 +89,7 @@ test("synthesis samples distinct sources first and rejects invented quotes and p
     const { passages } = JSON.parse(body.input);
     assert.deepEqual(passages.map(({ text }: { text: string }) => text), [first.body, second.body]);
     return Response.json({ status: "completed",
-      output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(cases.shift()) }] }] });
+      output: [{ type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: JSON.stringify(cases.shift()) }] }] });
   });
   const run = () => extractSynthesis("fixture-key", "credit access", [first, second], new AbortController().signal);
   const result = await run();
@@ -126,6 +126,7 @@ test("OpenAI embeddings are aligned by their response index and malformed vector
   ];
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     assert.equal(url, "https://api.openai.com/v1/embeddings");
+    assert.equal(init.redirect, "error");
     assert.equal(init.cache, "no-store");
     assert.deepEqual(JSON.parse(String(init.body)).input, ["Search phrase", "Saved passage"]);
     return Response.json(fixtures.shift());

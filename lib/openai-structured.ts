@@ -6,9 +6,14 @@ const publicErrorCodes = new Set([
   "invalid_api_key", "model_not_found", "insufficient_quota", "rate_limit_exceeded",
   "invalid_json_schema", "unsupported_parameter", "unsupported_value",
 ]);
-const messageOutput = z.array(z.object({ type: z.string(), content: z.array(z.object({
-  type: z.string(), text: z.string().optional(),
-})).optional() }));
+// Etta requests no tools. Validate the full output before reading any answer.
+const messageOutput = z.array(z.discriminatedUnion("type", [
+  z.object({ type: z.literal("reasoning"), status: z.literal("completed").optional() }),
+  z.object({
+    type: z.literal("message"), role: z.literal("assistant"), status: z.literal("completed"),
+    content: z.tuple([z.object({ type: z.literal("output_text"), text: z.string().min(1) })]),
+  }),
+]));
 
 export async function requestStructuredEvidence(
   key: string, signal: AbortSignal, task: {
@@ -32,7 +37,7 @@ export async function requestStructuredEvidence(
   return withEstimatedUsage(guard, evidenceWritingModel, body, task.maxTokens, async (report) => {
     const response = await fetch("https://api.openai.com/v1/responses", {
       method: "POST", headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
-      cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]), body,
+      cache: "no-store", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]), body,
     });
     if (!response.ok) {
       recordHttpRejection(response.status, report);
@@ -50,8 +55,8 @@ export async function requestStructuredEvidence(
     if (tokens !== null) report({ outcome: "reported", units: tokens });
     const messages = messageOutput.safeParse(result.output);
     if (result.status !== "completed" || !messages.success) throw new Error("Incomplete evidence response.");
-    const outputs = messages.data.filter((item) => item.type === "message").flatMap((item) => item.content ?? []);
-    if (outputs.length !== 1 || outputs[0].type !== "output_text" || !outputs[0].text) throw new Error("Incomplete evidence response.");
-    return { value: JSON.parse(outputs[0].text) as unknown, tokens };
+    const answers = messages.data.filter((item) => item.type === "message");
+    if (answers.length !== 1 || answers[0] !== messages.data.at(-1)) throw new Error("Incomplete evidence response.");
+    return { value: JSON.parse(answers[0].content[0].text) as unknown, tokens };
   });
 }
