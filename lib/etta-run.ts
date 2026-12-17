@@ -1,10 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
+import type { AllowanceLimit } from "./etta-allowance.ts";
 import { ettaPlans, type ModelTask } from "./etta-policy.ts";
 import { ModelBudgetExceeded, type ModelUsage, type ModelUsageGuard } from "./model-budget.ts";
 
 type State = "limited" | "not-sent" | ModelUsage["outcome"];
-type Run = { traceId: string; task: ModelTask; started: number; state: State; tokens: number | null; estimatedUsd: number | null };
+type Run = { traceId: string; task: ModelTask; started: number; state: State; limit?: AllowanceLimit; tokens: number | null; estimatedUsd: number | null };
 type Scope = { allowed: readonly ModelTask[]; signal: AbortSignal; run?: Run; closed: boolean };
 const requests = new AsyncLocalStorage<Scope>();
 
@@ -61,7 +62,10 @@ export function scopedModelGuard(task: ModelTask, reserve: ModelUsageGuard): Mod
         return result;
       }, intent);
     } catch (error) {
-      if (error instanceof ModelBudgetExceeded) run.state = "limited";
+      if (error instanceof ModelBudgetExceeded) {
+        run.state = "limited";
+        run.limit = error.limit;
+      }
       throw error;
     }
   };
@@ -83,7 +87,7 @@ export function withEttaRequest<C, R extends Response>(allowed: readonly ModelTa
         if (scope.run) {
           const { traceId, task, started, state, tokens, estimatedUsd } = scope.run;
           const { version, model } = ettaPlans[task];
-          const receipt = { traceId, task, version, state, tokens, estimatedUsd };
+          const receipt = { traceId, task, version, state, tokens, estimatedUsd, limit: scope.run.limit };
           response?.headers.set("X-PenPal-Etta", JSON.stringify(receipt));
           console.info({ event: "etta.run", ...receipt, model, elapsedMs: Math.round(performance.now() - started),
             httpStatus: response?.status ?? null, cancelled: request.signal.aborted });

@@ -553,11 +553,14 @@ test("preview email codes open the workspace and authenticate citation and datas
     assert.equal(preview.status, 200, preview.html);
     assert.match(preview.headers.get("cache-control"), /private, no-store/);
     assert.equal(preview.headers.get("x-penpal-etta"), null);
-    const { disclosure } = JSON.parse(preview.html);
+    const { disclosure, quote } = JSON.parse(preview.html);
+    assert.ok(quote.estimate > 850);
+    assert.deepEqual(quote.allowance, { day: 300000 - 75, month: 2000000 - 75, attempts: 57, warning: null, blocked: null });
     assert.deepEqual(disclosure.input, { selection: claimText, context: null, sourceTitles: [], abstract: null });
     const extra = await request(writingApi, { ...writingPreview, includeContext: true });
     assert.equal(extra.status, 200, extra.html);
     assert.deepEqual(JSON.parse(extra.html).disclosure.input.sourceTitles, [sourceTitle]);
+    assert.ok(JSON.parse(extra.html).quote.estimate > quote.estimate);
     const input = { ...writingPreview, action: "generate", id: randomUUID(), fingerprint: disclosure.fingerprint };
     assert.equal((await request(writingApi, input)).status, 400);
     const approved = { ...input, consent: "selected-writing-v2" };
@@ -576,9 +579,48 @@ test("preview email codes open the workspace and authenticate citation and datas
     assert.equal(replay.status, 200);
     assert.equal(replay.headers.get("x-penpal-etta"), null);
     assert.deepEqual(writingRequests, [disclosure.input]);
+    const ledger = await select("research_model_reservations", "task=eq.writing-suggestion&select=estimated_units",
+      "Bearer " + process.env.SUPABASE_SECRET_KEY);
+    assert.deepEqual(await ledger.json(), [{ estimated_units: quote.estimate }]);
     assert.equal((await request(writingApi, { action: "reject", id: input.id })).status, 200);
     const unchanged = await select("research_projects", `id=eq.${id}&select=draft,draft_version`);
     assert.deepEqual(await unchanged.json(), [{ draft, draft_version: version + 1 }]);
+  });
+
+  await t.test("two confirmed writing requests compete for the final shared model attempt", async () => {
+    // Only the disposable loopback database is permitted by this suite.
+    const owner = JSON.parse(Buffer.from(userAuthorization.split(".")[1], "base64url")).sub;
+    const authorization = "Bearer " + process.env.SUPABASE_SECRET_KEY;
+    const url = databaseOrigin + "/research_evidence_model_usage?owner_id=eq." + owner
+      + "&usage_day=eq." + new Date().toISOString().slice(0, 10);
+    const seeded = await fetch(url, { method: "PATCH", headers: { Authorization: authorization,
+      "Content-Type": "application/json", Prefer: "return=representation" },
+      body: JSON.stringify({ attempts: 59, last_started_at: new Date(Date.now() - 15_000).toISOString() }) });
+    assert.equal(seeded.status, 200);
+    assert.equal((await seeded.json()).length, 1);
+    const quote = await request(writingApi, writingPreview);
+    assert.equal(quote.status, 200, quote.html);
+    const { disclosure, quote: before } = JSON.parse(quote.html);
+    assert.equal(before.allowance.attempts, 1);
+    assert.equal(before.allowance.warning, "attempts");
+    assert.equal(before.allowance.blocked, null);
+    const sent = writingRequests.length;
+    const submit = () => request(writingApi, { ...writingPreview, action: "generate", id: randomUUID(),
+      fingerprint: disclosure.fingerprint, consent: "selected-writing-v2" });
+    const responses = await Promise.all([submit(), submit()]);
+    assert.deepEqual(responses.map(r => r.status).sort(), [200, 429]);
+    const winner = JSON.parse(responses.find(r => r.status === 200).html).suggestion;
+    const refused = responses.find(r => r.status === 429);
+    assert.equal(JSON.parse(refused.headers.get("x-penpal-etta")).limit, "attempts");
+    assert.equal(writingRequests.length, sent + 1);
+    const after = JSON.parse((await request(writingApi, writingPreview)).html).quote;
+    assert.equal(after.allowance.attempts, 0);
+    assert.equal(after.allowance.blocked, "attempts");
+    assert.equal(after.allowance.day, before.allowance.day - 12);
+    const settings = await request("/app/settings");
+    assert.equal(settings.status, 200, settings.html);
+    assert.match(settings.html, /Etta request limit reached/);
+    assert.equal((await request(writingApi, { action: "reject", id: winner.id })).status, 200);
   });
 
   const protectedDownloads = [];

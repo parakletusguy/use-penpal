@@ -1,3 +1,4 @@
+import type { AllowanceLimit } from "./etta-allowance.ts";
 import type { ModelTask } from "./etta-policy.ts";
 export type { ModelTask } from "./etta-policy.ts";
 export type ModelUsage = { outcome: "reported"; units: number } | { outcome: "rejected"; units: 0 } | { outcome: "unconfirmed"; units: null };
@@ -5,7 +6,11 @@ type Report = (usage: ModelUsage, breakdown?: unknown) => void;
 export type ModelUsageGuard = <T>(model: string, estimate: number, execute: (report: Report) => Promise<T>, intent: ModelTask) => Promise<T>;
 
 export class ModelBudgetExceeded extends Error {
-  constructor() { super("The model usage limit was reached."); }
+  readonly limit?: AllowanceLimit;
+  constructor(limit?: AllowanceLimit) {
+    super("The model usage limit was reached.");
+    this.limit = limit;
+  }
 }
 
 export function modelEstimate(requestBody: string, outputLimit: number) {

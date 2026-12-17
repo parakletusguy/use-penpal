@@ -131,8 +131,11 @@ test("ignore malformed, inconsistent or unrecognised receipts", () => {
     state: "reported", tokens: 10, estimatedUsd: null };
   assert.deepEqual(parseReceipt(JSON.stringify(valid)), valid);
   for (const bad of [{ traceId: "raw" }, { version: "arbitrary" }, { tokens: null }, { state: "limited" },
-    { task: "constructor" }, { estimatedUsd: -1 }, { extra: "text" }]) {
+    { limit: "attempts" }, { task: "constructor" }, { estimatedUsd: -1 }, { extra: "text" }]) {
     assert.equal(parseReceipt(JSON.stringify({ ...valid, ...bad })), null);
   }
+  const limited = { ...valid, state: "limited", tokens: null, limit: "attempts" };
+  assert.deepEqual(parseReceipt(JSON.stringify(limited)), limited);
+  assert.equal(parseReceipt(JSON.stringify({ ...limited, limit: "untrusted" })), null);
   assert.equal(parseReceipt("{"), null);
 });

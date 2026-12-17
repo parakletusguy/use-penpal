@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { recordHttpRejection, reportedModelTokens, withEstimatedUsage, type ModelUsageGuard } from "./model-budget.ts";
+import { modelEstimate, recordHttpRejection, reportedModelTokens, withEstimatedUsage, type ModelUsageGuard } from "./model-budget.ts";
 
 import { evidenceWritingModel, structuredPlan, type StructuredTask } from "./etta-policy.ts";
 export { evidenceWritingModel };
@@ -16,14 +16,14 @@ const messageOutput = z.array(z.discriminatedUnion("type", [
   }),
 ]));
 
-export async function requestStructuredEvidence(
-  key: string, signal: AbortSignal, task: {
-    skill: StructuredTask;
-    instructions: string[];
-    input: object;
-    schema: object;
-  }, guard: ModelUsageGuard,
-) {
+type StructuredRequest = {
+  skill: StructuredTask;
+  instructions: string[];
+  input: object;
+  schema: object;
+};
+
+function prepareEvidenceRequest(task: StructuredRequest) {
   const plan = structuredPlan(task.skill, task.input);
   const body = JSON.stringify({
     model: evidenceWritingModel,
@@ -35,6 +35,18 @@ export async function requestStructuredEvidence(
     input: JSON.stringify(task.input),
     text: { format: { type: "json_schema", name: plan.name, strict: true, schema: task.schema } },
   });
+  return { body, plan };
+}
+
+export function estimateStructuredRequest(task: StructuredRequest) {
+  const { body, plan } = prepareEvidenceRequest(task);
+  return modelEstimate(body, plan.maxTokens);
+}
+
+export async function requestStructuredEvidence(
+  key: string, signal: AbortSignal, task: StructuredRequest, guard: ModelUsageGuard,
+) {
+  const { body, plan } = prepareEvidenceRequest(task);
   return withEstimatedUsage(guard, task.skill, evidenceWritingModel, body, plan.maxTokens, async (report) => {
     const response = await fetch("https://api.openai.com/v1/responses", {
       method: "POST", headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },

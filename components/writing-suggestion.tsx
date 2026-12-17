@@ -1,6 +1,7 @@
 "use client";
 
-import { useEttaUsage } from "@/components/etta-usage";
+import type { ModelQuote } from "@/lib/etta-allowance";
+import { ReservationPreview, useEttaUsage } from "@/components/etta-usage";
 
 import Link from "next/link";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
@@ -17,7 +18,7 @@ export type SelectedWriting = { original: string; section: string; span: Writing
 function ContextPreview({ input }: { input: WritingDisclosure["input"] }) {
   const { context, sourceTitles, abstract } = input;
   const heading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => { heading.current?.focus(); }, []);
+  useEffect(() => { heading.current?.focus(); }, [input]);
   const fields: [string, string[]][] = context ? [
     ["Topic", [context.topic]], ["Study mode", [context.studyMode]], ["Data stage", [context.dataStage]],
     ["Section", [context.section]], ["Objectives", context.objectives], ["Key terms", context.terms],
@@ -93,7 +94,8 @@ export function WritingSuggestionDialog({ projectId, selected, canApply, initial
   const [mode, setMode] = useState<WritingMode>("clarity");
   const [abstract, setAbstract] = useState("");
   const [includeContext, setIncludeContext] = useState(false);
-  const [preview, setPreview] = useState<WritingDisclosure | null>(null);
+  const [preview, setPreview] = useState<(WritingDisclosure & { quote: ModelQuote }) | null>(null);
+  const blocked = preview?.quote.allowance?.blocked;
   const [consented, setConsented] = useState(false);
   const [suggestion, setSuggestion] = useState(initialSuggestion);
   const [edited, setEdited] = useState<string | null>(null);
@@ -122,6 +124,10 @@ export function WritingSuggestionDialog({ projectId, selected, canApply, initial
     try { await task(); }
     catch (failure) {
       if (failure instanceof ProjectRequestError && failure.status === 409) setStale(true);
+      if (failure instanceof ProjectRequestError && failure.status === 429) {
+        setPreview(null);
+        setConsented(false);
+      }
       setError(failure instanceof Error ? failure.message : "The writing request could not be completed.");
     } finally {
       setBusy(false);
@@ -140,14 +146,16 @@ export function WritingSuggestionDialog({ projectId, selected, canApply, initial
     event.preventDefault();
     if (busy || stale || !canApply) return;
     const options = { version: selected.version, span: selected.span, mode, includeContext, abstractSourceId: abstract || null };
-    if (!preview) {
+    if (!preview || blocked) {
       void perform(async () => {
-        const { disclosure } = await act<{ disclosure: WritingDisclosure }>({ action: "preview", ...options });
+        recordUsage(null);
+        const { disclosure, quote } = await act<{ disclosure: WritingDisclosure; quote: ModelQuote }>({ action: "preview", ...options });
         if (disclosure.input.selection !== selected.original.trim()) {
           setStale(true);
           throw new Error("The selection changed. Reopen the draft and choose the passage again.");
         }
-        setPreview(disclosure);
+        setConsented(false);
+        setPreview({ ...disclosure, quote });
       });
       return;
     }
@@ -162,6 +170,7 @@ export function WritingSuggestionDialog({ projectId, selected, canApply, initial
       if (result.suggestion) setSuggestion(result.suggestion);
       else {
         attempt.current = null;
+        setPreview(null);
         setConsented(false);
         setNotice("Etta did not suggest a change. You can choose a different type of edit.");
       }
@@ -215,16 +224,18 @@ export function WritingSuggestionDialog({ projectId, selected, canApply, initial
         <span>Include profile details and cited titles</span>
       </label>
       {preview ? <>
-        <ContextPreview input={preview.input} />
-        <label className="check">
+        <ContextPreview key={preview.fingerprint} input={preview.input} />
+        <ReservationPreview quote={preview.quote} />
+        {!blocked && <label className="check">
           <input type="checkbox" checked={consented} disabled={busy || stale} onChange={(event) => setConsented(event.target.checked)} />
           <span>Send the text shown to OpenAI for this edit.</span>
-        </label>
+        </label>}
       </> : <p className="profile-field-note">Review the text in PenPal before deciding whether to send it to OpenAI.</p>}
       <div className="dialog-actions">
         <button className="button secondary" type="button" disabled={busy} onClick={onClose}>Cancel</button>
-        <button className="button primary" type="submit" disabled={(preview !== null && !consented) || busy || stale || !canApply}>
-          {preview ? busy ? "Preparing suggestion…" : "Generate suggestion" : busy ? "Loading preview…" : "Review request"}
+        <button className="button primary" type="submit" disabled={(preview !== null && !blocked && !consented) || busy || stale || !canApply}>
+          {blocked ? busy ? "Checking allowance…" : "Check allowance again"
+            : preview ? busy ? "Preparing suggestion…" : "Generate suggestion" : busy ? "Loading preview…" : "Review request"}
         </button>
       </div>
     </form> : <>

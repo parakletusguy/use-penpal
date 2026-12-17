@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { AppHeader } from "@/components/shell";
+import { availableTokens, dailyModelAttempts, modelPauseSeconds, usageWarningRatio } from "@/lib/etta-allowance";
 import { readAccountUsage } from "@/lib/account-usage";
 import { hasBillingSubscription } from "@/lib/billing";
 import { discoveryAttemptLimit } from "@/lib/discovery-search";
@@ -16,8 +17,8 @@ type UsageWindow = Awaited<ReturnType<typeof readAccountUsage>>["day"];
 function QuotaWindow({ period, usage }: { period: "daily" | "monthly"; usage: UsageWindow }) {
   const title = period === "daily" ? "Today" : "This month";
   const total = usage.reported + usage.reserved + usage.unconfirmed;
-  const remaining = Math.max(0, usage.limit - total);
-  const warning = remaining === 0 ? "Token limit reached." : total / usage.limit >= 0.85 ? "Approaching the token limit." : null;
+  const remaining = availableTokens(usage);
+  const warning = remaining === 0 ? "Token limit reached." : total / usage.limit >= usageWarningRatio ? "Approaching the token limit." : null;
   const resetId = `${period}-usage-reset`;
   const warningId = `${period}-usage-warning`;
   return <article className="panel detail-panel form-stack usage-window">
@@ -30,6 +31,18 @@ function QuotaWindow({ period, usage }: { period: "daily" | "monthly"; usage: Us
       <div><dt>Awaiting usage confirmation</dt><dd>{number.format(usage.unconfirmed)}</dd></div></dl>
     <p id={resetId}>Resets <time dateTime={usage.resetsAt}>{date.format(new Date(usage.resetsAt))} UTC</time></p>
   </article>;
+}
+
+function RequestCount({ used, limit, model = false }: { used: number; limit: number; model?: boolean }) {
+  const left = Math.max(0, limit - used);
+  const label = model ? "Etta" : "Discovery";
+  return <>
+    <p>{number.format(left)} of {number.format(limit)} requests available today.</p>
+    {used / limit >= usageWarningRatio && <p className="notice warning" role="status">
+      {left === 0 ? label + " request limit reached. Resets at midnight UTC."
+        : "Approaching the daily " + label + " request limit."}
+    </p>}
+  </>;
 }
 
 export default async function AccountSettings() {
@@ -61,11 +74,18 @@ export default async function AccountSettings() {
         </section>
         <section className="form-stack" aria-labelledby="model-title">
           <div><h2 id="model-title">Etta model usage</h2><p>Usage covers evidence search by meaning, claim checks, matrix suggestions, synthesis, and writing suggestions.</p></div>
+          <article className="panel detail-panel form-stack">
+            <div><h3>Shared Etta requests</h3>
+              <RequestCount used={usage.evidenceAttempts} limit={dailyModelAttempts} model />
+            </div>
+            <p>Allow {modelPauseSeconds} seconds between requests. A started request counts even if it fails.
+              Previews are free. The count resets at midnight UTC.</p>
+          </article>
           <div className="usage-windows"><QuotaWindow period="daily" usage={usage.day} /><QuotaWindow period="monthly" usage={usage.month} /></div>
           <p className="profile-field-note">PenPal reserves an estimate before an Etta task starts. Confirmed usage replaces the estimate. Requests without confirmed usage retain their estimate for the current quota period.</p>
         </section>
         <section className="panel detail-panel form-stack" aria-labelledby="discovery-title">
-          <div><h2 id="discovery-title">Discovery usage</h2><p>{number.format(Math.max(0, discoveryLimit - usage.discoveryAttempts))} of {number.format(discoveryLimit)} requests available today.</p></div>
+          <div><h2 id="discovery-title">Discovery usage</h2><RequestCount used={usage.discoveryAttempts} limit={discoveryLimit} /></div>
           <p>Includes literature search, DOI lookups and checks, and journal matching. Resets at midnight UTC.</p>
         </section>
       </> : <p className="notice warning" role="status">Account usage is temporarily unavailable. Reload this page to check again.</p>}
