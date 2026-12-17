@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { isDeepStrictEqual } from "node:util";
+import { descriptiveJob, verifyAnalysisProbe, welchJob } from "./analysis-probes.mjs";
 
 const maxAnalysisResponse = 6 * 1024 * 1024;
 const tokenPattern = /^[A-Za-z0-9_-]{32,128}$/;
@@ -73,26 +73,11 @@ async function verifyScanner(service) {
 }
 
 async function verifyAnalysis(service, runnerHash) {
-  const job = {
-    schemaVersion: 1,
-    dataset: { id: "7ac1c30d-7928-4ef0-9c1f-905bda5b0b19", revision: 2, sha256: "a".repeat(64), parserVersion: 1 },
-    parameters: { procedure: "descriptive", variables: [1] },
-    columns: [{ id: 1, name: "Measurement", type: "number" }],
-    rows: [[1], [2], [3]],
-  };
-  const body = Buffer.from(JSON.stringify(job), "utf8");
-  await post(service, body, "application/json", 33_000, 401, false);
-  const { manifest, result } = (await readAnalysis(
-    await post(service, body, "application/json", 33_000, 200, true),
-  )) ?? {};
-  if (manifest?.runnerSha256 !== runnerHash || manifest.inputSha256 !== hash(body) ||
-      !isDeepStrictEqual(manifest.dataset, job.dataset) || !isDeepStrictEqual(manifest.columns, job.columns) ||
-      !isDeepStrictEqual(manifest.parameters, job.parameters)) {
-    throw new Error("Analysis worker manifest does not match the expected runner or submitted job.");
-  }
-  if (result?.procedure !== "descriptive" || result.blocker || result.counts?.usedRows !== 3 ||
-      result.counts.totalRows !== 3 || result.metrics?.mean !== 2) {
-    throw new Error("Analysis worker did not return the expected descriptive result.");
+  for (const job of [descriptiveJob, welchJob]) {
+    const body = Buffer.from(JSON.stringify(job), "utf8");
+    if (job === descriptiveJob) await post(service, body, "application/json", 33_000, 401, false);
+    const response = await readAnalysis(await post(service, body, "application/json", 33_000, 200, true));
+    verifyAnalysisProbe(job, response, runnerHash, hash(body));
   }
 }
 
@@ -105,7 +90,7 @@ async function main() {
   await verifyScanner(scanner);
   console.log("Upload scanner verified over HTTPS. Clean text accepted, encrypted ZIP blocked, both digests matched.");
   await verifyAnalysis(analysis, runnerHash);
-  console.log("Analysis worker verified over HTTPS with matching manifest and mean 2 from 3 rows.");
+  console.log("Analysis worker verified over HTTPS with matching manifests, mean 2 from 3 rows and the eight-row Welch test.");
 }
 
 main().catch((error) => {
