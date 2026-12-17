@@ -40,6 +40,9 @@ begin
     or exists (select from public.research_source_texts)
     or exists (select from public.research_evidence_passages)
     or exists (select from public.research_claim_assessments)
+    or exists (select from public.research_writing_suggestions)
+    or exists (select from public.research_model_reservations)
+    or exists (select from public.research_model_settlements)
     or exists (select from public.research_methods_revisions)
     or exists (select from public.research_manuscript_imports)
     or exists (select from public.research_projects where title in

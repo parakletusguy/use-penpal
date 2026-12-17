@@ -9,9 +9,31 @@ import { ProjectRequestError, requestJson } from "@/lib/api-client";
 import { compareRevisionLines, type DraftRevision } from "@/lib/revision-model";
 import { writingConsent, writingModeLabels, writingModes, suggestedText, type WritingMode, type WritingSourceLink,
   type WritingSpan, type WritingSuggestion } from "@/lib/writing-suggestions";
+import type { WritingDisclosure } from "@/lib/writing-disclosure";
 import { sourcePath } from "@/lib/workflow";
 
 export type SelectedWriting = { original: string; section: string; span: WritingSpan; version: number; abstracts: WritingSourceLink[] };
+
+function ContextPreview({ input }: { input: WritingDisclosure["input"] }) {
+  const { context, sourceTitles, abstract } = input;
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { heading.current?.focus(); }, []);
+  const fields: [string, string[]][] = context ? [
+    ["Topic", [context.topic]], ["Study mode", [context.studyMode]], ["Data stage", [context.dataStage]],
+    ["Section", [context.section]], ["Objectives", context.objectives], ["Key terms", context.terms],
+    ["Document rules", context.documentRules], ["Cited titles", sourceTitles],
+  ] : [];
+  if (abstract) fields.push(["Abstract excerpt", [abstract]]);
+  return <section className="writing-disclosure">
+    <h3 tabIndex={-1} ref={heading}>Text for OpenAI</h3>
+    <blockquote className="notice writing-selection">{input.selection}</blockquote>
+    {fields.length ? <dl>{fields.map(([label, values]) => values.length > 0 && <div key={label}>
+      <dt>{label}</dt>
+      {values.map((value, index) => <dd key={index}>{value}</dd>)}
+    </div>)}</dl> : <p>Only the selected passage will be shared.</p>}
+    <p className="profile-field-note">Check for names and personal details before sending. You can change your choices above.</p>
+  </section>;
+}
 
 function TextDifference({ original, proposal }: { original: string; proposal: string }) {
   const before = original.trim().split(/(\s+)/);
@@ -70,6 +92,8 @@ export function WritingSuggestionDialog({ projectId, selected, canApply, initial
   const prefix = useId();
   const [mode, setMode] = useState<WritingMode>("clarity");
   const [abstract, setAbstract] = useState("");
+  const [includeContext, setIncludeContext] = useState(false);
+  const [preview, setPreview] = useState<WritingDisclosure | null>(null);
   const [consented, setConsented] = useState(false);
   const [suggestion, setSuggestion] = useState(initialSuggestion);
   const [edited, setEdited] = useState<string | null>(null);
@@ -77,6 +101,8 @@ export function WritingSuggestionDialog({ projectId, selected, canApply, initial
   const [error, setError] = useState("");
   const [stale, setStale] = useState(false);
   const [notice, setNotice] = useState("");
+  const errorNotice = useRef<HTMLParagraphElement>(null);
+  useEffect(() => { if (error) errorNotice.current?.focus(); }, [error]);
   const [usage, recordUsage] = useEttaUsage();
   const attempt = useRef<{ key: string; id: string } | null>(null);
   const unchanged = suggestion && edited?.trim() === suggestion.original.trim();
@@ -102,16 +128,36 @@ export function WritingSuggestionDialog({ projectId, selected, canApply, initial
     }
   }
 
+  function resetConsent() {
+    setPreview(null);
+    setConsented(false);
+    setNotice("");
+    recordUsage(null);
+    if (!stale) setError("");
+  }
+
   function generate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!consented || stale || !canApply) return;
-    const key = mode + ":" + abstract;
+    if (busy || stale || !canApply) return;
+    const options = { version: selected.version, span: selected.span, mode, includeContext, abstractSourceId: abstract || null };
+    if (!preview) {
+      void perform(async () => {
+        const { disclosure } = await act<{ disclosure: WritingDisclosure }>({ action: "preview", ...options });
+        if (disclosure.input.selection !== selected.original.trim()) {
+          setStale(true);
+          throw new Error("The selection changed. Reopen the draft and choose the passage again.");
+        }
+        setPreview(disclosure);
+      });
+      return;
+    }
+    if (!consented) return;
+    const key = preview.fingerprint;
     if (attempt.current?.key !== key) attempt.current = { key, id: crypto.randomUUID() };
     const id = attempt.current.id;
     void perform(async () => {
       const result = await act<{ suggestion: WritingSuggestion | null }>({
-        action: "generate", id, version: selected.version, span: selected.span, mode,
-        abstractSourceId: abstract || null, consent: writingConsent,
+        action: "generate", id, ...options, fingerprint: key, consent: writingConsent,
       });
       if (result.suggestion) setSuggestion(result.suggestion);
       else {
@@ -141,16 +187,16 @@ export function WritingSuggestionDialog({ projectId, selected, canApply, initial
     onClose={onClose} dismissible={!busy}>
     {usage}
     <p className="profile-field-note">{selected.section} · Revision {selected.version + 1}</p>
-    {error && <p className="notice warning" role="alert">{error}</p>}
+    {error && <p ref={errorNotice} tabIndex={-1} className="notice warning" role="alert">{error}</p>}
     {notice && <p className="notice" role="status">{notice}</p>}
     {!suggestion ? <form className="form-stack" onSubmit={generate}>
-      <blockquote className="notice writing-selection">{selected.original}</blockquote>
+      {!preview && <blockquote className="notice writing-selection">{selected.original}</blockquote>}
       <div className="field">
         <label htmlFor={prefix + "-mode"}>Type of edit</label>
         <select id={prefix + "-mode"} value={mode} disabled={busy}
           onChange={(event) => {
             const changed = writingModes.find((value) => value === event.target.value);
-            if (changed) { setMode(changed); setConsented(false); }
+            if (changed) { setMode(changed); resetConsent(); }
           }}>
           {writingModes.map((value) => <option key={value} value={value}>{writingModeLabels[value]}</option>)}
         </select>
@@ -158,20 +204,27 @@ export function WritingSuggestionDialog({ projectId, selected, canApply, initial
       {selected.abstracts.length > 0 && <div className="field">
         <label htmlFor={prefix + "-abstract"}>Include a cited abstract</label>
         <select id={prefix + "-abstract"} value={abstract} disabled={busy}
-          onChange={(event) => { setAbstract(event.target.value); setConsented(false); }}>
+          onChange={(event) => { setAbstract(event.target.value); resetConsent(); }}>
           <option value="">No abstract</option>
           {selected.abstracts.map(({ id, title }) => <option value={id} key={id}>{title}</option>)}
         </select>
       </div>}
-      <label className="check-row">
-        <input type="checkbox" checked={consented} disabled={busy} onChange={(event) => setConsented(event.target.checked)} />
-        <span>Send the selected text, relevant research profile fields, and cited source titles to OpenAI for this request.
-          {abstract ? " Include an excerpt from the chosen abstract." : ""}</span>
+      <label className="check">
+        <input type="checkbox" checked={includeContext} disabled={busy || stale}
+          onChange={(event) => { setIncludeContext(event.target.checked); resetConsent(); }} />
+        <span>Include profile details and cited titles</span>
       </label>
+      {preview ? <>
+        <ContextPreview input={preview.input} />
+        <label className="check">
+          <input type="checkbox" checked={consented} disabled={busy || stale} onChange={(event) => setConsented(event.target.checked)} />
+          <span>Send the text shown to OpenAI for this edit.</span>
+        </label>
+      </> : <p className="profile-field-note">Review the text in PenPal before deciding whether to send it to OpenAI.</p>}
       <div className="dialog-actions">
         <button className="button secondary" type="button" disabled={busy} onClick={onClose}>Cancel</button>
-        <button className="button primary" type="submit" disabled={!consented || busy || stale || !canApply}>
-          {busy ? "Preparing suggestion…" : "Generate suggestion"}
+        <button className="button primary" type="submit" disabled={(preview !== null && !consented) || busy || stale || !canApply}>
+          {preview ? busy ? "Preparing suggestion…" : "Generate suggestion" : busy ? "Loading preview…" : "Review request"}
         </button>
       </div>
     </form> : <>

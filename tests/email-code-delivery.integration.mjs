@@ -39,6 +39,7 @@ function useProviderFixtures(t) {
   const originalFetch = globalThis.fetch;
   const searches = [];
   const claimRequests = [];
+  const writingRequests = [];
   let doiLookups = 0;
   let copyVersion = "submittedVersion";
   const work = {
@@ -101,6 +102,15 @@ function useProviderFixtures(t) {
       assert.equal(options.redirect, "error");
       assert.equal(options.method, "POST");
       const payload = JSON.parse(options.body);
+      if (payload.text.format.name === "writing_suggestion") {
+        writingRequests.push(JSON.parse(payload.input));
+        assert.equal(payload.store, false);
+        assert.deepEqual(payload.tools, []);
+        return Response.json({ status: "completed", usage: { total_tokens: 12 },
+          output: [{ type: "message", role: "assistant", status: "completed",
+            content: [{ type: "output_text", text: JSON.stringify({ replacement: "The study described protective measures",
+              explanation: "Simplified the wording.", evidenceQuote: null }) }] }] });
+      }
       claimRequests.push(payload);
       assert.equal(payload.text.format.name, "claim_support");
       assert.equal(payload.store, false);
@@ -116,7 +126,7 @@ function useProviderFixtures(t) {
     return originalFetch(input, options);
   };
   t.after(() => { globalThis.fetch = originalFetch; });
-  return { searches, claimRequests, markCopyPublished: () => { copyVersion = "publishedVersion"; } };
+  return { searches, claimRequests, writingRequests, markCopyPublished: () => { copyVersion = "publishedVersion"; } };
 }
 
 function createSupabaseGateway(captureUser, deletion, renewal) {
@@ -261,7 +271,7 @@ test("preview email codes open the workspace and authenticate citation and datas
   const marker = process.env.PENPAL_TEST_SCAN_MARKER;
   assert.ok(marker && process.env.PENPAL_UPLOAD_SCANNER_URL && process.env.PENPAL_UPLOAD_SCANNER_TOKEN,
     "Start the packaged scanner with workers/upload-scan/test-compose.sh");
-  const { searches: providerSearches, claimRequests, markCopyPublished } = useProviderFixtures(t);
+  const { searches: providerSearches, claimRequests, writingRequests, markCopyPublished } = useProviderFixtures(t);
   for (const url of [authOrigin, inboxOrigin, databaseOrigin]) {
     assert.match(url, /^http:\/\/127\.0\.0\.1:\d+$/, "Use only the disposable loopback services for the privacy tests");
   }
@@ -532,6 +542,43 @@ test("preview email codes open the workspace and authenticate citation and datas
     assert.equal(totals.month.reserved, 0);
     assert.equal(totals.month.unconfirmed, 0);
     assert.equal((await site.newClient().request(claimsApi)).status, 401);
+  });
+
+  const writingApi = projectApi + "/suggestions";
+  const writingPreview = { action: "preview", version: version + 1, mode: "clarity", includeContext: false,
+    span: { paragraph: paragraphIndex, from: 0, to: claimText.length }, abstractSourceId: null };
+  await t.test("only confirmed writing text leaves PenPal and a changed preview cannot spend a model call", async () => {
+    assert.equal((await site.newClient().request(writingApi, writingPreview)).status, 401);
+    const preview = await request(writingApi, writingPreview);
+    assert.equal(preview.status, 200, preview.html);
+    assert.match(preview.headers.get("cache-control"), /private, no-store/);
+    assert.equal(preview.headers.get("x-penpal-etta"), null);
+    const { disclosure } = JSON.parse(preview.html);
+    assert.deepEqual(disclosure.input, { selection: claimText, context: null, sourceTitles: [], abstract: null });
+    const extra = await request(writingApi, { ...writingPreview, includeContext: true });
+    assert.equal(extra.status, 200, extra.html);
+    assert.deepEqual(JSON.parse(extra.html).disclosure.input.sourceTitles, [sourceTitle]);
+    const input = { ...writingPreview, action: "generate", id: randomUUID(), fingerprint: disclosure.fingerprint };
+    assert.equal((await request(writingApi, input)).status, 400);
+    const approved = { ...input, consent: "selected-writing-v2" };
+    for (const changed of [{ includeContext: true }, { mode: "tone" }, { fingerprint: "a".repeat(64) }]) {
+      const conflict = await request(writingApi, { ...approved, ...changed });
+      assert.equal(conflict.status, 409, conflict.html);
+      assert.equal(conflict.headers.get("x-penpal-etta"), null);
+    }
+    assert.equal(writingRequests.length, 0);
+    await delay(10_000); // Respect the existing cooldown after the last consented claim.
+    const staged = await request(writingApi, approved);
+    assert.equal(staged.status, 200, staged.html);
+    assert.equal(JSON.parse(staged.html).suggestion.status, "staged");
+    assert.equal(JSON.parse(staged.headers.get("x-penpal-etta")).version, "selected-writing-v2");
+    const replay = await request(writingApi, approved);
+    assert.equal(replay.status, 200);
+    assert.equal(replay.headers.get("x-penpal-etta"), null);
+    assert.deepEqual(writingRequests, [disclosure.input]);
+    assert.equal((await request(writingApi, { action: "reject", id: input.id })).status, 200);
+    const unchanged = await select("research_projects", `id=eq.${id}&select=draft,draft_version`);
+    assert.deepEqual(await unchanged.json(), [{ draft, draft_version: version + 1 }]);
   });
 
   const protectedDownloads = [];
@@ -968,6 +1015,8 @@ test("preview email codes open the workspace and authenticate citation and datas
   assert.equal((await request(analysis.analysisPath, analysis.settings)).status, 404);
   assert.equal((await request(`${methodsPath}?version=${confirmedPlan.version}`)).status, 404);
   assert.equal((await request(claimsApi)).status, 404);
+  assert.equal((await request(writingApi, writingPreview)).status, 404);
+  assert.equal((await request(writingApi)).status, 404);
 
   const otherId = await createResearchProject(site, "Independent survivor project");
   const otherApi = "/api/projects/" + otherId;

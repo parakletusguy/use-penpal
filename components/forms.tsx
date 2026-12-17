@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useActionState, useId, useState } from "react";
 import { useFormStatus } from "react-dom";
 import { ArrowRight, BookOpen, ChevronDown, FileText, FolderOpen, GraduationCap, LockKeyhole, ScrollText } from "lucide-react";
@@ -160,7 +161,10 @@ export function ProjectForm({ id }: { id: string }) {
       </div>
       <div className="setup-footer">
         <div className="privacy">
-          <p><LockKeyhole size={16} aria-hidden="true" />Only you can access this project.</p>
+          <p><LockKeyhole size={16} aria-hidden="true" />Private project</p>
+          <Link className="inline-link" href="/app/settings/privacy#providers" target="_blank" rel="noreferrer">
+            How PenPal shares data with providers<span className="sr-only"> (opens in a new tab)</span>
+          </Link>
           <label className="check">
             <input type="checkbox" name="consent" checked={consent} onChange={(event) => setConsent(event.target.checked)} required />
             <span>Allow PenPal to share the search terms I submit with OpenAlex.</span>

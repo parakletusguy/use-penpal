@@ -1,4 +1,5 @@
 import "server-only";
+import { writingDisclosure } from "@/lib/writing-disclosure";
 import { modelBudget } from "@/lib/account-usage";
 import { ModelBudgetExceeded } from "@/lib/model-budget";
 import { evidenceWritingModel, requestStructuredEvidence } from "@/lib/openai-structured";
@@ -9,7 +10,7 @@ import { readRevision } from "@/lib/revisions";
 import { writer, type getSession } from "@/lib/supabase";
 import type { Project } from "@/lib/workflow";
 import { applyWritingText, readWritingSelection, validateWritingOutput, writingSuggestionVersion,
-  type GenerateWritingInput, type WritingMode, type WritingSuggestion } from "@/lib/writing-suggestions";
+  type GenerateWritingInput, type PreviewWritingInput, type WritingMode, type WritingSuggestion } from "@/lib/writing-suggestions";
 
 type Session = NonNullable<Awaited<ReturnType<typeof getSession>>>;
 const table = "research_writing_suggestions";
@@ -46,9 +47,11 @@ function sameRequest(known: WritingSuggestion, input: GenerateWritingInput) {
 }
 
 export async function generateWritingSuggestion(session: Session, project: Project,
-  input: GenerateWritingInput, signal: AbortSignal) {
-  const known = await readSuggestion(session, project.id, input.id);
-  if (known) return sameRequest(known, input) && known.status === "staged" ? known : "conflict" as const;
+  input: GenerateWritingInput | PreviewWritingInput, signal: AbortSignal) {
+  if (input.action === "generate") {
+    const known = await readSuggestion(session, project.id, input.id);
+    if (known) return sameRequest(known, input) && known.status === "staged" ? known : "conflict" as const;
+  }
   if (project.draft_version !== input.version) return "conflict" as const;
   const selection = readWritingSelection(withPathwayOutline(project.draft, project.pathway, project.mode), input.span);
   if (!selection) return "invalid" as const;
@@ -62,16 +65,13 @@ export async function generateWritingSuggestion(session: Session, project: Proje
     Promise.all(citeIds.map((id) => getSavedSource(session, project.id, id))),
   ]);
   const sources = savedSources.flatMap((source) => source ? [{ id: source.id, title: source.title }] : []);
-  const abstract = savedSources.find((source) => source?.id === abstractSourceId)?.abstract?.trim().slice(0, 1800);
+  const abstract = savedSources.find((source) => source?.id === abstractSourceId)?.abstract?.trim().slice(0, 1800).toWellFormed();
   if (abstractSourceId && !abstract) return "invalid-evidence" as const;
   const profile = canon ?? profileBaseline(project);
-  const context = {
-    topic: profile.profile.topic, studyMode: project.mode, dataStage: profile.profile.dataStage, section: selection.section,
-    objectives: profile.profile.objectives.slice(0, 3), terms: profile.profile.terms.slice(0, 6),
-    documentRules: (profile.profile.citedRules ?? [])
-      .filter(({ chapterId }) => chapterId === null || chapterId === selection.sectionId)
-      .slice(0, 4).map(({ requirement }) => requirement),
-  };
+  const disclosure = writingDisclosure(project, profile, selection, sources.map(({ title }) => title), abstract, input);
+  if (!disclosure) return "contact" as const;
+  if (input.action === "preview") return { disclosure };
+  if (disclosure.fingerprint !== input.fingerprint) return "conflict" as const;
   signal.throwIfAborted();
   const admin = writer();
 
@@ -88,7 +88,7 @@ export async function generateWritingSuggestion(session: Session, project: Proje
         "Return only a single-paragraph replacement and a brief explanation of the proposed change. Return a null replacement when the edit cannot safely preserve meaning.",
         "If an abstract was supplied and directly informed the wording, provide a short exact quotation from it, otherwise return a null evidenceQuote.",
       ],
-      input: { selection: selection.original.trim(), context, sourceTitles: sources.map(({ title }) => title), abstract: abstract ?? null },
+      input: disclosure.input,
     }, modelBudget(session.id, "writing-suggestion", signal));
     tokens = response.tokens;
     const suggestion = validateWritingOutput(response.value, selection.original, abstract);

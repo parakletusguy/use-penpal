@@ -10,7 +10,7 @@ export const ettaPlans = {
     fields: ["field", "purpose", "passages"], maxTokens: 400 },
   "synthesis": { ...structured, version: "thematic-synthesis-v1", name: "thematic_synthesis",
     fields: ["query", "themes", "followUps", "passages"], maxTokens: 1800 },
-  "writing-suggestion": { ...structured, version: "selected-writing-v1", name: "writing_suggestion",
+  "writing-suggestion": { ...structured, version: "selected-writing-v2", name: "writing_suggestion",
     fields: ["selection", "context", "sourceTitles", "abstract"], maxTokens: 850 },
   "evidence-search": { model: embeddingModel, timeoutMs: 8_000, tools: [],
     version: "meaning-search-v1", maxTokens: 0, maxInputs: 25 },

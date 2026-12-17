@@ -407,6 +407,12 @@ p.search-permission { color: var(--muted); font-size: .9rem; }
 .writing-diff del { background: var(--warning-surface); }
 .writing-diff ins { background: var(--selected); text-underline-offset: .15em; }
 .writing-selection { margin: .6rem 0; }
+.writing-disclosure { min-width: 0; overflow-wrap: anywhere; }
+.writing-disclosure dt { font-weight: 600; margin-top: .65rem; }
+.writing-disclosure dd { white-space: pre-wrap; margin: 0 0 .25rem; }
+.provider-details summary { color: var(--action); cursor: pointer; min-height: 44px; padding: .65rem 0; font-weight: 600; }
+.provider-details details + details { border-top: 1px solid var(--line); }
+.provider-details details p { margin-bottom: .8rem; }
 .writing-source-links { margin-block: .75rem; }
 .writing-source-links ul { padding-inline-start: 1.15rem; margin-block: .4rem; overflow-wrap: anywhere; }
 .preparation-findings > li { border-top: 1px solid var(--line); padding-block-start: .55rem; }
