@@ -191,7 +191,9 @@ export function MethodsPlanEditor({ projectId, initial, initialQuotes, sources }
             <button className="button secondary" type="button" disabled={busy}
               onClick={() => edit(updateObjectives(plan, profile.objectives))}>Match current objectives</button>}
         </header>
-        {!plan.rows.length && <p>Add objectives in the research profile to start the alignment matrix.</p>}
+        {!plan.rows.length && <p>{profile.objectives.length
+          ? "Choose Match current objectives to bring your saved objectives into this plan."
+          : "Add objectives in the research profile to start the alignment matrix."}</p>}
         {plan.rows.map((row, index) => {
           const rowIssues = mappingIssues(row, plan.design, profile);
           const id = prefix + "-" + index;

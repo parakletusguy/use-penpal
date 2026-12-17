@@ -585,10 +585,23 @@ test("preview email codes open the workspace and authenticate citation and datas
       return JSON.parse(response.html);
     }
 
+    const emptyPlan = await request(methodsPath, {
+      version: 0, profileVersion: baseline.version, operationId: randomUUID(), confirm: false,
+      plan: { design: "quantitative", rationale: "Summarise the observations.", rows: [] },
+    });
+    assert.equal(emptyPlan.status, 201, emptyPlan.html);
+    const beforeProfile = await request(projectPath + "?view=methods");
+    assert.equal(beforeProfile.status, 200);
+    assert.match(beforeProfile.html, /Add objectives in the research profile/);
+
     const { revision: firstProfile } = await saveProfile(baseline, [outcome]);
+    const afterProfile = await request(projectPath + "?view=methods");
+    assert.equal(afterProfile.status, 200);
+    assert.match(afterProfile.html, /Choose Match current objectives/);
+    assert.doesNotMatch(afterProfile.html, /Add objectives in the research profile/);
     const plan = { design: "quantitative", rationale: "The question asks for a numeric summary of recorded observations.", rows: [outcome] };
     const initial = await request(methodsPath, {
-      version: 0, profileVersion: firstProfile.version, operationId: randomUUID(), confirm: true, plan,
+      version: JSON.parse(emptyPlan.html).revision.version, profileVersion: firstProfile.version, operationId: randomUUID(), confirm: true, plan,
     });
     assert.equal(initial.status, 201, initial.html);
     const { revision: firstPlan } = JSON.parse(initial.html);
