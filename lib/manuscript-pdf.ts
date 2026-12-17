@@ -162,7 +162,11 @@ export async function renderManuscriptPdf(manuscript: ManuscriptExport) {
       runs.forEach((run, index) => {
         const name = fontFor(run, heading);
         doc.font(name).fontSize(size).fillColor(run.reference ? "#184C48" : "#202824");
-        doc.text(pdfText(run.text, name), { width, lineGap: 3, goTo: run.reference ?? "", continued: index < runs.length - 1 });
+        // PDFKit inherits an undefined target across continued runs and treats "" as a link.
+        // Its runtime accepts null to clear the previous citation, but the typings omit it.
+        doc.text(pdfText(run.text, name), {
+          width, lineGap: 3, goTo: run.reference ?? null, continued: index < runs.length - 1,
+        } as PDFKit.Mixins.TextOptions);
       });
       doc.y += heading ? 9 : 6;
     }

@@ -159,7 +159,10 @@ test("PDF and editable DOCX share the selected revision, page size, citations, a
     const page = await pdf.getPage(1);
     assert.deepEqual(page.view.slice(2), [612, 792]);
     assert.match(JSON.stringify(entry.info), /Revision 4/);
-    assert.ok((await page.getAnnotations()).some((annotation) => annotation.dest === "PenPalRef1" || annotation.dest === "PenPalRef2"));
+    const links = (await page.getAnnotations()).filter((annotation) => annotation.subtype === "Link");
+    assert.deepEqual(links.map((link) => link.dest).sort(), ["PenPalRef1", "PenPalRef2"],
+      "Only the two resolved citations should create links, including when prose follows a citation");
+    for (const link of links) assert.ok(await pdf.getDestination(link.dest));
     const docx = unzipSync(renderManuscriptDocx(manuscript));
     const xml = strFromU8(docx["word/document.xml"]);
     for (const phrase of ["Ada Example", "Example, 2024", "AI-use statement", "The author checked the citations.", "Evidence audit",
