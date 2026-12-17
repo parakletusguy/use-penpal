@@ -22,7 +22,7 @@ import { ChapterOutline } from "@/components/chapter-outline";
 import { outlineEdit, SectionHeading } from "@/components/section-heading";
 import { outlineOf, reviseOutline, type OutlineChange } from "@/lib/outline";
 import { draftStoragePrefix, readLocalDraft, storeLocalDraft } from "@/lib/local-draft";
-import type { DraftRevision, PendingSave } from "@/lib/revision-model";
+import { isRedundantAutosave, type DraftRevision, type PendingSave } from "@/lib/revision-model";
 import { RevisionHistory } from "@/components/revision-history";
 import { ManuscriptImportDialog } from "@/components/manuscript-import";
 import { ManuscriptExportDialog } from "@/components/manuscript-export";
@@ -173,6 +173,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
     return earlier?.type === "sectionHeading" ? earlier.attrs.id : outlineOf(document)[0]?.id ?? "";
   });
   const draftVersion = useRef(version);
+  const confirmed = useRef({ version, document, citationStyle: initialCitationStyle });
   const cursor = useRef<number | null>(null);
   const busy = useRef(false);
   const pendingSave = useRef<PendingSave | null>(null);
@@ -292,6 +293,15 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
       return;
     }
     if (nextStyle !== selectedStyle.current) applyStyle(nextStyle);
+    if (origin === "autosave" && current?.success && isRedundantAutosave(confirmed.current, {
+      baseVersion: draftVersion.current, document: current.data,
+      citationStyle: selectedStyle.current, pending: pendingSave.current,
+    })) {
+      setLocalStored(storeLocalDraft(storageKey, null));
+      setStatus("saved");
+      setMessage("");
+      return;
+    }
     if (!pendingSave.current && current?.success) pendingSave.current = {
       document: current.data, version: draftVersion.current, citationStyle: selectedStyle.current,
       operationId: crypto.randomUUID(), origin,
@@ -307,6 +317,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
       const response = await projectRequest<{ version: number }>(id, "PATCH", sent, AbortSignal.timeout(20_000));
       if (!active.current) return;
       pendingSave.current = null;
+      confirmed.current = { version: response.version, document: sent.document, citationStyle: sent.citationStyle };
       draftVersion.current = response.version;
       setSavedRevision(response.version);
       const latest = getCurrentDraft();
@@ -373,6 +384,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
 
   function acceptSavedRevision(revision: DraftRevision) {
     displayDraft(revision.document, revision.citation_style);
+    confirmed.current = { version: revision.version, document: revision.document, citationStyle: revision.citation_style };
     draftVersion.current = revision.version;
     setSavedRevision(revision.version);
     storeLocalDraft(storageKey, null);
