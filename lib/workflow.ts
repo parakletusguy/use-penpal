@@ -152,6 +152,7 @@ const inlineNode = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("citation"), attrs: z.strictObject({ sourceId: z.uuid() }) }),
 ]);
 const paragraph = z.strictObject({
+  attrs: z.strictObject({ listKind: z.enum(["bullet", "number"]).nullable() }).optional(),
   type: z.literal("paragraph"), content: z.array(inlineNode).min(1).max(500).optional(),
 });
 const draftSection = z.strictObject({
@@ -174,6 +175,12 @@ export const draftSchema = z.strictObject({
     hasChapter = true;
   }
   return paragraphs <= 300 && ids.size <= 75;
+}).transform(document => {
+  // Tiptap emits defaults for ordinary paragraphs. Keep their saved shape unchanged.
+  for (const block of document.content) {
+    if (block.type === "paragraph" && block.attrs?.listKind === null) delete block.attrs;
+  }
+  return document;
 });
 export const draftVersionSchema = z.number().int().nonnegative().max(2_000_000_000);
 export const draftInput = z.object({

@@ -145,7 +145,7 @@ export async function renderManuscriptPdf(manuscript: ManuscriptExport) {
     for (const [name, { bytes }] of fonts()) doc.registerFont(name, bytes);
     for (const block of manuscript.blocks) {
       doc.x = pageMargin;
-      const width = doc.page.width - 2 * pageMargin;
+      let width = doc.page.width - 2 * pageMargin;
       if (block.kind === "table") {
         renderTable(doc, block);
         continue;
@@ -157,6 +157,17 @@ export async function renderManuscriptPdf(manuscript: ManuscriptExport) {
         doc.font("Bold").fontSize(size);
         const lines = doc.heightOfString(runs.map((run) => pdfText(run.text, "Bold")).join(""), { width, lineGap: 3 });
         if (doc.y > pageMargin && doc.y + lines + 30 > doc.page.height - pageMargin) doc.addPage();
+      }
+      if (block.list) {
+        const indent = 36;
+        doc.font("Regular").fontSize(size).fillColor("#202824");
+        if (doc.y + doc.currentLineHeight(true) + 4 > doc.page.height - pageMargin) doc.addPage();
+        const top = doc.y;
+        const marker = pdfText(block.list.label, "Regular");
+        doc.text(marker, pageMargin + indent - 7 - doc.widthOfString(marker), top, { lineBreak: false });
+        doc.x = pageMargin + indent;
+        doc.y = top + (runs.length ? 0 : doc.currentLineHeight(true));
+        width -= indent;
       }
       if (block.bookmark) doc.addNamedDestination(block.bookmark);
       runs.forEach((run, index) => {

@@ -371,6 +371,13 @@ p.search-permission { color: var(--muted); font-size: .9rem; }
 .manuscript h2 { margin-bottom: 1.2rem; font-size: clamp(1.25rem, 2vw, 1.7rem); }
 .manuscript-input { min-height: 11rem; line-height: 1.7; overflow-wrap: anywhere; outline-offset: .3rem; }
 .manuscript-input p + p { margin-top: .75rem; }
+.manuscript-input p[data-list-marker] { position: relative; padding-inline-start: 2.8em; }
+.manuscript-input p[data-list-marker]::before {
+  content: attr(data-list-marker); position: absolute; inset-inline-start: 0; width: 2.25em;
+  text-align: end; font-variant-numeric: tabular-nums; pointer-events: none; user-select: none;
+}
+.manuscript-input p[data-list-kind="bullet"] + p[data-list-kind="bullet"],
+.manuscript-input p[data-list-kind="number"] + p[data-list-kind="number"] { margin-top: .25rem; }
 .inline-citation { color: var(--action); font-weight: 400; border-radius: .18rem; }
 .editor-loading { font-family: var(--app-font); color: var(--muted); }
 .references { border-top: 1px solid var(--line); padding-top: 1rem; margin-top: 1rem; }

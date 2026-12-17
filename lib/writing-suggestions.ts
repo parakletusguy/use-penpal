@@ -110,7 +110,9 @@ export function applyWritingText(document: Draft, span: WritingSpan, original: s
   }
   const inserted: TextNode = selected.marks ? { type: "text", text, marks: selected.marks } : { type: "text", text };
   const content = [...document.content];
-  content[selected.index] = { type: "paragraph", content: joinTextRuns([...before, inserted, ...after]) };
+  const paragraph = content[selected.index];
+  if (paragraph.type !== "paragraph") return null;
+  content[selected.index] = { ...paragraph, content: joinTextRuns([...before, inserted, ...after]) };
   const updated = draftSchema.safeParse({ ...document, content });
   return updated.success ? updated.data : null;
 }

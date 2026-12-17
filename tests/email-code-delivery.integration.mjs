@@ -941,7 +941,9 @@ test("preview email codes open the workspace and authenticate citation and datas
     assert.equal(initial.status, 200, initial.html);
     const { document, version } = JSON.parse(initial.html).revision;
     const note = "Independent flood study notes";
-    document.content.find(({ type }) => type === "paragraph").content = [
+    const item = document.content.find(({ type }) => type === "paragraph");
+    item.attrs = { listKind: "number" };
+    item.content = [
       { type: "text", text: note + " " }, { type: "citation", attrs: { sourceId: partial.id } },
     ];
     const write = () => request(otherApi, { document, version, operationId: randomUUID(), origin: "autosave" }, "PATCH");
@@ -958,6 +960,9 @@ test("preview email codes open the workspace and authenticate citation and datas
     const written = await write();
     assert.equal(written.status, 200, written.html);
     const revision = JSON.parse(written.html).version;
+    const savedDraft = await request(otherApi + "/revisions?version=" + revision);
+    assert.equal(savedDraft.status, 200);
+    assert.deepEqual(JSON.parse(savedDraft.html).revision.document, document);
 
     const csv = Buffer.from("Measurement,Notes\n4,red\n6,green\n8,blue\n");
     const upload = await request(otherApi + "/datasets", csv, "POST", {
@@ -988,6 +993,8 @@ test("preview email codes open the workspace and authenticate citation and datas
       const contents = format === "docx"
         ? Buffer.from(unzipSync(response.bytes)["word/document.xml"]).toString()
         : (await extractText(new Uint8Array(response.bytes), { mergePages: true })).text.replace(/\s+/g, " ");
+      if (format === "docx") assert.match(contents, /<w:numPr>/);
+      else assert.match(contents, /1\.\s*Independent flood study notes/);
       for (const phrase of [note, doi, "(Example, 2024)"]) assert.ok(contents.includes(phrase), format + " includes " + phrase);
       otherDownloads.push(download);
     }
