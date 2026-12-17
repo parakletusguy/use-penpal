@@ -91,11 +91,25 @@ test("each pathway exports the selected saved revision's outline and citation st
         block.type === "sectionHeading" ? [block.attrs.title] : []));
       assert.equal(manuscript.referenceCount, 1);
       assert.equal(manuscript.style, "harvard1");
+      const firstEntry = manuscript.blocks.findIndex((block) => block.kind === "reference");
+      const previous = manuscript.blocks[firstEntry - 1];
+      assert.ok(previous?.kind === "heading" && previous.runs[0].text === "References",
+        "An empty template paragraph must not separate the heading from the first reference");
       const xml = strFromU8(unzipSync(renderManuscriptDocx(manuscript))["word/document.xml"]);
       assert.match(xml, /Example, 2024/);
       assert.match(xml, /Available at: https:\/\/doi.org\/10.1234\/example/);
     }
   }
+});
+
+test("an authored references paragraph stays before the generated bibliography", () => {
+  const document = structuredClone(draft);
+  const index = document.content.findIndex((block) => block.type === "sectionHeading" && block.attrs.id === "references");
+  const note = "References include the original project reports.";
+  document.content.splice(index + 1, 0, { type: "paragraph", content: [{ type: "text", text: note }] });
+  const manuscript = prepareManuscriptExport(project, { ...revision, document }, normalizeManuscript(document, project), [verified]);
+  const first = manuscript.blocks.findIndex((block) => block.kind === "reference");
+  assert.deepEqual(manuscript.blocks[first - 1], { kind: "body", runs: [{ text: note, bold: undefined, italic: undefined }] });
 });
 
 test("legacy unsupported content stays visible with a separate warning", () => {

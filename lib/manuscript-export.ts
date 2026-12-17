@@ -126,6 +126,10 @@ export function prepareManuscriptExport(project: ExportProject, revision: DraftR
   const referenceSection = document.content.findIndex((block) => block.type === "sectionHeading" && block.attrs.id === "references");
   const nextSection = referenceSection < 0 ? -1 : document.content.findIndex((block, index) =>
     index > referenceSection && block.type === "sectionHeading" && block.attrs.level === 1);
+  // Replace only the lone empty paragraph that the editor gives the references section.
+  // Keeping it in Word can strand the heading on the previous page.
+  const sectionEnd = nextSection < 0 ? document.content.length : nextSection;
+  const replacePlaceholder = references.length > 0 && referenceSection >= 0 && sectionEnd === referenceSection + 2;
   const appendReferences = () => {
     if (referenceSection < 0 && references.length) blocks.push({ kind: "heading", runs: [{ text: "Cited references" }] });
     for (const reference of referenceLookup.values()) {
@@ -134,6 +138,7 @@ export function prepareManuscriptExport(project: ExportProject, revision: DraftR
   };
   document.content.forEach((block, index) => {
     if (index === nextSection) appendReferences();
+    if (replacePlaceholder && index === referenceSection + 1 && block.type === "paragraph" && !block.content?.length) return;
     if (block.type === "sectionHeading") {
       blocks.push({ kind: block.attrs.level === 1 ? "heading" : "subheading", runs: [{ text: text(block.attrs.title) }] });
     } else if (block.type === "manuscriptTable") {
