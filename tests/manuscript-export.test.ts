@@ -8,6 +8,7 @@ import { defaultExportSettings, exportFilename } from "../lib/export-settings.ts
 import { renderManuscriptDocx } from "../lib/manuscript-docx.ts";
 import { formatExportWarnings, normalizeManuscript, prepareManuscriptExport } from "../lib/manuscript-export.ts";
 import { extractManuscript } from "../lib/manuscript-extraction.ts";
+import { importedBlocks } from "../lib/manuscript-import.ts";
 import { pdfFontWarning, renderManuscriptPdf } from "../lib/manuscript-pdf.ts";
 import { startManuscript } from "../lib/outline.ts";
 import { findDraftSections } from "../lib/project-search.ts";
@@ -69,7 +70,13 @@ test("list items keep their citations and edit spans, native Word numbering and 
     normalizeManuscript(edited, project), [verified]);
   const markers = exported.blocks.flatMap(block => block.kind === "body" && block.list ? [block.list.label] : []);
   assert.deepEqual(markers, ["1.", "2.", "•", "1.", "1.", "1."]);
-  const parts = unzipSync(renderManuscriptDocx(exported));
+  const bytes = renderManuscriptDocx(exported);
+  const restored = await extractManuscript(bytes, "docx");
+  assert.equal(restored.state, "ready");
+  const restoredBlocks = restored.sections.flatMap(importedBlocks);
+  assert.deepEqual(restoredBlocks.flatMap(block => block.type === "paragraph" && block.attrs?.listKind
+    ? [block.attrs.listKind] : []), ["number","number","bullet","number","number","number"]);
+  const parts = unzipSync(bytes);
   const word = strFromU8(parts["word/document.xml"]);
   const numbering = strFromU8(parts["word/numbering.xml"]);
   new SaxesParser({ xmlns: true }).write(numbering).close();
