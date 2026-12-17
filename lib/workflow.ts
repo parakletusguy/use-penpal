@@ -90,6 +90,7 @@ export const manualSourceInput = z.strictObject({
 export type ManualSourceInput = z.infer<typeof manualSourceInput>;
 
 export const sourceTextLimit = 100_000;
+export const sourceTextFileByteLimit = sourceTextLimit * 4 + 3;
 export const sourceTextRights = {
   owner: "I own the rights",
   licence: "Open licence",

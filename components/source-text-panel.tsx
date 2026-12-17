@@ -84,6 +84,7 @@ export function SourceTextPanel({ projectId, sourceId, linkedPassage }: {
   const [notice, setNotice] = useState("");
   const [loadError, setLoadError] = useState("");
   const [version, setVersion] = useState(0);
+  const [uploadsConfigured, setUploadsConfigured] = useState(false);
   const [attach, setAttach] = useState(false);
   const [remove, setRemove] = useState<SourceTextSummary | null>(null);
   const [removing, setRemoving] = useState(false);
@@ -91,8 +92,12 @@ export function SourceTextPanel({ projectId, sourceId, linkedPassage }: {
 
   useEffect(() => {
     const controller = new AbortController();
-    void requestJson<{ texts: SourceTextSummary[] }>(path, { signal: controller.signal })
-      .then((data) => { if (!controller.signal.aborted) setTexts(data.texts); })
+    void requestJson<{ texts: SourceTextSummary[]; uploadsConfigured: boolean }>(path, { signal: controller.signal })
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        setUploadsConfigured(data.uploadsConfigured === true);
+        setTexts(data.texts);
+      })
       .catch((error: unknown) => {
         if (!controller.signal.aborted) setLoadError(error instanceof Error ? error.message : "Could not load supplied text.");
       });
@@ -135,7 +140,7 @@ export function SourceTextPanel({ projectId, sourceId, linkedPassage }: {
         <Plus size={18} aria-hidden="true" />Attach text
       </button>
     </>}
-    {attach && <SourceTextForm path={path} onClose={() => setAttach(false)} onSaved={(entry) => {
+    {attach && <SourceTextForm path={path} uploadsConfigured={uploadsConfigured} onClose={() => setAttach(false)} onSaved={(entry) => {
       setTexts((previous) => [entry, ...(previous ?? []).filter((item) => item.id !== entry.id)]);
       setAttach(false);
       setNotice("Source text saved.");

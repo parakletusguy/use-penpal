@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { createServer } from "node:http";
 import test from "node:test";
-import { startEmailCodeSite } from "./support/email-code-site.mjs";
+import { listen, startEmailCodeSite } from "./support/email-code-site.mjs";
 
 const email = "penpal@example.test";
 const code = "012345";
@@ -89,6 +89,8 @@ test("an accepted email code opens the protected workspace and persists on reloa
       if (url.pathname === "/rest/v1/research_projects") {
         return respond(200, url.searchParams.get("id") === "eq." + project ? [{ id: project }] : []);
       }
+      if (url.pathname === "/rest/v1/research_sources") return respond(200, [{ id: user.id }]);
+      if (url.pathname === "/rest/v1/research_source_texts") return respond(200, []);
       if (url.pathname === "/rest/v1/research_datasets") return respond(200, []);
     }
     respond(404, { msg: "Unknown fixture route" });
@@ -146,6 +148,48 @@ test("an accepted email code opens the protected workspace and persists on reloa
     assert.equal(workspace.status, 200);
     assert.ok(workspace.html.includes("Your projects"), "The signed-in workspace loads on " + visit);
   }
+  await t.test("source uploads preserve file bytes for scanning and reject unavailable or mismatched checks", async t => {
+    const path = "/api/projects/" + project + "/sources/" + user.id + "/text";
+    const file = {
+      id: user.id, kind: "excerpt", locator: "p. 4", body: "\uFEFFRésumé\r\nsecond line\r\n",
+      origin: { kind: "text-file", fileName: "field-notes.txt" }, originUrl: null,
+      rightsBasis: "owner", rightsNote: null, attestation: "source-text-v1",
+    };
+    const original = process.env;
+    const scanned = [];
+    try {
+      process.env = { ...original, PENPAL_UPLOAD_SCANNER_URL: "", VERCEL: "0" };
+      const listing = await request(path);
+      assert.deepEqual(JSON.parse(listing.html), { texts: [], uploadsConfigured: false });
+      const unavailable = await request(path, file);
+      assert.equal(unavailable.status, 503);
+      assert.match(unavailable.html, /safety scan/);
+      process.env.PENPAL_UPLOAD_SCANNER_TOKEN = "s".repeat(32);
+      process.env.PENPAL_UPLOAD_SCANNER_URL = await listen(t, createServer(async (req, res) => {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        const bytes = Buffer.concat(chunks);
+        scanned.push(bytes);
+        const hash = createHash("sha256").update(bytes).digest("hex");
+        res.writeHead(scanned.length === 1 ? 204 : 422, {
+          "x-penpal-upload-sha256": scanned.length === 1 ? "0".repeat(64) : hash,
+        }).end();
+      }));
+      assert.equal((await request(path, { ...file, attestation: null })).status, 400);
+      assert.equal((await request(path, { ...file, body: "x" + " ".repeat(400003) })).status, 413);
+      assert.equal((await request(path.replace(project, user.id), file)).status, 404);
+      assert.equal(scanned.length, 0);
+      const mismatch = await request(path, file);
+      assert.equal(mismatch.status, 503);
+      assert.match(mismatch.html, /safety scan/);
+      const blocked = await request(path, file);
+      assert.equal(blocked.status, 422);
+      assert.match(blocked.html, /blocked by PenPal/);
+      assert.deepEqual(scanned, [Buffer.from(file.body), Buffer.from(file.body)]);
+    } finally {
+      process.env = original;
+    }
+  });
   await t.test("dataset checks keep unconfigured imports closed and disclose only flags to the owner", async () => {
     const path = "/api/projects/" + project + "/datasets";
     const original = process.env;

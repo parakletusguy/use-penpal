@@ -523,6 +523,38 @@ test("preview email codes open the workspace and authenticate citation and datas
   });
 
   const protectedDownloads = [];
+  await t.test("ClamAV checks source files before they become searchable evidence", async () => {
+    const path = projectApi + "/sources/" + source.id + "/text";
+    const file = {
+      id: randomUUID(), kind: "excerpt", locator: "Appendix A",
+      origin: { kind: "text-file", fileName: "field-notes.txt" }, originUrl: null,
+      rightsBasis: "owner", rightsNote: null, attestation: "source-text-v1",
+    };
+    const detail = path + "?text=" + file.id;
+    const list = await request(path);
+    assert.equal(list.status, 200);
+    assert.equal(JSON.parse(list.html).uploadsConfigured, true);
+    const blocked = await request(path, { ...file, body: "Quarantined sample " + marker });
+    assert.equal(blocked.status, 422, blocked.html);
+    assert.match(blocked.html, /blocked by PenPal/);
+    assert.equal((await request(detail)).status, 404);
+    const find = () => request(claimsApi, { action: "find-passage", sourceId: source.id, query: "stratification" });
+    const clean = { ...file, body: "\uFEFFSample stratification\r\nby district.\r\n" };
+    for (const attempt of [1, 2]) {
+      const response = await request(path, clean);
+      assert.equal(response.status, 201, "Clean attachment attempt " + attempt + " should be idempotent.");
+      const { entry } = JSON.parse(response.html);
+      assert.equal(entry.id, file.id);
+      assert.equal(entry.origin, "text-file");
+      assert.equal(entry.file_name, file.origin.fileName);
+    }
+    const saved = JSON.parse((await request(detail)).html).entry;
+    assert.equal(saved.body, "Sample stratification\nby district.");
+    const matching = JSON.parse((await find()).html).passages;
+    assert.equal(matching.filter(item => item.text_id === file.id).length, 1);
+    assert.equal((await site.newClient().request(detail)).status, 401);
+    protectedDownloads.push(detail);
+  });
   const datasetCsv = "Measurement,Notes\n1,red\n2,green\n3,blue\n";
   let scannedDataset;
   await t.test("signed-in uploads pass through the packaged ClamAV scanner before storage", async () => {
