@@ -57,6 +57,32 @@ test("manuscript review locates seeded structure, evidence, wording, cross-chapt
   assert.deepEqual(new Set(proposal.findings.map(({ category }) => category)), new Set(["structure", "methods"]));
 });
 
+test("a combined ethics section can explain an inference limit without repeating the heading", () => {
+  const profile = startingProfile("Synthetic class sizes");
+  function review(ethics: string, introduction = "Compare scores in two groups.") {
+    const draft: Draft = { type: "doc", content: [
+      heading("introduction", "Introduction"), paragraph(introduction),
+      heading("methods", "Research design"), paragraph("Compare independent group means using a Welch test."),
+      { type: "sectionHeading", attrs: { id: "ethics", title: "Ethics and limitations", level: 2 } },
+      paragraph(ethics), heading("results", "Results"), { type: "paragraph" },
+    ] };
+    return reviewManuscript(draft, profile, "completed", [], [], []).findings;
+  }
+  const synthetic = "The scores are invented and separate from the published study. No participant data are used. "
+    + "With only four scores per group, an unusual score can strongly influence the comparison. "
+    + "The exercise cannot establish a causal effect.";
+  for (const text of [synthetic, "These observations do not establish causality.",
+    "We cannot infer a causal relationship from this design."]) {
+    assert.deepEqual(review(text).map(f => f.title), ["Results need text"]);
+  }
+  for (const text of ["No participant data are used.", "We assessed whether the study could establish causality.",
+    "The exercise establishes a causal effect."]) {
+    const issues = review(text, "Earlier studies cannot establish a causal effect.");
+    assert.equal(issues.find(f => f.category === "limitations")?.location?.section?.id, "ethics");
+  }
+});
+
+
 test("causal overstatements block readiness until the saved wording is corrected", () => {
   const profile = startingProfile("Local parking patterns");
   const report = (version: number, conclusion: string) => {
