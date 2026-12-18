@@ -36,5 +36,5 @@ export async function assessClaimEvidence(key: string, claim: string, evidence: 
   if ((answer.reason !== "insufficient" && !answer.quote) || (answer.quote && !evidence.includes(answer.quote))) {
     throw new Error("The assessment did not return a quote from the supplied evidence.");
   }
-  return { ...reasons[answer.reason], excerpt: answer.quote ?? evidence.slice(0, 400).toWellFormed(), tokens };
+  return { ...reasons[answer.reason], excerpt: answer.quote, tokens };
 }

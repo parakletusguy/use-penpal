@@ -34,6 +34,7 @@ test("claim assessment distinguishes association, contradiction and lack of evid
     { reason: "association-only", quote: association },
     { reason: "insufficient", quote: null },
     { reason: "contradicts", quote: association },
+    { reason: "insufficient", quote: "A sentence that is absent from the source." },
     { reason: "match", quote: null },
     { reason: "match", quote: "Savings increased by 25 percent." },
   ];
@@ -55,8 +56,13 @@ test("claim assessment distinguishes association, contradiction and lack of evid
   assert.equal(partial.status, "partial");
   assert.equal(partial.excerpt, association);
   assert.match(partial.rationale, /association/);
-  assert.equal((await run()).status, "unsupported");
-  assert.equal((await run()).status, "unsupported");
+  const insufficient = await run();
+  assert.equal(insufficient.status, "unsupported");
+  assert.equal(insufficient.excerpt, null, "Do not substitute the opening of the source for a missing quote");
+  const contradiction = await run();
+  assert.equal(contradiction.status, "unsupported");
+  assert.equal(contradiction.excerpt, association);
+  await assert.rejects(run, /did not return a quote/);
   await assert.rejects(run, /did not return a quote/);
   await assert.rejects(run, /did not return a quote/);
 });
