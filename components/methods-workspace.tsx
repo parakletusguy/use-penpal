@@ -160,7 +160,7 @@ export function MethodsPlanEditor({ projectId, initial, initialQuotes, sources }
     {error && <p className="notice warning" role="alert">{error}</p>}
     {notice && <p className="notice" role="status">{notice}</p>}
     {conflict && <button className="button secondary" type="button" onClick={() => window.location.reload()}>Discard local changes and reload</button>}
-    <form className="form-stack" onSubmit={(event) => { event.preventDefault(); void save(true); }}>
+    <form className="form-stack methods-plan" onSubmit={(event) => { event.preventDefault(); void save(true); }}>
       <section className="panel detail-panel form-stack" aria-label="Research design">
         <h2>Research design</h2>
         <div className="field">

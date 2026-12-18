@@ -438,7 +438,7 @@ p.search-permission { color: var(--muted); font-size: .9rem; }
 .review-location { gap: .45rem; }
 .review-location blockquote { border-inline-start: 2px solid var(--line); padding-inline: .75rem; margin: 0; }
 .manuscript-review :is(.inline-link, h2) { overflow-wrap: anywhere; }
-.analysis-export-actions .button { max-inline-size: 100%; min-inline-size: 0; white-space: normal; overflow-wrap: anywhere; text-align: center; }
+.methods-plan .button, .analysis-export-actions .button { max-inline-size: 100%; min-inline-size: 0; white-space: normal; overflow-wrap: anywhere; text-align: center; }
 .methods-issues { color: var(--warning); padding-inline-start: 1.2rem; margin: .15rem 0; }
 [aria-label="Confirm methods plan"] h2 { display: flex; align-items: center; gap: .6rem; }
 .export-summary { display: grid; gap: .25rem; }
