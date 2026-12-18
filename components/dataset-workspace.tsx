@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Download, Upload } from "lucide-react";
 import { AnalysisWorkspace } from "@/components/analysis-workspace";
 import { requestJson } from "@/lib/api-client";
+import { recoverDatasetImport } from "@/lib/dataset-recovery";
 import { datasetEditInput, datasetMaxBytes, datasetTypeLabels, datasetTypes,
   type DatasetColumnSetting, type DatasetSummary, type DatasetView } from "@/lib/dataset";
 
@@ -161,17 +162,28 @@ export function DatasetWorkspace({ projectId }: { projectId: string }) {
     void run(async () => {
       const response = await requestJson<{ dataset: DatasetSummary } | { sheets: string[] }>(path, { method: "POST", body: file,
         headers: { "Content-Type": "application/octet-stream", "X-PenPal-File-Name": encodeURIComponent(file.name),
-          ...(sheet ? { "X-PenPal-Worksheet": sheet } : {}) }, signal: timeout() });
+          ...(sheet ? { "X-PenPal-Worksheet": sheet } : {}) }, signal: timeout() })
+        .catch((fault: unknown) => recoverDatasetImport(fault, file, sheet ? sheets?.[Number(sheet)] : undefined, async () => {
+          setNotice("Checking saved datasets for this file…");
+          try { return (await requestJson<DatasetList>(path, { signal: timeout() })).datasets; }
+          finally { setNotice(""); }
+        }));
       if ("sheets" in response) { setSheets(response.sheets); return; }
       const { dataset } = response;
       setCollection((current) => current ? { ...current, datasets: [dataset, ...current.datasets.filter(({ id }) => id !== dataset.id)] }
         : current);
-      await openDataset(dataset.id);
       if (input.current) input.current.value = "";
       setFile(undefined);
       setSheets(undefined);
       setSheet("");
-      setNotice("Dataset opened. The original file is available to download.");
+      try { await openDataset(dataset.id); }
+      catch {
+        setError("The dataset is saved. Open it from Saved datasets when your connection is available.");
+        return;
+      }
+      setNotice("recovered" in response
+        ? "Opened the matching saved dataset after the connection was interrupted."
+        : "Dataset opened. The original file is available to download.");
     });
   }
 
