@@ -164,6 +164,9 @@ input[type="radio"], input[type="checkbox"] { accent-color: var(--action); width
 .login-wrap { display: grid; place-items: start center; padding: clamp(1rem, 10vh, 6rem) 1rem; }
 .login-card { padding: clamp(1.25rem, 5vw, 2.5rem); width: min(100%, 33rem); }
 .login-card .button { justify-self: start; }
+.login-card .sign-in-recipient { overflow-wrap: anywhere; }
+.login-card .form-row { grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); }
+.login-card summary { padding-block: .65rem; }
 .login-card .email-actions { display: grid; gap: .75rem; }
 .login-card .email-actions .button { justify-self: stretch; }
 .login-card > p { margin: .8rem 0 1.2rem; }

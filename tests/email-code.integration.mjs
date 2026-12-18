@@ -20,8 +20,15 @@ function assertCodeMessage(html, expected) {
   const input = html.match(/<input\b[^>]*\bname="code"[^>]*>/i)?.[0];
   const description = input?.match(/\baria-describedby="([^"]+)"/)?.[1];
   assert.ok(description, "The verification field identifies its instructions");
+  const [recipientId, messageId] = description.split(" ");
+  assert.ok(recipientId && messageId && recipientId !== messageId);
+  const recipient = [...html.matchAll(/<p\b([^>]*)>Signing in as <strong>([^<]+)<\/strong><\/p>/gi)]
+    .find(([, attributes]) => attributes.includes('id="' + recipientId + '"'));
+  assert.equal(recipient?.[2], email, "The code field identifies the selected inbox");
+  assert.match(html, /<summary>Can’t find the code\?<\/summary>/);
+  assert.match(html, /Check that your inbox matches the address above/);
   const notice = [...html.matchAll(/<p\b([^>]*)>([^<]*)<\/p>/gi)]
-    .find(([, attributes]) => attributes.includes('id="' + description + '"'));
+    .find(([, attributes]) => attributes.includes('id="' + messageId + '"'));
   assert.match(notice?.[1] ?? "", /\brole="status"/);
   assert.match(notice[1], /\baria-atomic="true"/);
   assert.ok(notice[2].includes(expected), "The code field describes the current sign-in step");

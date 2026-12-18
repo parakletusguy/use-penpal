@@ -31,20 +31,26 @@ export function SignInForm() {
   const [state, submit, pending] = useActionState(signIn, null);
   const [codeError, setCodeError] = useState("");
   const messageId = useId();
+  const recipientId = useId();
   if (state?.step === "code") {
     return (
       <form key="code" className="form-stack" action={submit} onSubmit={() => setCodeError("")}>
         <input name="email" type="hidden" value={state.email} />
-        <p>Signing in as <strong>{state.email}</strong></p>
+        <p id={recipientId} className="sign-in-recipient">Signing in as <strong>{state.email}</strong></p>
         <label className="field">Verification code
           <input name="code" type="text" inputMode="numeric" autoComplete="one-time-code"
-            pattern={emailCodePattern} title="Enter exactly six digits" aria-describedby={messageId}
+            pattern={emailCodePattern} title="Enter exactly six digits" aria-describedby={recipientId + " " + messageId}
             aria-invalid={codeError ? true : undefined} required autoFocus
             onChange={(event) => setCodeError(emailCodeHint(event.currentTarget.value))}
             onInvalid={(event) => setCodeError(emailCodeError(event.currentTarget.value))} />
         </label>
         <p id={messageId} className={state.success && !codeError ? "notice success" : "notice warning"}
           role="status" aria-atomic="true">{codeError || state.message}</p>
+        <details className="export-details">
+          <summary>Can’t find the code?</summary>
+          <p>Check that your inbox matches the address above. Search for PenPal in all mail, including spam.
+            If the address is wrong, choose Change email. If the code expired, choose Resend code and use the newest email.</p>
+        </details>
         <button className="button primary" type="submit" name="intent" value="verify" disabled={pending}>
           Sign in<ArrowRight size={18} aria-hidden="true" />
         </button>
