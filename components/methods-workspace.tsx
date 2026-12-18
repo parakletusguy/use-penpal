@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useId, useRef, useState } from "react";
 import { History, Save } from "lucide-react";
 import { EthicsFields, EthicsSnapshot } from "@/components/methods-ethics";
-import { EttaAvatar, Modal } from "@/components/primitives";
+import { EttaAvatar, Modal, useRevisionFocus } from "@/components/primitives";
 import { InstrumentFields, MethodsPlanningSnapshot, SamplingFields, type InstrumentSource } from "@/components/methods-planning";
 import { QualitativeFields, QualitativeSnapshot } from "@/components/methods-qualitative";
 import { ProjectRequestError, requestJson } from "@/lib/api-client";
@@ -34,6 +34,7 @@ function MethodsHistory({ path, projectId, onClose }: { path: string; projectId:
   const details = detail?.revision;
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const { heading, revisionButton } = useRevisionFocus(details?.version, busy);
   useEffect(() => {
     const controller = new AbortController();
     void requestJson<{ revisions: Omit<MethodsRevision, "plan">[] }>(path + "?history=1",
@@ -66,12 +67,12 @@ function MethodsHistory({ path, projectId, onClose }: { path: string; projectId:
         <h3>Revision {row.version}</h3>
         <p>{row.confirmed_at ? "Confirmed by you · " + date(row.confirmed_at) : "Draft · " + date(row.created_at)}</p>
         <p>{profileVersionText(row.profile_version)}</p>
-        <button className="button secondary" type="button" disabled={busy} onClick={() => void view(row.version)}>View revision {row.version}</button>
+        <button {...revisionButton(row.version)} className="button secondary" type="button" disabled={busy} onClick={() => void view(row.version)}>View revision {row.version}</button>
       </li>)}
     </ul>}
     {details && <div className="form-stack">
+      <h3 ref={heading} tabIndex={-1}>Revision {details.version} · {details.plan.design ? designOptions[details.plan.design].title : "Design unselected"}</h3>
       <button className="text-button inline-link" type="button" onClick={() => setDetail(undefined)}>Back to revisions</button>
-      <h3>Revision {details.version} · {details.plan.design ? designOptions[details.plan.design].title : "Design unselected"}</h3>
       <p>{details.plan.rationale}</p>
       {details.plan.rows.map((row) => <article className="panel detail-panel" key={row.objective}>
         <h3>{row.objective}</h3>

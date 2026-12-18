@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { BadgeCheck, History, Save } from "lucide-react";
 import { CitedRuleFields, CitedRuleSnapshot, GuideLibrary } from "@/components/guidance-sources";
-import { Modal } from "@/components/primitives";
+import { Modal, useRevisionFocus } from "@/components/primitives";
 import { ProjectDetailsFields } from "@/components/project-details-fields";
 import { emptyDetails, type ProjectDetails } from "@/lib/project-details";
 import { ProjectRequestError, requestJson } from "@/lib/api-client";
@@ -59,6 +59,7 @@ function ProfileHistory({ path, projectId, outline, onClose }: {
   const [page, setPage] = useState<HistoryPage>();
   const [snapshot, setSnapshot] = useState<ProfileSnapshot>();
   const [busy, setBusy] = useState(false);
+  const { heading, revisionButton } = useRevisionFocus(snapshot?.revision.version, busy);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -86,7 +87,7 @@ function ProfileHistory({ path, projectId, outline, onClose }: {
         <h3>{revisionLabel(row.version)}</h3>
         <time dateTime={row.created_at}>{time(row.created_at)}</time>
         {row.changed_fields.length > 0 && <p>{row.changed_fields.map((field) => profileLabels[field]).join(", ")}</p>}
-        <button className="button secondary" type="button" disabled={busy} onClick={() => void load(async () => {
+        <button {...revisionButton(row.version)} className="button secondary" type="button" disabled={busy} onClick={() => void load(async () => {
           const result = await requestJson<ProfileSnapshot>(path + "?version=" + row.version,
             { signal: AbortSignal.timeout(20_000) });
           setSnapshot(result);
@@ -100,8 +101,8 @@ function ProfileHistory({ path, projectId, outline, onClose }: {
         setPage({ revisions: [...page.revisions, ...result.revisions], next: result.next });
       })}>Earlier revisions</button>}
     {snapshot && <>
+      <h3 ref={heading} tabIndex={-1}>{revisionLabel(snapshot.revision.version)}</h3>
       <button className="text-button inline-link" type="button" onClick={() => setSnapshot(undefined)}>All profile revisions</button>
-      <h3>{revisionLabel(snapshot.revision.version)}</h3>
       <dl className="profile-snapshot">{(Object.keys(profileLabels) as ProfileField[]).map((field) => {
         const profile = snapshot.revision.profile;
         if (field === "citedRules") return profile.citedRules?.length ? <div key={field}>
