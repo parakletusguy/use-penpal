@@ -35,8 +35,22 @@ test("a workbook requires its selected worksheet even when saved bytes match", a
   assert.equal((await recoverDatasetImport(lost, workbook, "Students", list)).dataset, row);
 });
 
-test("explicit scan and access failures never trigger recovery or lose their messages", async () => {
-  for (const status of [401, 404, 422, 503]) {
+test("a truncated 201 import confirmation checks saved bytes once and never assumes a match", async () => {
+  const fault = Object.assign(new Error("Unreadable response"), { status: 201 });
+  let reads = 0;
+  const result = await recoverDatasetImport(fault, file, undefined, async () => {
+    reads++;
+    return [saved];
+  });
+  assert.equal(reads, 1);
+  assert.deepEqual(result, { dataset: saved, recovered: true });
+  await assert.rejects(recoverDatasetImport(fault, file, undefined, async () => [
+    { ...saved, file_name: file.name, sha256: "0".repeat(64) },
+  ]), /Check Saved datasets/);
+});
+
+test("worksheet prompts and explicit failures never trigger recovery or lose their messages", async () => {
+  for (const status of [200, 401, 404, 422, 503]) {
     const fault = Object.assign(new Error("Server response"), { status });
     let reads = 0;
     await assert.rejects(recoverDatasetImport(fault, file, undefined, async () => {
