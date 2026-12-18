@@ -52,6 +52,7 @@ test("an accepted email code opens the protected workspace and persists on reloa
   let signOuts = 0;
   let refreshes = 0;
   let revoked = false;
+  const datasetWrites = [];
   const auth = createServer(async (request, response) => {
     const url = new URL(request.url, "http://localhost");
     const respond = (status, value) => {
@@ -85,6 +86,13 @@ test("an accepted email code opens the protected workspace and persists on reloa
       return input.type === "email" && input.token === code
         ? respond(200, fixtureSession())
         : respond(403, { code: "otp_expired", msg: "Invalid code" });
+    }
+    if (url.pathname === "/rest/v1/research_datasets" && request.method === "POST") {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const row = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      datasetWrites.push(row);
+      return respond(201, { id: user.id, file_name: row.file_name, sha256: row.sha256 });
     }
     if (request.headers.authorization?.startsWith("Bearer eyJ")) {
       if (request.method === "POST" && url.pathname === "/auth/v1/logout") {
@@ -216,6 +224,43 @@ test("an accepted email code opens the protected workspace and persists on reloa
       assert.deepEqual(JSON.parse(scanner.html).configured, { imports: true, analysis: false });
       assert.doesNotMatch(scanner.html, /scanner\.example|x{32}/);
       assert.equal((await request(path.replace(project, user.id))).status, 404);
+    } finally {
+      process.env = original;
+    }
+  });
+  await t.test("a scanner outage leaves the dataset unsaved until a verified retry", async t => {
+    const original = process.env;
+    const csv = Buffer.from("class_size,assessment_score\n15,72\n25,68\n");
+    const hash = createHash("sha256").update(csv).digest("hex");
+    const scans = [];
+    const scanner = await listen(t, createServer(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      scans.push(Buffer.concat(chunks));
+      if (scans.length === 1) return res.writeHead(404).end("private upstream diagnostics");
+      res.writeHead(204, { "x-penpal-upload-sha256": hash }).end();
+    }));
+    try {
+      process.env = { ...original, VERCEL: "0", SUPABASE_SECRET_KEY: "fixture-writer",
+        PENPAL_UPLOAD_SCANNER_URL: scanner, PENPAL_UPLOAD_SCANNER_TOKEN: "x".repeat(32) };
+      const upload = () => request("/api/projects/" + project + "/datasets", csv, "POST", {
+        "content-type": "application/octet-stream", "x-penpal-file-name": "scores.csv",
+      });
+      const outage = await upload();
+      assert.equal(outage.status, 503);
+      assert.match(outage.html, /safety scan/);
+      assert.doesNotMatch(outage.html, /private upstream diagnostics|127\.0\.0\.1|x{32}/);
+      assert.match(outage.headers.get("cache-control"), /private, no-store/);
+      assert.deepEqual(scans, [csv]);
+      assert.equal(datasetWrites.length, 0);
+      const retry = await upload();
+      assert.equal(retry.status, 201, retry.html);
+      assert.equal(JSON.parse(retry.html).dataset.sha256, hash);
+      assert.deepEqual(scans, [csv, csv]);
+      assert.equal(datasetWrites.length, 1);
+      assert.equal(datasetWrites[0].project_id, project);
+      assert.equal(datasetWrites[0].owner_id, user.id);
+      assert.equal(datasetWrites[0].original, "\\x" + csv.toString("hex"));
     } finally {
       process.env = original;
     }
