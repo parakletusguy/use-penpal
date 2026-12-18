@@ -1,5 +1,6 @@
 import "server-only";
 import { mergeDiscoveryRecords, searchCrossref, searchWorks, type OpenAlexUsage } from "@/lib/providers";
+import { observeServiceFailure } from "@/lib/service-monitor";
 import { writer } from "@/lib/supabase";
 import { hasOpenAlexOnlyFilters, searchesCrossref, type DiscoveryCoverage, type DiscoveryRecord, type SearchInput } from "@/lib/workflow";
 
@@ -49,6 +50,7 @@ async function searchProvider(
   } catch {
     return null;
   } finally {
+    if (outcome === "failed" && !signal?.aborted) observeServiceFailure(provider);
     console.info({
       event: "etta.discovery",
       version: 1,

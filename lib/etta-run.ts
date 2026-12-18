@@ -1,12 +1,15 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
+import type { ModelObservation } from "./etta-monitor.ts";
 import type { AllowanceLimit } from "./etta-allowance.ts";
 import { ettaPlans, type ModelTask } from "./etta-policy.ts";
 import { ModelBudgetExceeded, type ModelUsage, type ModelUsageGuard } from "./model-budget.ts";
 
 type State = "limited" | "not-sent" | ModelUsage["outcome"];
 type Run = { traceId: string; task: ModelTask; started: number; state: State; limit?: AllowanceLimit; tokens: number | null; estimatedUsd: number | null };
-type Scope = { allowed: readonly ModelTask[]; signal: AbortSignal; run?: Run; closed: boolean };
+type Observer = (observation: ModelObservation) => void;
+type Scope = { allowed: readonly ModelTask[]; signal: AbortSignal; run?: Run; closed: boolean;
+  failed?: boolean; observe?: Observer };
 const requests = new AsyncLocalStorage<Scope>();
 
 // Estimate only when configured for this exact model and the reported breakdown reconciles.
@@ -36,7 +39,7 @@ export function estimateUsd(task: ModelTask, total: number, details: unknown, ra
   } catch { return null; }
 }
 
-export function scopedModelGuard(task: ModelTask, reserve: ModelUsageGuard): ModelUsageGuard {
+export function scopedModelGuard(task: ModelTask, reserve: ModelUsageGuard, observe?: Observer): ModelUsageGuard {
   return async (model, estimate, execute, intent) => {
     const scope = requests.getStore();
     if (!scope || scope.closed || scope.run || !scope.allowed.includes(task) || intent !== task ||
@@ -46,6 +49,7 @@ export function scopedModelGuard(task: ModelTask, reserve: ModelUsageGuard): Mod
     scope.signal.throwIfAborted();
     const run: Run = { traceId: randomUUID(), task, started: performance.now(), state: "not-sent", tokens: null, estimatedUsd: null };
     scope.run = run;
+    scope.observe = observe;
     try {
       return await reserve(model, estimate, async report => {
         scope.signal.throwIfAborted();
@@ -65,10 +69,16 @@ export function scopedModelGuard(task: ModelTask, reserve: ModelUsageGuard): Mod
       if (error instanceof ModelBudgetExceeded) {
         run.state = "limited";
         run.limit = error.limit;
-      }
+      } else scope.failed = true;
       throw error;
     }
   };
+}
+
+// A failed meaning search can still return HTTP 200 with valid keyword matches.
+export function markModelFailure() {
+  const scope = requests.getStore();
+  if (scope?.run && !scope.closed) scope.failed = true;
 }
 
 // A request can dispatch at most one authorised model call, after the route's owner and consent checks.
@@ -89,8 +99,17 @@ export function withEttaRequest<C, R extends Response>(allowed: readonly ModelTa
           const { version, model } = ettaPlans[task];
           const receipt = { traceId, task, version, state, tokens, estimatedUsd, limit: scope.run.limit };
           response?.headers.set("X-PenPal-Etta", JSON.stringify(receipt));
+          const cancelled = request.signal.aborted;
+          const failed = !cancelled && state !== "limited" &&
+            (scope.failed === true || state === "rejected" || !response || response.status >= 500);
           console.info({ event: "etta.run", ...receipt, model, elapsedMs: Math.round(performance.now() - started),
-            httpStatus: response?.status ?? null, cancelled: request.signal.aborted });
+            httpStatus: response?.status ?? null, cancelled, failed });
+          if (state !== "limited") {
+            // Report a billed response even when validation failed or the client disconnected.
+            const unpriced = state === "unconfirmed" || (state === "reported" && tokens !== 0 && estimatedUsd === null);
+            try { scope.observe?.({ failed, estimatedUsd, unpriced }); }
+            catch { console.error({ event: "etta.monitor.unavailable", service: "model" }); }
+          }
         }
       }
     });

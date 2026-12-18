@@ -1,4 +1,5 @@
 import "server-only";
+import { markModelFailure } from "@/lib/etta-run";
 import { modelBudget } from "@/lib/account-usage";
 import { ModelBudgetExceeded } from "@/lib/model-budget";
 import { writer, type getSession } from "@/lib/supabase";
@@ -70,6 +71,7 @@ export async function searchEvidenceByMeaning(session: Session, projectId: strin
     results = matched.data as EvidenceResult[];
     coverage = missing.length > batchSize ? "partial" : "complete";
   } catch (error) {
+    if (!(error instanceof ModelBudgetExceeded)) markModelFailure();
     coverage = error instanceof ModelBudgetExceeded ? "limited" : "unavailable";
   } finally {
     console.info({ event: "etta.evidence.meaning", model: embeddingModel, coverage, indexed, tokens,

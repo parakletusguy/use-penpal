@@ -1,5 +1,6 @@
 import "server-only";
 import { requestAllowance } from "@/lib/etta-allowance";
+import { observeModel } from "@/lib/service-monitor";
 import { scopedModelGuard } from "@/lib/etta-run";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -57,5 +58,5 @@ export function modelBudget(ownerId: string, task: ModelTask, signal: AbortSigna
       }
       if (result.units !== null && result.units > estimate) console.warn({ event: "etta.model.estimate_exceeded", reservation: id, task, model });
     }
-  });
+  }, observeModel);
 }

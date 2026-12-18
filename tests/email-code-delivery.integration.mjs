@@ -106,7 +106,8 @@ function useProviderFixtures(t) {
         writingRequests.push(JSON.parse(payload.input));
         assert.equal(payload.store, false);
         assert.deepEqual(payload.tools, []);
-        return Response.json({ status: "completed", usage: { total_tokens: 12 },
+        return Response.json({ status: "completed", usage: { total_tokens: 12,
+          input_tokens: 10, output_tokens: 2, input_tokens_details: { cached_tokens: 0 } },
           output: [{ type: "message", role: "assistant", status: "completed",
             content: [{ type: "output_text", text: JSON.stringify({ replacement: "The study described protective measures",
               explanation: "Simplified the wording.", evidenceQuote: null }) }] }] });
@@ -277,6 +278,8 @@ test("preview email codes open the workspace and authenticate citation and datas
   }
   assert.equal(previewOrigin, "https://preview.penpal.example.test");
   process.env.PENPAL_ACCOUNT_DELETION_ENABLED = "1";
+  process.env.PENPAL_ETTA_ALERTS = JSON.stringify({ errorsPer15Minutes: 1, dailyUsd: 0.00003 });
+  process.env.PENPAL_ETTA_RATES_USD_PER_MILLION = JSON.stringify({ "gpt-6.1-terra": { input: 2, output: 5 } });
   // Start with the benchmark's sign-in configuration. Only project writes
   // and later workflows should depend on a server-only Supabase key.
   delete process.env.SUPABASE_SECRET_KEY;
@@ -380,6 +383,20 @@ test("preview email codes open the workspace and authenticate citation and datas
 
   const projectTitle = "Household flood protection capstone";
   process.env.SUPABASE_SECRET_KEY = fixtureRoleKey("service_role");
+  await t.test("concurrent retries of one synthetic scanner alert count once", async () => {
+    const body = JSON.stringify({ p_event_key: randomUUID(), p_service: "scanner", p_failed: true,
+      p_estimated_usd: null, p_unpriced: false, p_daily_usd: null, p_error_count: 1 });
+    const send = async () => {
+      const response = await fetch(databaseOrigin + "/rpc/record_research_service_signal", {
+        method: "POST", body, headers: { Authorization: "Bearer " + process.env.SUPABASE_SECRET_KEY,
+          "Content-Type": "application/json" },
+      });
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const results = await Promise.all([send(), send()]);
+    assert.deepEqual(results.flat().map(alert => alert.metric), ["errors"]);
+  });
   const details = { topic: "Household flood protection", degree: "BSc", discipline: "Geography",
     institution: "Synthetic College", language: "English", targetDate: "2027-02-28" };
   const id = await createResearchProject(site, projectTitle, { details });
