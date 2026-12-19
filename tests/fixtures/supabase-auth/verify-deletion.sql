@@ -16,17 +16,35 @@ begin
   ) then
     raise exception 'The completed deletion receipt is missing or still linked to the account';
   end if;
-  -- Only the original account created these artifacts in the fixture.
+  -- Exactly one source, dataset and run belong to the surviving researcher.
+  -- Check global counts as owner as well as the expected project and payload.
+  if (select count(*) from public.research_sources) <> 1
+    or (select count(*) from public.research_datasets) <> 1
+    or (select count(*) from public.research_analysis_runs) <> 1
+    or not exists (
+      select from auth.users u
+      join public.research_projects p on p.owner_id = u.id
+      join public.research_sources s on s.project_id = p.id and s.owner_id = u.id
+      join public.research_datasets d on d.project_id = p.id and d.owner_id = u.id
+      join public.research_analysis_runs r on r.dataset_id = d.id and r.project_id = p.id and r.owner_id = u.id
+      where u.email = 'another-researcher@penpal.example.test' and p.title = 'Independent survivor project'
+        and s.verification = 'verified' and s.record->>'doi' = '10.1234/penpal-ci-citation'
+        and r.status = 'completed' and (r.result #>> '{metrics,mean}')::numeric = 6
+    )
+  then
+    raise exception 'Only the surviving project should retain its verified source, dataset and completed run';
+  end if;
+  -- Only the original account created the following artifacts.
   if exists (select from public.research_feedback)
     or exists (select from public.research_project_deletion_requests)
-    or exists (select from public.research_sources)
     or exists (select from public.research_source_texts)
     or exists (select from public.research_evidence_passages)
     or exists (select from public.research_claim_assessments)
+    or exists (select from public.research_writing_suggestions)
+    or exists (select from public.research_model_reservations)
+    or exists (select from public.research_model_settlements)
     or exists (select from public.research_methods_revisions)
     or exists (select from public.research_manuscript_imports)
-    or exists (select from public.research_datasets)
-    or exists (select from public.research_analysis_runs)
     or exists (select from public.research_projects where title in
       ('Household flood protection capstone', 'Household protection and recovery study'))
   then

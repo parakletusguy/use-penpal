@@ -1,3 +1,4 @@
+import { withEttaRequest } from "@/lib/etta-run";
 import { NextResponse } from "next/server";
 import { checkClaim, correctClaimReview, listClaimAssessments } from "@/lib/claim-assessments";
 import { claimRequest } from "@/lib/claims";
@@ -48,4 +49,4 @@ async function handle(request: Request, context: Context) {
 }
 
 export const GET = handle;
-export const POST = handle;
+export const POST = withEttaRequest(["claim-check"], handle);

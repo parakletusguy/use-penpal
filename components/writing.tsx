@@ -7,7 +7,7 @@ import { Node, type JSONContent } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import type { Node as EditorNode } from "@tiptap/pm/model";
 import { NodeSelection } from "@tiptap/pm/state";
-import { Bold, BookOpen, Check, Download, History, Italic, Quote, Save, SearchCheck, Table2 } from "lucide-react";
+import { Bold, BookOpen, Check, Download, History, Italic, List, ListOrdered, Quote, Save, SearchCheck, Table2 } from "lucide-react";
 import { citationLabels, referenceOrder, type CitationOption } from "@/lib/citation-labels";
 import { ProjectRequestError, projectRequest } from "@/lib/api-client";
 import type { AuditSource, CitationLocation } from "@/lib/citation-audit";
@@ -17,11 +17,12 @@ import { citationStyleLabels, citedSourceIds, defaultCitationStyle, draftSchema,
 import { CitationStyleSelect, EttaAvatar, EttaHeading, Modal, UserSuppliedBadge, VerificationBadge } from "@/components/primitives";
 import { ClaimCheck, type SelectedClaim } from "@/components/claim-check";
 import { CitationAudit } from "@/components/citation-audit";
+import { ParagraphLists, toggleParagraphList } from "@/components/paragraph-lists";
 import { ChapterOutline } from "@/components/chapter-outline";
 import { outlineEdit, SectionHeading } from "@/components/section-heading";
 import { outlineOf, reviseOutline, type OutlineChange } from "@/lib/outline";
 import { draftStoragePrefix, readLocalDraft, storeLocalDraft } from "@/lib/local-draft";
-import type { DraftRevision, PendingSave } from "@/lib/revision-model";
+import { isRedundantAutosave, type DraftRevision, type PendingSave } from "@/lib/revision-model";
 import { RevisionHistory } from "@/components/revision-history";
 import { ManuscriptImportDialog } from "@/components/manuscript-import";
 import { ManuscriptExportDialog } from "@/components/manuscript-export";
@@ -95,6 +96,9 @@ function createCitationPresentation(initial: Map<string, CitationOption>, projec
             redraw();
             return true;
           },
+          // Let a focused citation use native link keys without editing the manuscript.
+          stopEvent: event => dom.hasAttribute("href")
+            && (event.type === "keydown" || event.type === "keypress" || event.type === "keyup"),
           ignoreMutation: () => true,
           destroy() { views.delete(redraw); },
         };
@@ -169,6 +173,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
     return earlier?.type === "sectionHeading" ? earlier.attrs.id : outlineOf(document)[0]?.id ?? "";
   });
   const draftVersion = useRef(version);
+  const confirmed = useRef({ version, document, citationStyle: initialCitationStyle });
   const cursor = useRef<number | null>(null);
   const busy = useRef(false);
   const pendingSave = useRef<PendingSave | null>(null);
@@ -187,7 +192,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
   } }));
 
   const editor = useEditor({
-    extensions: [format, SectionHeading, presentation.extension, tableExtension],
+    extensions: [format, ParagraphLists, SectionHeading, presentation.extension, tableExtension],
     content: document,
     immediatelyRender: false,
     shouldRerenderOnTransaction: false,
@@ -243,7 +248,12 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
   }
   const formatting = useEditorState({
     editor,
-    selector: ({ editor }) => ({ bold: editor?.isActive("bold"), italic: editor?.isActive("italic") }),
+    selector: ({ editor }) => ({
+      bold: editor?.isActive("bold"), italic: editor?.isActive("italic"),
+      bullet: editor?.isActive("paragraph", { listKind: "bullet" }),
+      number: editor?.isActive("paragraph", { listKind: "number" }),
+      paragraph: editor?.isActive("paragraph"),
+    }),
   });
   useEffect(() => {
     active.current = true;
@@ -283,6 +293,15 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
       return;
     }
     if (nextStyle !== selectedStyle.current) applyStyle(nextStyle);
+    if (origin === "autosave" && current?.success && isRedundantAutosave(confirmed.current, {
+      baseVersion: draftVersion.current, document: current.data,
+      citationStyle: selectedStyle.current, pending: pendingSave.current,
+    })) {
+      setLocalStored(storeLocalDraft(storageKey, null));
+      setStatus("saved");
+      setMessage("");
+      return;
+    }
     if (!pendingSave.current && current?.success) pendingSave.current = {
       document: current.data, version: draftVersion.current, citationStyle: selectedStyle.current,
       operationId: crypto.randomUUID(), origin,
@@ -298,6 +317,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
       const response = await projectRequest<{ version: number }>(id, "PATCH", sent, AbortSignal.timeout(20_000));
       if (!active.current) return;
       pendingSave.current = null;
+      confirmed.current = { version: response.version, document: sent.document, citationStyle: sent.citationStyle };
       draftVersion.current = response.version;
       setSavedRevision(response.version);
       const latest = getCurrentDraft();
@@ -364,6 +384,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
 
   function acceptSavedRevision(revision: DraftRevision) {
     displayDraft(revision.document, revision.citation_style);
+    confirmed.current = { version: revision.version, document: revision.document, citationStyle: revision.citation_style };
     draftVersion.current = revision.version;
     setSavedRevision(revision.version);
     storeLocalDraft(storageKey, null);
@@ -630,11 +651,21 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
         </div>
         <div className="writing-canvas">
           <div className="editor-toolbar" aria-label="Draft tools">
-            <span className="type-style">Body</span>
+            <span className="type-style">{formatting?.number || formatting?.bullet ? "List" : "Body"}</span>
             <button className="icon-button" type="button" aria-label="Bold" aria-pressed={formatting?.bold ?? false} disabled={!editor}
               onClick={() => editor?.chain().focus().toggleBold().run()}><Bold size={19} aria-hidden="true" /></button>
             <button className="icon-button" type="button" aria-label="Italic" aria-pressed={formatting?.italic ?? false} disabled={!editor}
               onClick={() => editor?.chain().focus().toggleItalic().run()}><Italic size={19} aria-hidden="true" /></button>
+            <button className="icon-button" type="button" aria-label="Bulleted list" title="Bulleted list"
+              aria-pressed={formatting?.bullet ?? false} disabled={!editor || !formatting?.paragraph}
+              onMouseDown={event => event.preventDefault()} onClick={() => editor && toggleParagraphList(editor, "bullet")}>
+              <List size={19} aria-hidden="true" />
+            </button>
+            <button className="icon-button" type="button" aria-label="Numbered list" title="Numbered list"
+              aria-pressed={formatting?.number ?? false} disabled={!editor || !formatting?.paragraph}
+              onMouseDown={event => event.preventDefault()} onClick={() => editor && toggleParagraphList(editor, "number")}>
+              <ListOrdered size={19} aria-hidden="true" />
+            </button>
             <button className="button mint" type="button" disabled={!editor} aria-disabled={status === "saving"} onClick={openPicker}>
               <Quote size={18} aria-hidden="true" />Insert citation
             </button>

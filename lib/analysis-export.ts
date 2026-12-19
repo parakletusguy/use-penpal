@@ -74,6 +74,12 @@ function report(run: AnalysisRun) {
 
 export class AnalysisArchiveConflict extends Error {}
 
+export function analysisRunnerFile(version: string) {
+  if (version === "1.0.1") return "runner.py";
+  if (version === "1.0.0") return "runner-1.0.0.py";
+  throw new AnalysisArchiveConflict("The Python script for this runner version is unavailable.");
+}
+
 export function buildAnalysisArchive(run: AnalysisRun, source: DatasetSource, assets: { runner: Uint8Array; requirements: Uint8Array }) {
   const manifest = analysisManifest(run);
   if (!manifest || !run.result) throw new AnalysisArchiveConflict("This run has no saved result to export.");

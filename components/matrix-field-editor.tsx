@@ -1,5 +1,7 @@
 "use client";
 
+import { useEttaUsage } from "@/components/etta-usage";
+
 import { useEffect, useId, useRef, useState } from "react";
 import { ProjectRequestError, requestJson } from "@/lib/api-client";
 import { matrixExtractionConsent, matrixExtractionLimit, matrixLabels, matrixStatusLabels, matrixStatuses,
@@ -33,6 +35,7 @@ export function MatrixFieldEditor({ path, source, field, initial, suggestionsAva
   const [hits, setHits] = useState<EvidenceResult[] | null>(null);
   const [pending, setPending] = useState<"save" | "find" | "suggest" | "load" | null>(null);
   const [suggestion, setSuggestion] = useState<MatrixSuggestionResponse | null>(null);
+  const [usage, recordUsage] = useEttaUsage();
   const [suggestionError, setSuggestionError] = useState("");
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
@@ -56,7 +59,7 @@ export function MatrixFieldEditor({ path, source, field, initial, suggestionsAva
       const result = await requestJson<{ field: MatrixEntry } | { passages: EvidenceResult[] } | MatrixSuggestionResponse>(path, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...input, sourceId: source.id }), signal: controller.signal,
-      });
+      }, operation === "suggest" ? recordUsage : undefined);
       if (controller.signal.aborted) return;
       if ("field" in result) onSaved(result.field);
       else if ("passages" in result) setHits(result.passages);
@@ -109,6 +112,7 @@ export function MatrixFieldEditor({ path, source, field, initial, suggestionsAva
       <button type="button" className="button secondary" disabled={Boolean(pending)} onClick={() => void submit("suggest")}>
         {pending === "suggest" ? "Finding an excerpt…" : "Send passages and suggest"}
       </button>
+      {usage}
       {suggestionError && <p className="notice warning" role="alert">{suggestionError}</p>}
       {suggestion?.suggestion ? <div className="panel detail-panel matrix-suggestion">
         <h4>Suggested excerpt</h4>

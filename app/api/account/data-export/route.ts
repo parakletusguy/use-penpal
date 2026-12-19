@@ -26,7 +26,7 @@ export async function GET(request: Request) {
       ? "This project exceeds the interactive export limit."
       : "This account exceeds the interactive export limit. Try exporting individual projects.", 413);
     if (snapshot?.status !== "ready") return unavailable();
-    const archive = packageDataExport(snapshot, session.email);
+    const archive = packageDataExport(snapshot, session, id);
     const name = id ? `penpal-project-${id}.zip` : "penpal-account-data.zip";
     return new Response(streamExport(archive), { headers: {
       ...headers, "Content-Type": "application/zip", "Content-Disposition": `attachment; filename="${name}"`,

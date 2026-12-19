@@ -1,17 +1,15 @@
 import { unzipSync } from "fflate";
 import { SaxesParser } from "saxes";
+import type { ListKind } from "./list-marker.ts";
+import { readWordNumbering, wordNamespaces } from "./word-numbering.ts";
 import { manuscriptTableAttrs, tableMaxCaptionLength, tableMaxColumns, tablePlainText, type ManuscriptTableAttrs } from "./manuscript-table.ts";
 import { manuscriptMaxCharacters, manuscriptMaxParagraphs, manuscriptMaxSections,
   type ImportExtraction, type ImportedSection, type ManuscriptFormat } from "./manuscript-import.ts";
 
-type TextBlock = { text: string; heading?: boolean; caption?: boolean };
+type TextBlock = { text: string; heading?: boolean; caption?: boolean; listKind?: ListKind };
 type ExtractedBlock = TextBlock | { table: ManuscriptTableAttrs };
 const maxDocumentXml = 2 * 1024 * 1024;
 const maxPdfPages = 60;
-const wordNamespaces = new Set([
-  "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
-  "http://purl.oclc.org/ooxml/wordprocessingml/main",
-]);
 const standardHeadings = /^(?:abstract|introduction|background|literature review|research design|methodology|methods|results|findings|discussion|conclusions?|recommendations|references|bibliography|appendices)$/i;
 const clean = (text: string) => text.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").trim();
 
@@ -47,13 +45,17 @@ function plainBlocks(text: string): TextBlock[] {
 
 function wordBlocks(bytes: Uint8Array): { blocks: ExtractedBlock[]; notices: string[] } {
   const path = "word/document.xml";
+  const numberingPath = "word/numbering.xml";
   const archive = unzipSync(bytes, { filter: (entry) => {
-    if (entry.name !== path) return false;
+    if (entry.name !== path && entry.name !== numberingPath) return false;
     if (entry.originalSize > maxDocumentXml) throw new Error("Document XML is too large.");
     return true;
   } });
   const document = archive[path];
   if (!document || document.length > maxDocumentXml) throw new Error("No readable Word document was found.");
+  const numbering = archive[numberingPath];
+  if (numbering && numbering.length > maxDocumentXml) throw new Error("Word numbering is too large.");
+  const kinds = readWordNumbering(numbering);
   const xml = new TextDecoder("utf-8", { fatal: true }).decode(document);
   const parser = new SaxesParser({ xmlns: true });
   const blocks: ExtractedBlock[] = [];
@@ -61,8 +63,13 @@ function wordBlocks(bytes: Uint8Array): { blocks: ExtractedBlock[]; notices: str
   let inBody = false;
   let foundDocument = false;
   let paragraph: TextBlock | undefined;
+  let numId: string | undefined;
+  let level: string | undefined;
+  let inNumbering = false;
+  let previousNum: string | undefined;
+  const seenNumbers = new Set<string>();
   let inText = false;
-  let deleted = 0;
+  let ignoredDepth = 0;
   let tableDepth = 0;
   let table: ManuscriptTableAttrs | undefined;
   let row: string[] | undefined;
@@ -90,8 +97,8 @@ function wordBlocks(bytes: Uint8Array): { blocks: ExtractedBlock[]; notices: str
     if (name === "document") foundDocument = true;
     if (name === "body") inBody = true;
     if (!inBody) return;
-    if (name === "del") { deleted++; return; }
-    if (deleted) return;
+    if (name === "del" || name === "pPrChange") { ignoredDepth++; return; }
+    if (ignoredDepth) return;
     const attribute = (key: string) => Object.values(tag.attributes).find((value) => value.local === key && wordNamespaces.has(value.uri))?.value;
     if (name === "tbl") {
       if (tableDepth++ === 0) table = { caption: "", firstRowHeader: false, rows: [] };
@@ -109,7 +116,14 @@ function wordBlocks(bytes: Uint8Array): { blocks: ExtractedBlock[]; notices: str
         table.firstRowHeader = true;
       }
     }
-    if (name === "p") paragraph = { text: "" };
+    if (name === "p") {
+      paragraph = { text: "" };
+      numId = level = undefined;
+      inNumbering = false;
+    }
+    if (name === "numPr") inNumbering = true;
+    if (inNumbering && name === "numId") numId = attribute("val");
+    if (inNumbering && name === "ilvl") level = attribute("val");
     if (!paragraph) return;
     if (name === "pStyle") {
       const style = attribute("val") ?? "";
@@ -120,14 +134,30 @@ function wordBlocks(bytes: Uint8Array): { blocks: ExtractedBlock[]; notices: str
     else if (name === "br" || name === "cr") paragraph.text += "\n";
   });
   parser.on("text", (value) => {
-    if (paragraph && inText && !deleted) paragraph.text += value;
+    if (paragraph && inText && !ignoredDepth) paragraph.text += value;
   });
   parser.on("closetag", (tag) => {
     if (!wordNamespaces.has(tag.uri)) return;
-    if (tag.local === "del") { deleted--; return; }
-    if (deleted) return;
+    if (tag.local === "del" || tag.local === "pPrChange") { ignoredDepth--; return; }
+    if (ignoredDepth) return;
     if (tag.local === "t") inText = false;
+    if (tag.local === "numPr") inNumbering = false;
     if (tag.local === "p" && paragraph) {
+      if (numId && numId !== "0") {
+        const kind = kinds.get(numId);
+        if (!kind || (level !== undefined && level !== "0") || tableDepth || paragraph.heading || !clean(paragraph.text)) {
+          notices.add("Some list markers could not be imported. Check nested lists, tables and numbering in the original.");
+        } else {
+          paragraph.listKind = kind;
+          if (kind === "number") {
+            if (previousNum !== numId && (previousNum || seenNumbers.has(numId))) {
+              notices.add("Check list numbering. PenPal numbers consecutive items together and restarts after other paragraphs.");
+            }
+            seenNumbers.add(numId);
+          }
+        }
+      }
+      previousNum = paragraph.listKind === "number" ? numId : undefined;
       if (tableDepth && cell) cell.push(clean(paragraph.text));
       else blocks.push(paragraph);
       paragraph = undefined;
@@ -183,6 +213,7 @@ function groups(blocks: ExtractedBlock[]) {
       partial = true;
       continue;
     }
+    if (block.listKind) (current.lists ??= []).push({ index: current.paragraphs.length, kind: block.listKind });
     current.paragraphs.push(text);
     paragraphs++;
     characters += text.length;
@@ -230,7 +261,7 @@ export async function extractManuscript(bytes: Uint8Array, format: ManuscriptFor
       return { state: "needs-text", sections, notices };
     }
     const incomplete = notices.length > 0;
-    if (format === "docx") notices.push("Paragraphs and table cells use plain text. Review figures, notes and formatting in the original.");
+    if (format === "docx") notices.push("Simple lists are editable. Review list numbering, figures, notes and text formatting against the original.");
     if (format === "pdf") notices.push("Imported content uses plain text. Review tables, figures, notes and formatting in the original.");
     return { state: incomplete ? "partial" : "ready", sections, notices };
   } catch {

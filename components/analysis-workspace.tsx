@@ -49,7 +49,7 @@ function RunDetails({ run, path, disabled, onRerun }: { run: AnalysisRun; path: 
   return <section className="panel detail-panel form-stack" aria-label="Analysis run">
     <header className="heading-actions"><div>
       <h3>{procedureLabels[run.parameters.procedure]}</h3><p>{revisionLabel(run.dataset_revision)} · {timestamp(run.created_at)}</p>
-    </div><strong role="status">{stateLabels[run.status]}</strong></header>
+    </div><strong>{stateLabels[run.status]}</strong></header>
     {run.status === "failed" && <p className="notice warning">{run.error_code === "expired" ? "The run expired before a result was recorded." : "The worker could not complete this run."}</p>}
     {result && manifest && <>
       {explanation.length > 0 && <section className="panel detail-panel form-stack" aria-label="Etta’s explanation">
@@ -105,12 +105,24 @@ export function AnalysisWorkspace({ view, endpoint, dirty }: { view: DatasetView
   const [mean, setMean] = useState("");
   const [groupA, setGroupA] = useState("");
   const [groupB, setGroupB] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [pendingMessage, setPendingMessage] = useState("");
   const [error, setError] = useState("");
   const attempt = useRef<{ key: string; id: string } | undefined>(undefined);
   const runId = run?.id;
   const active = run?.status === "running";
+  const busy = Boolean(pendingMessage);
   const canStart = Boolean(history?.available && !busy && !active && !dirty);
+  const historyLoading = !history && !historyError;
+  const workerUnavailable = history?.available === false;
+  const reconnecting = active && reconnectingRun === runId;
+  const failureMessage = historyError || error;
+  const historyMessage = historyLoading ? "Loading analysis history…" :
+    workerUnavailable ? "The analysis worker is unavailable in this environment." : "";
+  const runMessage = run ? `${procedureLabels[run.parameters.procedure]} · ${stateLabels[run.status]}.` : "";
+  const reconnectingMessage = reconnecting ? "The latest run status is unavailable. PenPal will check again automatically." : "";
+  const statusMessage = failureMessage ? "" : pendingMessage || reconnectingMessage || historyMessage || runMessage;
+  const statusClass = !statusMessage ? "sr-only" : pendingMessage ? "notice" :
+    reconnecting || workerUnavailable ? "notice warning" : historyLoading ? undefined : "sr-only";
 
   useEffect(() => {
     const controller = new AbortController();
@@ -153,12 +165,12 @@ export function AnalysisWorkspace({ view, endpoint, dirty }: { view: DatasetView
   const paired = grouped || procedure === "chi-square" || procedure === "paired-t" || procedure === "pearson" || procedure === "linear-regression";
   const booleanGroup = secondColumns.find(({ id }) => id === Number(second))?.type === "boolean";
 
-  async function perform(task: () => Promise<void>) {
-    setBusy(true);
+  async function perform(progress: string, task: () => Promise<void>) {
+    setPendingMessage(progress);
     setError("");
     try { await task(); }
     catch (fault) { setError(message(fault)); }
-    finally { setBusy(false); }
+    finally { setPendingMessage(""); }
   }
 
   async function readRun(id: string) {
@@ -173,7 +185,7 @@ export function AnalysisWorkspace({ view, endpoint, dirty }: { view: DatasetView
     const key = JSON.stringify([revision, parameters]);
     if (attempt.current?.key !== key) attempt.current = { key, id: crypto.randomUUID() };
     const id = attempt.current.id;
-    void perform(async () => {
+    void perform("Starting analysis…", async () => {
       await requestJson<{ id: string }>(path, { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id, revision, parameters }), signal: AbortSignal.timeout(20_000) });
       const saved = await readRun(id);
@@ -183,6 +195,7 @@ export function AnalysisWorkspace({ view, endpoint, dirty }: { view: DatasetView
   }
 
   function submit() {
+    if (!canStart || !first || (paired && !second)) return;
     if (grouped && (!groupA || !groupB) || procedure === "one-sample-t" && !mean.trim()) {
       setError(grouped ? "Enter the two group values from the dataset." : "Enter a comparison mean.");
       return;
@@ -198,18 +211,12 @@ export function AnalysisWorkspace({ view, endpoint, dirty }: { view: DatasetView
     <h2>Statistical analysis</h2>
     <p>{revisionLabel(view.revision)} · Use the complete records for the selected columns.</p>
     {dirty && <p className="profile-field-note">Save the cleaning changes before starting a run.</p>}
-    {!history && (historyError ? <div className="form-stack">
-      <p className="notice warning" role="alert">{historyError}</p>
-      <div><button className="button secondary" type="button" onClick={() => {
-        setHistoryError("");
-        setHistoryRequest((request) => request + 1);
-      }}>Retry loading history</button></div>
-    </div> : <p role="status">Loading analysis history…</p>)}
-    {history && !history.available && <p className="notice warning">The analysis worker is unavailable in this environment.</p>}
-    {error && <p className="notice warning" role="alert">{error}</p>}
-    {active && reconnectingRun === runId && <p className="notice warning" role="status">
-      The latest run status is unavailable. PenPal will check again automatically.
-    </p>}
+    <p className={statusClass} role="status" aria-atomic="true">{statusMessage}</p>
+    <p className={failureMessage ? "notice warning" : "sr-only"} role="alert" aria-atomic="true">{failureMessage}</p>
+    {!history && historyError && <div><button className="button secondary" type="button" onClick={() => {
+      setHistoryError("");
+      setHistoryRequest((request) => request + 1);
+    }}>Retry loading history</button></div>}
     {history?.available && <>
       <div className="methods-mapping">
         <label className="field">Analysis method<select value={procedure} disabled={busy} onChange={(event) => {
@@ -236,16 +243,18 @@ export function AnalysisWorkspace({ view, endpoint, dirty }: { view: DatasetView
             : <input maxLength={4000} disabled={busy} value={value} onChange={(event) => setValue(event.target.value)} />}</label>)}
       </div>
       {grouped && <p className="profile-field-note">Use the exact values from the grouping column. The test reports the first group mean minus the second.</p>}
-      <div><button className="button primary" type="button" disabled={!canStart || !first || (paired && !second)} onClick={submit}>Run analysis</button></div>
+      <div><button className="button primary" type="button" disabled={!first || (paired && !second) || dirty}
+        aria-disabled={!canStart || undefined} onClick={submit}>Run analysis</button></div>
     </>}
     {run && <RunDetails run={run} path={path} disabled={!canStart} onRerun={() => start(run.parameters, run.dataset_revision)} />}
     {history && history.runs.length > 0 && <section className="form-stack" aria-label="Analysis history">
       <h3>Analysis history</h3>
       <ul className="project-result-list">{history.runs.map((entry) => <li key={entry.id} className="guide-source">
         <div><strong>{procedureLabels[entry.parameters.procedure]}</strong><p>{stateLabels[entry.status]} · {revisionLabel(entry.dataset_revision)} · {timestamp(entry.created_at)}</p></div>
-        <button className="button secondary" type="button" disabled={busy || entry.id === run?.id} onClick={() => void perform(async () => { await readRun(entry.id); })}>Open run</button>
+        <button className="button secondary" type="button" disabled={busy || entry.id === run?.id}
+          onClick={() => void perform("Opening saved analysis…", async () => { await readRun(entry.id); })}>Open run</button>
       </li>)}</ul>
-      {history.next !== null && <div><button type="button" className="button secondary" disabled={busy} onClick={() => void perform(async () => {
+      {history.next !== null && <div><button type="button" className="button secondary" disabled={busy} onClick={() => void perform("Loading earlier runs…", async () => {
         const older = await requestJson<History>(`${path}?offset=${history.next}`, { signal: AbortSignal.timeout(12_000) });
         const known = new Set(history.runs.map(({ id }) => id));
         setHistory({ ...older, runs: [...history.runs, ...older.runs.filter(({ id }) => !known.has(id))] });

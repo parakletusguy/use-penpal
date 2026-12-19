@@ -178,6 +178,43 @@ test("discovery only reports an empty result for a valid empty provider response
   assert.deepEqual(reported, [{ httpStatus: 200, credits: 12 }, { httpStatus: 404, credits: null }]);
 });
 
+test("a second published DOI at the same OpenAlex venue preserves the requested Crossref citation", async (t) => {
+  const requestedDoi = "10.1234/published-copy";
+  const venue = { id: "https://openalex.org/S1" };
+  const location = { doi: `https://doi.org/${requestedDoi}`, version: "publishedVersion", source: venue };
+  let requestedLocation = location;
+  let depositedTitle = title;
+  t.mock.method(globalThis, "fetch", async (url: URL) => {
+    if (url.hostname === "api.crossref.org") {
+      assert.equal(url.pathname, "/works/" + requestedDoi);
+      return Response.json({ message: { ...crossref, DOI: requestedDoi, title: [depositedTitle] } });
+    }
+    assert.equal(url.pathname, "/works/doi:" + requestedDoi);
+    assert.ok(url.searchParams.get("select")?.split(",").includes("locations"));
+    return Response.json({ ...raw, is_retracted: true,
+      locations: [{ doi: raw.doi, version: "publishedVersion", source: venue }, requestedLocation] });
+  });
+  const resolved = await resolveDoi(requestedDoi);
+  assert.equal(resolved?.record.workId, "W123");
+  assert.equal(resolved?.record.doi, requestedDoi);
+  assert.equal(resolved?.verification.status, "verified");
+  assert.equal(resolved?.verification.reference?.DOI, requestedDoi);
+  assert.equal(resolved?.record.abstract, null);
+  assert.equal(resolved?.record.publicationStatus?.openAlex, undefined);
+
+  for (const candidate of [
+    { ...location, version: "submittedVersion" },
+    { ...location, source: { id: "https://openalex.org/S2" } },
+    { ...location, doi: "10.1234/different-copy" },
+  ]) {
+    requestedLocation = candidate;
+    assert.equal((await resolveDoi(requestedDoi))?.verification.status, "conflict");
+  }
+  requestedLocation = location;
+  depositedTitle = "Different publication from the same journal";
+  assert.equal((await resolveDoi(requestedDoi))?.verification.status, "conflict");
+});
+
 test("only matching provider-backed metadata produces a citation option", () => {
   const verified = assessMetadata(record, crossref);
   assert.equal(verified.status, "verified");
@@ -217,6 +254,39 @@ test("author comparison accepts initials and reversed names but blocks contradic
   const coauthors = { ...article, author: [...article.author, { name: "Hill Research Group" }, { family: "Osei", given: "Abena" }] };
   assert.equal(assessMetadata({ ...hills, authors: ["M. Perrin", "Hill Research Group", "A. Osei"] }, coauthors).status, "verified");
   assert.equal(assessMetadata({ ...hills, authors: ["M. Perrin", "A. Osei", "Hill Research Group"] }, coauthors).status, "conflict");
+});
+
+test("citation verification compares the credited OpenAlex byline with the publisher deposit", async (t) => {
+  let byline = "Perrin, Maya T.";
+  t.mock.method(globalThis, "fetch", async (url: URL) => {
+    if (url.hostname === "api.crossref.org") return Response.json({ message: article });
+    return Response.json({ ...raw, display_name: hills.title, doi: hills.doi, publication_year: hills.year,
+      authorships: [{ raw_author_name: byline, author: { display_name: "Maya T. Vale" } }] });
+  });
+  const resolved = await resolveDoi(article.DOI);
+  assert.deepEqual(resolved?.record.authors, ["Perrin, Maya T."]);
+  assert.equal(resolved?.verification.status, "verified");
+  assert.equal(resolved?.verification.reference?.author[0].family, "Perrin");
+
+  byline = "Avery Dorn";
+  const profileMatch = await getWork("W123");
+  assert.deepEqual(profileMatch?.authors, ["Avery Dorn"]);
+  assert.equal(assessMetadata(profileMatch!, { ...article, author: [{ given: "Maya", family: "Vale" }] }).status, "conflict");
+
+  byline = "  ";
+  assert.deepEqual((await getWork("W123"))?.authors, ["Maya T. Vale"]);
+});
+
+test("OpenAlex marks provider-truncated search bylines as incomplete", async (t) => {
+  t.mock.method(globalThis, "fetch", async (url: URL) => {
+    assert.ok(url.searchParams.get("select")?.split(",").includes("is_authors_truncated"));
+    return Response.json({ results: [{ ...raw, is_authors_truncated: true }, raw] });
+  });
+  const search = { action: "search", query: "financial inclusion", year: "all", access: "all", publication: "all" } as const;
+  const [partial, complete] = await searchWorks(search);
+  assert.equal(partial.incompleteAuthors, true);
+  assert.equal(assessMetadata(partial, crossref).status, "unresolved");
+  assert.equal(complete.incompleteAuthors, undefined);
 });
 
 test("empty normalized titles and incomplete author metadata cannot verify a citation", () => {

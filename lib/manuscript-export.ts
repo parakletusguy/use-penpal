@@ -3,6 +3,7 @@ import { formatCitations } from "./citations.ts";
 import { referenceOrder } from "./citation-labels.ts";
 import type { ExportReadiness } from "./export-readiness.ts";
 import { defaultExportSettings, type ExportSettings } from "./export-settings.ts";
+import { listCounter, type ListMarker } from "./list-marker.ts";
 import { manuscriptTableBlock } from "./manuscript-table.ts";
 import { outlineOf, withPathwayOutline } from "./outline.ts";
 import type { DraftRevision } from "./revision-model.ts";
@@ -10,7 +11,7 @@ import type { ReviewReport } from "./review-model.ts";
 import { citedSourceIds, draftSchema, verificationLabels, type CitationStyle, type Draft, type Project, type SavedSource } from "./workflow.ts";
 
 export type ExportRun = { text: string; bold?: boolean; italic?: boolean; reference?: string };
-type TextBlock = { kind: "title" | "heading" | "subheading" | "body" | "reference"; runs: ExportRun[]; bookmark?: string };
+type TextBlock = { kind: "title" | "heading" | "subheading" | "body" | "reference"; runs: ExportRun[]; bookmark?: string; list?: ListMarker };
 export type ExportTable = { kind: "table"; caption?: string; headers: string[]; rows: string[][]; fractions?: readonly number[] };
 type ExportBlock = TextBlock | ExportTable;
 const auditColumnWidths = [0.44, 0.32, 0.24] as const;
@@ -72,7 +73,9 @@ export function normalizeManuscript(document: unknown, project: ExportProject): 
         const text = textOf(inline);
         return [{ type: "text", text: text || "[Unsupported inline content]" }];
       });
-      content.push(rebuilt.length ? { type: "paragraph", content: rebuilt } : { type: "paragraph" });
+      const listKind = attrs?.listKind;
+      content.push({ type: "paragraph", ...(rebuilt.length && { content: rebuilt }),
+        ...(listKind === "number" || listKind === "bullet" ? { attrs: { listKind } } : {}) });
     } else {
       const text = textOf(node);
       content.push(node?.type === "paragraph" && node.content === undefined ? { type: "paragraph" }
@@ -126,14 +129,21 @@ export function prepareManuscriptExport(project: ExportProject, revision: DraftR
   const referenceSection = document.content.findIndex((block) => block.type === "sectionHeading" && block.attrs.id === "references");
   const nextSection = referenceSection < 0 ? -1 : document.content.findIndex((block, index) =>
     index > referenceSection && block.type === "sectionHeading" && block.attrs.level === 1);
+  // Replace only the lone empty paragraph that the editor gives the references section.
+  // Keeping it in Word can strand the heading on the previous page.
+  const sectionEnd = nextSection < 0 ? document.content.length : nextSection;
+  const replacePlaceholder = references.length > 0 && referenceSection >= 0 && sectionEnd === referenceSection + 2;
   const appendReferences = () => {
     if (referenceSection < 0 && references.length) blocks.push({ kind: "heading", runs: [{ text: "Cited references" }] });
     for (const reference of referenceLookup.values()) {
       blocks.push({ kind: "reference", bookmark: reference.bookmark, runs: [{ text: text(reference.bibliography) }] });
     }
   };
+  const nextMarker = listCounter();
   document.content.forEach((block, index) => {
+    const list = nextMarker(block.type === "paragraph" ? block.attrs?.listKind : undefined);
     if (index === nextSection) appendReferences();
+    if (replacePlaceholder && index === referenceSection + 1 && block.type === "paragraph" && !list && !block.content?.length) return;
     if (block.type === "sectionHeading") {
       blocks.push({ kind: block.attrs.level === 1 ? "heading" : "subheading", runs: [{ text: text(block.attrs.title) }] });
     } else if (block.type === "manuscriptTable") {
@@ -151,7 +161,7 @@ export function prepareManuscriptExport(project: ExportProject, revision: DraftR
         return formatted ? { text: text(formatted.inline), reference: formatted.bookmark }
           : { text: label ? "[Unresolved citation · " + text(label) + "]" : "[Unresolved citation]" };
       });
-      blocks.push({ kind: "body", runs });
+      blocks.push({ kind: "body", runs, ...(list && { list }) });
     }
   });
   if (nextSection === -1) appendReferences();

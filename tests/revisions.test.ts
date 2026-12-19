@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import type { Draft } from "../lib/workflow.ts";
-import { compareRevisionLines } from "../lib/revision-model.ts";
+import { compareRevisionLines, isRedundantAutosave, type LocalDraft } from "../lib/revision-model.ts";
 
 const owner = "25396854-6d9e-4a98-8fba-4a706fbe4cbf";
 const other = "ff173eaa-4b83-48b8-9d68-53b02a27b02e";
@@ -17,6 +17,27 @@ const draft = (text: string, citations = 0): Draft => ({ type: "doc", content: [
     { type: "text", text }, ...Array.from({ length: citations }, () => ({ type: "citation" as const, attrs: { sourceId: orphan } })),
   ] },
 ] });
+
+test("autosave skips only unchanged, confirmed drafts including citation and list attributes", () => {
+  const original = draft("Original words", 1);
+  const saved = { version: 7, citationStyle: "apa" as const, document: original };
+  const local: LocalDraft = { baseVersion: 7, citationStyle: "apa", document: original, pending: null };
+  assert.equal(isRedundantAutosave(saved, local), true);
+  const reordered = structuredClone(original);
+  reordered.content[1] = { attrs: { listKind: null }, type: "paragraph", content: [
+    { text: "Original words", type: "text" }, { attrs: { sourceId: orphan }, type: "citation" },
+  ] };
+  assert.equal(isRedundantAutosave(saved, { ...local, document: reordered }), true);
+  reordered.content[1].attrs = { listKind: "number" };
+  assert.equal(isRedundantAutosave(saved, { ...local, document: reordered }), false);
+  assert.equal(isRedundantAutosave(saved, { ...local, document: draft("Original words") }), false);
+  assert.equal(isRedundantAutosave(saved, { ...local, document: draft("New words", 1) }), false);
+  assert.equal(isRedundantAutosave(saved, { ...local, citationStyle: "harvard1" }), false);
+  assert.equal(isRedundantAutosave(saved, { ...local, baseVersion: 6 }), false);
+  assert.equal(isRedundantAutosave(saved, { ...local, pending: {
+    ...saved, document: draft("Unconfirmed edit"), operationId: operation(1), origin: "autosave",
+  } }), false);
+});
 
 test("revision comparison preserves repeated and reordered lines", () => {
   const { added, removed } = compareRevisionLines(["Heading", "A", "A", "B"], ["Heading", "B", "A", "New"]);

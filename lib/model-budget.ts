@@ -1,9 +1,16 @@
-export type ModelTask = "evidence-search" | "claim-check" | "matrix-extraction" | "synthesis" | "writing-suggestion";
+import type { AllowanceLimit } from "./etta-allowance.ts";
+import type { ModelTask } from "./etta-policy.ts";
+export type { ModelTask } from "./etta-policy.ts";
 export type ModelUsage = { outcome: "reported"; units: number } | { outcome: "rejected"; units: 0 } | { outcome: "unconfirmed"; units: null };
-export type ModelUsageGuard = <T>(model: string, estimate: number, execute: (report: (usage: ModelUsage) => void) => Promise<T>) => Promise<T>;
+type Report = (usage: ModelUsage, breakdown?: unknown) => void;
+export type ModelUsageGuard = <T>(model: string, estimate: number, execute: (report: Report) => Promise<T>, intent: ModelTask) => Promise<T>;
 
 export class ModelBudgetExceeded extends Error {
-  constructor() { super("The model usage limit was reached."); }
+  readonly limit?: AllowanceLimit;
+  constructor(limit?: AllowanceLimit) {
+    super("The model usage limit was reached.");
+    this.limit = limit;
+  }
 }
 
 export function modelEstimate(requestBody: string, outputLimit: number) {
@@ -19,7 +26,7 @@ export function recordHttpRejection(status: number, report: (usage: ModelUsage) 
   if ([400, 401, 403, 404, 413, 422, 429].includes(status)) report({ outcome: "rejected", units: 0 });
 }
 
-export function withEstimatedUsage<T>(guard: ModelUsageGuard | undefined, model: string, body: string, outputLimit: number,
-  execute: (report: (usage: ModelUsage) => void) => Promise<T>) {
-  return guard ? guard(model, modelEstimate(body, outputLimit), execute) : execute(() => undefined);
+export function withEstimatedUsage<T>(guard: ModelUsageGuard, intent: ModelTask, model: string, body: string, outputLimit: number,
+  execute: (report: Report) => Promise<T>) {
+  return guard(model, modelEstimate(body, outputLimit), execute, intent);
 }

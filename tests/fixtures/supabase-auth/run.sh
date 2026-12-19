@@ -43,7 +43,7 @@ done
 
 compose up -d --wait --wait-timeout 75 db inbox templates auth
 apply_sql() {
-  compose exec -T db psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -f - < "$1"
+  compose exec -T db psql -X -v ON_ERROR_STOP=1 -U postgres -d "${2:-postgres}" -f - < "$1"
 }
 apply_sql tests/fixtures/supabase-auth/postgrest.sql
 for migration in supabase/migrations/*.sql; do
@@ -123,8 +123,22 @@ CONFIG
   export PENPAL_ANALYSIS_WORKER_URL="$proxy_origin/v1/run"
   export PENPAL_UPLOAD_SCANNER_URL="$proxy_origin/v1/scan"
   export NODE_EXTRA_CA_CERTS="$fixture/workers.crt"
+  node workers/verify-hosted-workers.mjs
 fi
 PENPAL_TEST_AUTH_ORIGIN="http://$(compose port auth 9999)" \
 PENPAL_TEST_INBOX_ORIGIN="http://$(compose port inbox 8025)" \
   node --test tests/email-code-delivery.integration.mjs
+apply_sql tests/fixtures/supabase-auth/verify-service-alerts.sql
 apply_sql tests/fixtures/supabase-auth/verify-deletion.sql
+
+# Recover only the disposable database. The new database shares the fixture's
+# cluster roles and extensions, and is removed with the compose volume on exit.
+compose exec -T db sh -eu -c '
+  archive=$(mktemp)
+  pg_dump -U postgres -d postgres -Fc -f "$archive"
+  createdb -U postgres -T template0 penpal_restore
+  pg_restore -U postgres -d penpal_restore --single-transaction "$archive"
+  rm -f "$archive"
+'
+apply_sql tests/fixtures/supabase-auth/verify-deletion.sql penpal_restore
+apply_sql tests/fixtures/supabase-auth/verify-restore.sql penpal_restore

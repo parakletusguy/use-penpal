@@ -1,4 +1,5 @@
 import "server-only";
+import { observeServiceFailure } from "@/lib/service-monitor";
 import type { AnalysisJob } from "@/lib/analysis-job";
 import type { AnalysisRun, AnalysisRunInput, AnalysisRunSummary, AnalysisWorkerResponse } from "@/lib/analysis-run";
 import { analysisWorkerConfig, runAnalysisWorker } from "@/lib/analysis-worker";
@@ -60,9 +61,11 @@ export async function executeAnalysis(scope: AnalysisScope, id: string, worker: 
   catch { /* The saved run reports worker unavailability. */ }
   try {
     const recorded = await finishAnalysis(scope, id, output);
-    console.info({ event: "etta.analysis", featureVersion: 1, procedure: job.parameters.procedure,
+    if (!recorded || !output) observeServiceFailure("analysis");
+    console.info({ event: "etta.analysis", featureVersion: 1, traceId: id, procedure: job.parameters.procedure,
       outcome: recorded ? output?.result.status ?? "failed" : "expired", elapsedMs: Math.round(performance.now() - started) });
   } catch {
-    console.warn({ event: "etta.analysis", featureVersion: 1, outcome: "record-unavailable" });
+    observeServiceFailure("analysis");
+    console.warn({ event: "etta.analysis", featureVersion: 1, traceId: id, outcome: "record-unavailable" });
   }
 }

@@ -4,6 +4,7 @@ import { getSession, writer } from "@/lib/supabase";
 import type { DiscoveryRecord, DuplicateReview, ManualSourceInput, Project,
   ReferenceRecord, SavedSource, SourceSaveResponse, Verification } from "@/lib/workflow";
 import { consentVersion } from "@/lib/workflow";
+import type { ResearchProfile } from "@/lib/research-profile";
 import { getWork, resolveDoi, verifyWork, type VerificationResult } from "@/lib/providers";
 import { reserveDiscoveryAttempt } from "@/lib/discovery-search";
 import type { PublicationStatus } from "@/lib/publication-status";
@@ -38,10 +39,15 @@ export async function ownsProject(session: Session, id: string) {
 }
 
 export async function createProject(session: Session, input: Pick<Project, "id" | "title" | "pathway" | "mode" | "citation_style">,
-  template?: OutlineTemplate) {
-  const { error } = await writer().from("research_projects")
-    .insert({ ...input, owner_id: session.id, consent_version: consentVersion,
-      draft: startManuscript(input.pathway, input.mode, template) });
+  template?: OutlineTemplate, profile?: ResearchProfile) {
+  const draft = startManuscript(input.pathway, input.mode, template);
+  const client = writer();
+  const { error } = profile
+    ? await client.rpc("create_research_project_with_profile", {
+      p_owner_id: session.id, p_project_id: input.id, p_title: input.title, p_pathway: input.pathway,
+      p_mode: input.mode, p_style: input.citation_style, p_consent_version: consentVersion, p_draft: draft, p_profile: profile,
+    })
+    : await client.from("research_projects").insert({ ...input, owner_id: session.id, consent_version: consentVersion, draft });
   if (error?.code === "23505" && await ownsProject(session, input.id)) return;
   if (error) throw error;
 }
@@ -129,7 +135,7 @@ function sourceKey(record: DiscoveryRecord) {
 }
 
 async function storeSource(session: Session, projectId: string, record: DiscoveryRecord,
-  result: VerificationResult, duplicate: SavedSource | null, reviewedIds: string[] = []): Promise<SourceSaveResponse | null> {
+  result: VerificationResult, duplicate: SavedSource | null, reviewedIds: string[] = []): Promise<SourceSaveResponse | "conflict" | null> {
   const key = sourceKey(record);
   const { publicationStatus, ...sourceRecord } = record;
   const checks = { ...publicationStatus, ...result.publicationStatus };
@@ -137,6 +143,12 @@ async function storeSource(session: Session, projectId: string, record: Discover
     if (source.doi !== record.doi || source.workId !== record.workId) return { source };
     const savedStatus = await recordPublicationStatus(session, projectId, source, checks);
     return { source: { ...source, publicationStatus: savedStatus } };
+  }
+  async function recoverConcurrentSave() {
+    const matchingWork = record.workId ? await lookupSource(session, projectId, "provider_work_id", record.workId) : null;
+    if (matchingWork?.doi && record.doi && matchingWork.doi !== record.doi) return "conflict" as const;
+    const existing = await lookupSource(session, projectId, "source_key", key) ?? (!record.doi ? matchingWork : null);
+    return existing ? { source: existing } : null;
   }
   const change = {
     verification: result.status,
@@ -154,10 +166,7 @@ async function storeSource(session: Session, projectId: string, record: Discover
     const { data, error } = await (duplicate.workId
       ? update.eq("provider_work_id", duplicate.workId)
       : update.is("provider_work_id", null)).select(sourceColumns).maybeSingle();
-    if (error?.code === "23505") {
-      const existing = await lookupSource(session, projectId, "source_key", key);
-      return existing ? { source: existing } : null;
-    }
+    if (error?.code === "23505") return recoverConcurrentSave();
     if (error) throw error;
     const source = data ? toSource(data as SourceRow) : await lookupSource(session, projectId, "source_key", key);
     return source ? savedWithStatus(source) : null;
@@ -168,11 +177,7 @@ async function storeSource(session: Session, projectId: string, record: Discover
     p_owner_id: session.id, p_project_id: projectId, p_source_key: key, p_record: sourceRecord,
     p_verification: result.status, p_reference: result.reference, p_reviewed_ids: reviewedIds,
   });
-  if (error?.code === "23505") {
-    const existing = await lookupSource(session, projectId, "source_key", key) ??
-      (record.workId && !record.doi ? await lookupSource(session, projectId, "provider_work_id", record.workId) : null);
-    return existing ? { source: existing } : null;
-  }
+  if (error?.code === "23505") return recoverConcurrentSave();
   if (error) throw error;
   const saved = data as SaveResult | null;
   if (!saved) return null;
@@ -202,7 +207,7 @@ export async function saveDoiSource(session: Session, projectId: string, doi: st
   if (!resolved) return existing ? { source: existing } : null;
   const { record, verification } = resolved;
   if (existing?.workId && !record.workId) return { source: existing };
-  const matchingWork = !existing && record.workId
+  const matchingWork = record.workId && record.workId !== existing?.workId
     ? await lookupSource(session, projectId, "provider_work_id", record.workId)
     : null;
   if (matchingWork?.doi && matchingWork.doi !== doi) return "conflict" as const;

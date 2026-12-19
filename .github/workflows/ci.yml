@@ -46,6 +46,8 @@ jobs:
       - run: docker build --target verify workers/analysis
       - run: docker build --tag penpal-analysis-ci workers/analysis
       - run: sh workers/analysis/test-container.sh penpal-analysis-ci
+        env:
+          PENPAL_TEST_ANALYSIS_SERVICE: "1"
 
   upload-scanner:
     runs-on: ubuntu-latest

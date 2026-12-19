@@ -1,5 +1,7 @@
 "use client";
 
+import { useEttaUsage } from "@/components/etta-usage";
+
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowRight, Search } from "lucide-react";
@@ -22,6 +24,7 @@ export function EvidenceSearch({ projectId, meaningAvailable }: { projectId: str
   const [query, setQuery] = useState("");
   const [includeMeaning, setIncludeMeaning] = useState(false);
   const [result, setResult] = useState<{ query: string; passages: EvidenceHit[]; coverage: MeaningCoverage } | null>(null);
+  const [usage, recordUsage] = useEttaUsage();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const active = useRef<AbortController | null>(null);
@@ -46,7 +49,7 @@ export function EvidenceSearch({ projectId, meaningAvailable }: { projectId: str
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ query: parsed.data, includeMeaning }),
         signal: controller.signal,
-      });
+      }, recordUsage);
       if (!controller.signal.aborted) setResult({ query: parsed.data, passages: results, coverage: meaningCoverage });
     } catch (failure) {
       if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Could not find passages.");
@@ -74,6 +77,7 @@ export function EvidenceSearch({ projectId, meaningAvailable }: { projectId: str
         <p className="search-permission">This sends your search and newly indexed passages from this project to OpenAI.</p>
       </>}
     </form>
+    {usage}
     {error && <p className="notice warning" role="alert">{error}</p>}
     {pending && <p role="status">Searching attached text…</p>}
     {result && <>

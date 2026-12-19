@@ -4,10 +4,14 @@ import { useEffect, useRef, useState } from "react";
 import { Download, Upload } from "lucide-react";
 import { AnalysisWorkspace } from "@/components/analysis-workspace";
 import { requestJson } from "@/lib/api-client";
+import { recoverDatasetImport } from "@/lib/dataset-recovery";
 import { datasetEditInput, datasetMaxBytes, datasetTypeLabels, datasetTypes,
   type DatasetColumnSetting, type DatasetSummary, type DatasetView } from "@/lib/dataset";
 
-type DatasetList = { datasets: DatasetSummary[]; next: number | null };
+type DatasetList = {
+  datasets: DatasetSummary[]; next: number | null;
+  configured: { imports: boolean; analysis: boolean };
+};
 type DatasetResponse = { view: DatasetView };
 const revisionLabel = (version: number) => version ? "Revision " + version : "Original settings";
 const localNumber = new Intl.NumberFormat();
@@ -125,23 +129,61 @@ export function DatasetWorkspace({ projectId }: { projectId: string }) {
     open(result.view);
   }
 
+  const retry = useRef<HTMLButtonElement>(null);
+  const focusAfterCheck = useRef(false);
+  useEffect(() => {
+    if (!busy && focusAfterCheck.current) {
+      focusAfterCheck.current = false;
+      (retry.current ?? input.current)?.focus();
+    }
+  }, [busy]);
+
+  const canImport = collection?.configured?.imports === true;
+  const paused = !canImport || !collection?.configured?.analysis;
+  const availability = !collection
+    ? error ? "File import and analysis could not be checked." : "Checking file import and analysis…"
+    : !canImport ? "File scanning is unavailable. New imports are paused. You can still open saved datasets."
+    : paused ? "Analysis is unavailable. You can still import and clean data." : "";
+
+  async function checkAgain() {
+    focusAfterCheck.current = true;
+    const result = await requestJson<DatasetList>(path, { signal: timeout() });
+    setCollection(current => current ? { ...current, configured: result.configured } : result);
+    if (result.configured?.imports && result.configured.analysis) {
+      setNotice("You can now choose a dataset to import.");
+    } else if (collection && canImport === Boolean(result.configured?.imports)) {
+      setNotice(canImport ? "Analysis is still unavailable." : "Scanning is still unavailable.");
+    }
+  }
+
   function upload() {
-    if (!file) return;
+    if (!file || !canImport) return;
     if (file.size > datasetMaxBytes) { setError("Choose a file up to 3 MB."); return; }
     void run(async () => {
       const response = await requestJson<{ dataset: DatasetSummary } | { sheets: string[] }>(path, { method: "POST", body: file,
         headers: { "Content-Type": "application/octet-stream", "X-PenPal-File-Name": encodeURIComponent(file.name),
-          ...(sheet ? { "X-PenPal-Worksheet": sheet } : {}) }, signal: timeout() });
+          ...(sheet ? { "X-PenPal-Worksheet": sheet } : {}) }, signal: timeout() })
+        .catch((fault: unknown) => recoverDatasetImport(fault, file, sheet ? sheets?.[Number(sheet)] : undefined, async () => {
+          setNotice("Checking saved datasets for this file…");
+          try { return (await requestJson<DatasetList>(path, { signal: timeout() })).datasets; }
+          finally { setNotice(""); }
+        }));
       if ("sheets" in response) { setSheets(response.sheets); return; }
       const { dataset } = response;
       setCollection((current) => current ? { ...current, datasets: [dataset, ...current.datasets.filter(({ id }) => id !== dataset.id)] }
-        : { datasets: [dataset], next: null });
-      await openDataset(dataset.id);
+        : current);
       if (input.current) input.current.value = "";
       setFile(undefined);
       setSheets(undefined);
       setSheet("");
-      setNotice("Dataset opened. The original file is available to download.");
+      try { await openDataset(dataset.id); }
+      catch {
+        setError("The dataset is saved. Open it from Saved datasets when your connection is available.");
+        return;
+      }
+      setNotice("recovered" in response
+        ? "Opened the matching saved dataset after the connection was interrupted."
+        : "Dataset opened. The original file is available to download.");
     });
   }
 
@@ -175,24 +217,27 @@ export function DatasetWorkspace({ projectId }: { projectId: string }) {
     {notice && <p className="notice" role="status">{notice}</p>}
     <section className="panel detail-panel form-stack" aria-label="Import a dataset">
       <h2>Import a dataset</h2>
+      {availability && <p role="status" className={collection ? "notice warning" : "profile-field-note"}>{availability}</p>}
+      {paused && (collection || error || busy) && <div><button ref={retry} type="button" className="button secondary" disabled={busy}
+        onClick={() => void run(checkAgain)}>Check again</button></div>}
       <label className="field">CSV or Excel file
-        <input type="file" ref={input} accept=".csv,.xlsx" disabled={busy} onChange={(event) => {
+        <input type="file" ref={input} accept=".csv,.xlsx" disabled={busy || !canImport} onChange={(event) => {
           setFile(event.currentTarget.files?.[0]); setSheets(undefined); setSheet("");
         }} />
         <span className="profile-field-note">UTF-8 CSV or XLSX, up to 3 MB. Put column headers in the first row.</span>
       </label>
       {sheets && <label className="field">Worksheet
-        <select value={sheet} disabled={busy} onChange={(event) => setSheet(event.target.value)}>
+        <select value={sheet} disabled={busy || !canImport} onChange={(event) => setSheet(event.target.value)}>
           <option value="">Choose a worksheet</option>{sheets.map((name, index) => <option key={index} value={index}>{name}</option>)}
         </select>
       </label>}
-      <div><button type="button" className="button primary" disabled={busy || !file || Boolean(sheets && !sheet)} onClick={upload}>
+      <div><button type="button" className="button primary" disabled={busy || !canImport || !file || Boolean(sheets && !sheet)} onClick={upload}>
         <Upload size={17} aria-hidden="true" />Import dataset</button></div>
     </section>
     <section className="panel detail-panel form-stack" aria-label="Saved datasets">
       <h2>Saved datasets</h2>
       {!collection && !error && <p role="status">Loading datasets…</p>}
-      {collection?.datasets.length === 0 && <p>Import a file to open its data dictionary.</p>}
+      {collection?.datasets.length === 0 && <p>{canImport ? "Import a file to open its data dictionary." : "No saved datasets yet."}</p>}
       {collection && collection.datasets.length > 0 && <ul className="project-result-list">{collection.datasets.map((dataset) =>
         <li key={dataset.id} className="guide-source">
           <div><strong>{dataset.file_name}</strong><p>{dataset.sheet_name ? dataset.sheet_name + " · " : ""}
@@ -203,7 +248,7 @@ export function DatasetWorkspace({ projectId }: { projectId: string }) {
       {collection?.next != null && <div><button type="button" className="button secondary" disabled={busy} onClick={() => void run(async () => {
         const result = await requestJson<DatasetList>(path + "?offset=" + collection.next, { signal: timeout() });
         const known = new Set(collection.datasets.map(({ id }) => id));
-        setCollection({ datasets: [...collection.datasets, ...result.datasets.filter(({ id }) => !known.has(id))], next: result.next });
+        setCollection({ ...result, datasets: [...collection.datasets, ...result.datasets.filter(({ id }) => !known.has(id))], next: result.next });
       })}>Earlier datasets</button></div>}
     </section>
     {view && inspected && settings[column] && <section className="panel detail-panel form-stack" aria-label="Dataset inspection">

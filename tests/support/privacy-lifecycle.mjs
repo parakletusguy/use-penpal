@@ -62,6 +62,8 @@ export async function verifyPrivacyLifecycle({
   assert.ok(record.claimAssessments.some((item) => item.status === "supported"));
   assert.ok(record.analysisRuns.some((run) => run.id === analysis.runId && run.result.metrics.mean === 2));
   assert.ok(record.methodsRevisions.length && record.draftRevisions.length);
+  assert.equal(record.profileRevisions.find(row => row.version === 0).profile.institution, "Synthetic College");
+  assert.equal(record.profileRevisions.find(row => row.version === 1).profile.targetDate, "2027-03-15");
   const csv = data.originalFiles.find((entry) => entry.id === analysis.datasetId);
   assert.deepEqual(Buffer.from(files[csv.path]), Buffer.from(datasetCsv));
   const feedback = { action: "feedback", operationId: randomUUID(), message: "Disposable privacy test" };

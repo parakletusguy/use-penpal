@@ -8,12 +8,14 @@ import { defaultExportSettings, exportFilename } from "../lib/export-settings.ts
 import { renderManuscriptDocx } from "../lib/manuscript-docx.ts";
 import { formatExportWarnings, normalizeManuscript, prepareManuscriptExport } from "../lib/manuscript-export.ts";
 import { extractManuscript } from "../lib/manuscript-extraction.ts";
+import { importedBlocks } from "../lib/manuscript-import.ts";
 import { pdfFontWarning, renderManuscriptPdf } from "../lib/manuscript-pdf.ts";
 import { startManuscript } from "../lib/outline.ts";
 import { findDraftSections } from "../lib/project-search.ts";
 import type { DraftRevision } from "../lib/revision-model.ts";
 import type { ReviewFinding, ReviewReport } from "../lib/review-model.ts";
-import { readWritingSelection } from "../lib/writing-suggestions.ts";
+import { readClaimSpan } from "../lib/claims.ts";
+import { applyWritingText, readWritingSelection } from "../lib/writing-suggestions.ts";
 import { citedSourceIds, draftSchema, pathwayIds, type Draft, type SavedSource } from "../lib/workflow.ts";
 
 const verifiedId = "30d880a6-0a2c-483e-a404-0189759ea54b";
@@ -45,6 +47,64 @@ const draft: Draft = { type: "doc", content: [
   { type: "sectionHeading", attrs: { id: "appendices", title: "Appendices", level: 1 } },
 ] };
 const revision: DraftRevision = { version: 3, document: draft, citation_style: "apa", origin: "manual", restored_from: null, created_at: date };
+
+test("list items keep their citations and edit spans, native Word numbering and PDF sequence", async () => {
+  const item = (listKind: "number" | "bullet", text: string) => ({
+    type: "paragraph" as const, attrs: { listKind }, content: [{ type: "text" as const, text }],
+  });
+  const first = "Compare group means";
+  const document: Draft = { type: "doc", content: [
+    draft.content[0], { ...item("number", first), content: [
+      { type: "text", text: first, marks: [{ type: "bold" }] }, { type: "citation", attrs: { sourceId: verifiedId } },
+    ] },
+    item("number", "Report uncertainty"), item("bullet", "Explain assumptions"),
+    item("number", "New objective"), { type: "paragraph" }, item("number", "After a gap"),
+    draft.content[1], item("number", "After a heading"),
+  ] };
+  const span = { paragraph: 0, from: 0, to: first.length };
+  assert.deepEqual(readClaimSpan(document, span), { text: first, sources: [verifiedId] });
+  const edited = applyWritingText(document, span, first, "Compare the two means");
+  assert.ok(edited);
+  assert.deepEqual(citedSourceIds(edited), [verifiedId]);
+  const exported = prepareManuscriptExport(project, { ...revision, document: edited },
+    normalizeManuscript(edited, project), [verified]);
+  const markers = exported.blocks.flatMap(block => block.kind === "body" && block.list ? [block.list.label] : []);
+  assert.deepEqual(markers, ["1.", "2.", "•", "1.", "1.", "1."]);
+  const bytes = renderManuscriptDocx(exported);
+  const restored = await extractManuscript(bytes, "docx");
+  assert.equal(restored.state, "ready");
+  const restoredBlocks = restored.sections.flatMap(importedBlocks);
+  assert.deepEqual(restoredBlocks.flatMap(block => block.type === "paragraph" && block.attrs?.listKind
+    ? [block.attrs.listKind] : []), ["number","number","bullet","number","number","number"]);
+  const parts = unzipSync(bytes);
+  const word = strFromU8(parts["word/document.xml"]);
+  const numbering = strFromU8(parts["word/numbering.xml"]);
+  new SaxesParser({ xmlns: true }).write(numbering).close();
+  assert.match(numbering, /w:numFmt w:val="bullet"/);
+  assert.match(numbering, /w:numFmt w:val="decimal"/);
+  assert.match(strFromU8(parts["word/_rels/document.xml.rels"]), /Target="numbering.xml"/);
+  assert.match(strFromU8(parts["[Content_Types].xml"]), /numbering\+xml/);
+  assert.deepEqual(Array.from(word.matchAll(/<w:numId w:val="(\d+)"\/>/g), match => match[1]), ["1","1","2","3","4","5"]);
+  assert.match(word, /<w:hyperlink/);
+  const pdf = await getDocumentProxy(new Uint8Array(await renderManuscriptPdf(exported)));
+  try {
+    const text = (await extractText(pdf, { mergePages: true })).text.replace(/\s+/g, " ");
+    assert.match(text, /1\.\s*Compare the two means.*Example, 2024.*2\.\s*Report uncertainty.*•\s*Explain assumptions/);
+    assert.match(text, /1\.\s*New objective.*1\.\s*After a gap.*1\.\s*After a heading/);
+  } finally { await pdf.loadingTask.destroy(); }
+});
+
+test("list styles reject invalid input and leave ordinary draft revisions unchanged", () => {
+  const paragraph = (listKind: unknown) => ({ type: "doc", content: [{ type: "paragraph", attrs: { listKind } }] });
+  assert.equal(draftSchema.safeParse(paragraph("unexpected")).success, false);
+  assert.deepEqual(draftSchema.parse(paragraph(null)), { type: "doc", content: [{ type: "paragraph" }] });
+  const recovered = normalizeManuscript({ type: "doc", content: [
+    { type: "paragraph", attrs: { listKind: "number" }, content: [{ type: "text", text: "First objective" }] },
+    { type: "obsolete" },
+  ] }, project);
+  assert.ok(recovered.recovered);
+  assert.ok(recovered.document.content.some(block => block.type === "paragraph" && block.attrs?.listKind === "number"));
+});
 
 test("DOCX export opens as editable Word XML with stable citations, styles and page numbers", async () => {
   const normalized = normalizeManuscript(draft, project);
@@ -91,11 +151,25 @@ test("each pathway exports the selected saved revision's outline and citation st
         block.type === "sectionHeading" ? [block.attrs.title] : []));
       assert.equal(manuscript.referenceCount, 1);
       assert.equal(manuscript.style, "harvard1");
+      const firstEntry = manuscript.blocks.findIndex((block) => block.kind === "reference");
+      const previous = manuscript.blocks[firstEntry - 1];
+      assert.ok(previous?.kind === "heading" && previous.runs[0].text === "References",
+        "An empty template paragraph must not separate the heading from the first reference");
       const xml = strFromU8(unzipSync(renderManuscriptDocx(manuscript))["word/document.xml"]);
       assert.match(xml, /Example, 2024/);
       assert.match(xml, /Available at: https:\/\/doi.org\/10.1234\/example/);
     }
   }
+});
+
+test("an authored references paragraph stays before the generated bibliography", () => {
+  const document = structuredClone(draft);
+  const index = document.content.findIndex((block) => block.type === "sectionHeading" && block.attrs.id === "references");
+  const note = "References include the original project reports.";
+  document.content.splice(index + 1, 0, { type: "paragraph", content: [{ type: "text", text: note }] });
+  const manuscript = prepareManuscriptExport(project, { ...revision, document }, normalizeManuscript(document, project), [verified]);
+  const first = manuscript.blocks.findIndex((block) => block.kind === "reference");
+  assert.deepEqual(manuscript.blocks[first - 1], { kind: "body", runs: [{ text: note, bold: undefined, italic: undefined }] });
 });
 
 test("legacy unsupported content stays visible with a separate warning", () => {
@@ -159,7 +233,10 @@ test("PDF and editable DOCX share the selected revision, page size, citations, a
     const page = await pdf.getPage(1);
     assert.deepEqual(page.view.slice(2), [612, 792]);
     assert.match(JSON.stringify(entry.info), /Revision 4/);
-    assert.ok((await page.getAnnotations()).some((annotation) => annotation.dest === "PenPalRef1" || annotation.dest === "PenPalRef2"));
+    const links = (await page.getAnnotations()).filter((annotation) => annotation.subtype === "Link");
+    assert.deepEqual(links.map((link) => link.dest).sort(), ["PenPalRef1", "PenPalRef2"],
+      "Only the two resolved citations should create links, including when prose follows a citation");
+    for (const link of links) assert.ok(await pdf.getDestination(link.dest));
     const docx = unzipSync(renderManuscriptDocx(manuscript));
     const xml = strFromU8(docx["word/document.xml"]);
     for (const phrase of ["Ada Example", "Example, 2024", "AI-use statement", "The author checked the citations.", "Evidence audit",

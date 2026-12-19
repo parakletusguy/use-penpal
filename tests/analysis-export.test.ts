@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { strToU8, unzipSync } from "fflate";
-import { AnalysisArchiveConflict, buildAnalysisArchive, cleanedDatasetCsv, streamExport } from "../lib/analysis-export.ts";
+import { AnalysisArchiveConflict, analysisRunnerFile, buildAnalysisArchive, cleanedDatasetCsv, streamExport } from "../lib/analysis-export.ts";
 import { explainAnalysis } from "../lib/analysis-explanation.ts";
 import { encodeAnalysisJob, packAnalysisJob } from "../lib/analysis-job.ts";
 import type { AnalysisRun } from "../lib/analysis-run.ts";
@@ -33,14 +33,17 @@ test("cleaned CSV exports retained columns, blank unavailable values and safe sp
 });
 
 test("analysis archives bind the exact script, input and dependencies to the saved revision", async () => {
-  const runner = await readFile(new URL("../workers/analysis/runner.py", import.meta.url));
+  const script = (version: string) => readFile(new URL("../workers/analysis/" + analysisRunnerFile(version), import.meta.url));
+  const runner = await script("1.0.1");
+  assert.ok(text(runner).includes('RUNNER_VERSION = "1.0.1"'));
+  assert.throws(() => analysisRunnerFile("unknown"), AnalysisArchiveConflict);
   const requirements = await readFile(new URL("../workers/analysis/requirements.txt", import.meta.url));
   const parameters = { variables: [1] as [number], procedure: "descriptive" as const };
   const job = packAnalysisJob(dataset, 2, content, settings, parameters);
   const run: AnalysisRun = {
     id: "7ac1c30d-7928-4ef0-9c1f-905bda5b0b19", status: "completed", dataset_revision: 2, parameters,
     created_at: "2026-12-05T00:00:00Z", finished_at: "2026-12-05T00:00:02Z", error_code: null,
-    manifest: { schemaVersion: 1, runnerVersion: "1.0.0", dataset: job.dataset, parameters, columns: job.columns,
+    manifest: { schemaVersion: 1, runnerVersion: "1.0.1", dataset: job.dataset, parameters, columns: job.columns,
       packages: { python: "3.12.16", scipy: "1.18.1", numpy: "2.5.5" }, seed: null,
       inputSha256: digest(encodeAnalysisJob(job)), runnerSha256: digest(runner), resultSha256: "a".repeat(64) },
     result: { procedure: "descriptive", status: "completed", counts: { totalRows: 5, usedRows: 4, missingRows: 1, invalidRows: 0, otherGroupRows: 0 },
@@ -64,6 +67,14 @@ test("analysis archives bind the exact script, input and dependencies to the sav
   const crlfRunner = strToU8(text(lfRunner).replaceAll("\n", "\r\n"));
   assert.notEqual(digest(lfRunner), digest(crlfRunner));
   assert.ok(run.manifest);
+  const legacy = await script("1.0.0");
+  assert.equal(digest(legacy), "0e42bbd404d24b410d265e7e4d8dcbd61242c869beb6abb443b9bade539e60e6");
+  for (const recorded of [legacy, strToU8(text(legacy).replaceAll("\n", "\r\n"))]) {
+    const historical = { ...run, manifest: { ...run.manifest, runnerVersion: "1.0.0", runnerSha256: digest(recorded) } };
+    const files = unzipSync(buildAnalysisArchive(historical, source, { runner: legacy, requirements }));
+    assert.equal(digest(files["runner.py"]), digest(recorded));
+    assert.throws(() => buildAnalysisArchive(historical, source, { runner, requirements }), AnalysisArchiveConflict);
+  }
   for (const [local, recorded] of [[lfRunner, crlfRunner], [crlfRunner, lfRunner]]) {
     const previousRun = { ...run, manifest: { ...run.manifest, runnerSha256: digest(recorded) } };
     const reproduced = unzipSync(buildAnalysisArchive(previousRun, source, { runner: local, requirements }));
