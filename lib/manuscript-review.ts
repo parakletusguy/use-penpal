@@ -55,6 +55,13 @@ const causalLimit = /\b(?:cannot|can['’]t|(?:can|could|do|does|did)\s+not)\s+(
 function discussesLimitations(row: Row) {
   if (/\b(?:limitations?|study constraints?|limits? (?:the|our) (?:scope|findings|interpretation|generalizability))\b/iu.test(row.text)) return true;
   const title = row.section?.title ?? "";
+  if (row.section?.id === "discussion" || /^discussion$/iu.test(title.trim())) {
+    // A reference to earlier research alone does not qualify the current study.
+    for (const sentence of row.text.trim().split(/(?<=[.!?])\s+/u)) {
+      const subject = /^(?:(?:these|our)\s+(?:(?:simulated|synthetic|observational)\s+)?(?:data|results|observations|findings)|(?:this|our)\s+(?:study|design|analysis))\s+/iu.exec(sentence);
+      if (subject && causalLimit.exec(sentence.slice(subject[0].length))?.index === 0) return true;
+    }
+  }
   if (!/\blimitations?\b/iu.test(title)) return false;
   // A combined ethics section can contain consent details alone. Require an explicit limit on inference there.
   return /\bethics\b/iu.test(title) ? causalLimit.test(row.text) : /[\p{L}\p{N}]/u.test(row.text);

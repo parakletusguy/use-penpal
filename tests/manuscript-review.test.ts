@@ -83,6 +83,28 @@ test("a combined ethics section can explain an inference limit without repeating
 });
 
 
+test("discussion recognizes explicit limits of the study while retaining missing results", () => {
+  const profile = startingProfile("Class size and assessment scores");
+  function review(discussion: string) {
+    const draft: Draft = { type: "doc", content: [
+      heading("introduction", "Introduction"), paragraph("Compare two groups."),
+      heading("methods", "Methods"), paragraph("Compare independent group means."),
+      heading("results", "Results"), { type: "paragraph" },
+      heading("discussion", "Discussion"), paragraph(discussion),
+    ] };
+    return reviewManuscript(draft, profile, "completed", [], [], []).findings.map(f => f.title);
+  }
+  const saved = "With four observations per group, the estimated difference is sensitive to individual scores. "
+    + "These simulated data cannot establish causality or predict the effect of changing class size in a school.";
+  for (const text of [saved, "Our findings do not establish a causal link.", "This design cannot prove causation."]) {
+    assert.deepEqual(review(text), ["Results need text"]);
+  }
+  for (const text of ["Prior studies cannot establish causality.", "These results suggest earlier studies cannot prove causation.",
+    "Our data establish a causal effect.", "“These data cannot establish causality,” the other authors wrote."]) {
+    assert.ok(review(text).includes("Limitations need a discussion"));
+  }
+});
+
 test("causal overstatements block readiness until the saved wording is corrected", () => {
   const profile = startingProfile("Local parking patterns");
   const report = (version: number, conclusion: string) => {
