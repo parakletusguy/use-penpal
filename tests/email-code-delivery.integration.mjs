@@ -641,7 +641,7 @@ test("preview email codes open the workspace and authenticate citation and datas
   });
 
   const protectedDownloads = [];
-  await t.test("ClamAV checks source files before they become searchable evidence", async () => {
+  await t.test("ClamAV checks source files before they become searchable evidence", async (scan) => {
     const path = projectApi + "/sources/" + source.id + "/text";
     const file = {
       id: randomUUID(), kind: "excerpt", locator: "Appendix A",
@@ -673,7 +673,7 @@ test("preview email codes open the workspace and authenticate citation and datas
     assert.equal((await site.newClient().request(detail)).status, 401);
     protectedDownloads.push(detail);
 
-    await t.test("matrix fields retain the right section when two attachments both start at passage 1", async () => {
+    await scan.test("matrix fields retain the right section when two attachments both start at passage 1", async () => {
       const matrix = projectApi + "/matrix";
       const inputs = [
         ["methods", file.id, file.locator, "Sampling by district"],
