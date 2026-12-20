@@ -297,6 +297,50 @@ test("empty normalized titles and incomplete author metadata cannot verify a cit
   assert.equal(assessMetadata({ ...hills, authors: ["..."] }, { ...article, author: [{ name: "?" }] }).status, "unresolved");
 });
 
+test("DOI entry and a discovery save complete a first-page-only journal reference in both styles", async (t) => {
+  const journal = { ...article, "article-number": undefined, page: "488" };
+  const work = { ...raw, display_name: hills.title, doi: hills.doi, publication_year: hills.year,
+    authorships: [{ raw_author_name: hills.authors[0] }],
+    biblio: { volume: "7", issue: "2", first_page: "488", last_page: "500" } };
+  const selections: string[][] = [];
+  t.mock.method(globalThis, "fetch", async (url: URL) => {
+    if (url.hostname === "api.crossref.org") return Response.json({ message: journal });
+    selections.push((url.searchParams.get("select") ?? "").split(","));
+    return Response.json(work);
+  });
+  const direct = await resolveDoi(article.DOI);
+  const discovered = await getWork("W123");
+  assert.ok(direct && discovered);
+  for (const result of [direct.verification, assessMetadata(discovered, journal)]) {
+    assert.equal(result.status, "verified");
+    assert.equal(result.reference?.page, "488-500");
+    const styles = formatCitationStyles([{ ...discovered, id: SOURCE_ID, verification: result.status,
+      reference: result.reference, verifiedAt: RETRIEVED }]);
+    for (const [option] of Object.values(styles)) assert.match(option.bibliography, /488[–-]500/);
+  }
+  assert.equal(selections.length, 2);
+  for (const selection of selections) assert.ok(selection.includes("biblio"));
+});
+
+test("page completion cannot replace a range, infer an article number or cross publication boundaries", () => {
+  const journal = { ...crossref, type: "journal-article", volume: "7", issue: "2", page: "488" };
+  const biblio = { volume: "7", issue: "2", first_page: "488", last_page: "500" };
+  const work = toDiscoveryRecord({ ...raw, biblio }, RETRIEVED)!;
+  for (const change of [{ last_page: "487" }, { last_page: "488" }, { last_page: null },
+    { last_page: "500A" }, { last_page: "500-503" }, { first_page: "487" }, { volume: "8" }, { issue: null }]) {
+    const candidate = toDiscoveryRecord({ ...raw, biblio: { ...biblio, ...change } }, RETRIEVED)!;
+    assert.equal(assessMetadata(candidate, journal).reference?.page, "488");
+  }
+  for (const change of [{ type: "book" }, { "article-number": "123" }, { issue: "3" }, { volume: undefined }]) {
+    assert.equal(assessMetadata(work, { ...journal, ...change }).reference?.page, "488");
+  }
+  const alternate = "10.1234/other";
+  assert.equal(assessMetadata({ ...work, doi: alternate }, { ...journal, DOI: alternate }).reference?.page, "488");
+  assert.equal(assessMetadata(work, { ...journal, page: "488-501" }).reference?.page, "488-501");
+  assert.equal(assessMetadata(work, { ...journal, page: undefined }).reference?.page, undefined);
+  assert.equal(assessMetadata(work, { ...journal, title: ["Other work"] }).reference, null);
+});
+
 test("APA and Harvard retain suffixes and article numbers without labelling them as page ranges", () => {
   function render(fields: Record<string, string>) {
     const { status, reference } = assessMetadata(hills, { ...article, ...fields });

@@ -4,7 +4,7 @@ import type { PublicationNotice, PublicationStatus } from "./publication-status.
 type JsonObject = Record<string, unknown>;
 
 export type VerificationResult = { status: Verification; reference: ReferenceRecord | null; publicationStatus?: PublicationStatus };
-const fields = "id,display_name,doi,publication_year,authorships,primary_location,abstract_inverted_index,is_retracted";
+const fields = "id,display_name,doi,publication_year,authorships,primary_location,abstract_inverted_index,is_retracted,biblio";
 const workPattern = /^https:\/\/openalex\.org\/(W[1-9]\d{0,18})$/;
 
 function object(value: unknown): JsonObject {
@@ -62,6 +62,12 @@ export function toDiscoveryRecord(input: unknown, retrievedAt: string): Discover
   const id = workPattern.exec(text(work.id) ?? "");
   const title = text(work.display_name);
   if (!id || !title) return null;
+  const doi = normalizeDoi(work.doi);
+  const { volume, issue, first_page: first, last_page: last } = object(work.biblio);
+  const pages = doi && typeof volume === "string" && typeof issue === "string" &&
+    typeof first === "string" && typeof last === "string" &&
+    /^[1-9]\d{0,7}$/.test(first) && /^[1-9]\d{0,7}$/.test(last) && Number(last) > Number(first) &&
+    volume.length <= 32 && issue.length <= 32 ? { doi, volume, issue, first, last } : null;
   const authorships = list(work.authorships);
   const authors = authorships.slice(0, 100)
     .map((entry) => {
@@ -74,7 +80,8 @@ export function toDiscoveryRecord(input: unknown, retrievedAt: string): Discover
   return {
     workId: id[1],
     title,
-    doi: normalizeDoi(work.doi),
+    doi,
+    ...(pages && { openAlexPages: pages }),
     authors,
     ...((work.is_authors_truncated === true || authors.length !== authorships.length) && { incompleteAuthors: true }),
     year: year(work.publication_year),
@@ -239,7 +246,17 @@ export function assessMetadata(record: DiscoveryRecord, metadata: unknown): Veri
     reference.author[index] && authorMatches(name, reference.author[index]));
   const matches = matchingAuthors && matchingTitle && record.year === reference.issued["date-parts"][0][0];
 
-  return matches ? { status: "verified", reference } : { status: "conflict", reference: null };
+  if (!matches) return { status: "conflict", reference: null };
+
+  // Some Crossref journal records supply only the first page. Never borrow
+  // pagination from another DOI, even when both versions share a venue.
+  const pages = record.openAlexPages;
+  if (pages && pages.doi === doi && work.type === "journal-article" && !work["article-number"] &&
+    !reference.number && reference.page === pages.first &&
+    reference.volume === pages.volume && reference.issue === pages.issue) {
+    reference.page = pages.first + "-" + pages.last;
+  }
+  return { status: "verified", reference };
 }
 
 function crossrefUrl(path: string) {

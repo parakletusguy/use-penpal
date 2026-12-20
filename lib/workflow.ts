@@ -239,6 +239,7 @@ type BibliographicMetadata = {
 export type DiscoveryRecord = BibliographicMetadata & {
   workId: string | null;
   incompleteAuthors?: boolean;
+  openAlexPages?: { doi: string; volume: string; issue: string; first: string; last: string };
   provider?: "crossref" | "manual";
   manualType?: ManualSourceInput["manualType"];
   doi: string | null;
