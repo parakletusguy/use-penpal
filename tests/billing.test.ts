@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import test from "node:test";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { ingestBillingDelivery, type BillingAdapter } from "../lib/billing-delivery.ts";
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
 import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
@@ -104,4 +106,65 @@ test("billing events reconcile duplicates and refunds without granting unpaid ac
     "select public.read_research_privacy_snapshot($1,null) as exported",[owner])).rows[0].exported;
   assert.match(JSON.stringify(result),new RegExp(firstReceipt.id));
   assert.doesNotMatch(JSON.stringify(result),/subscription-a|equivalent-event/);
+
+  const secret = randomBytes(32);
+  const sign = (body: Uint8Array) => createHmac("sha256",secret).update(body).digest();
+  // Test-only signature format. No provider account or live endpoint is involved.
+  const adapter: BillingAdapter = {
+    provider, mode:"sandbox", merchant:"test-merchant",
+    async verify(raw, headers) {
+      const signature = Buffer.from(headers.get("test-signature") ?? "", "hex");
+      const expected = sign(raw);
+      if (signature.length !== expected.length || !timingSafeEqual(expected,signature)) return null;
+      return JSON.parse(new TextDecoder().decode(raw));
+    },
+  };
+  let writes = 0;
+  const deliver = async (event: object, changes: { mode?: string; merchant?: string; tampered?: boolean } = {}) => {
+    const bytes = Buffer.from(JSON.stringify({ merchant:changes.merchant ?? adapter.merchant,
+      mode:changes.mode ?? adapter.mode,event },null,2));
+    const headers = new Headers({ "test-signature":sign(bytes).toString("hex") });
+    if (changes.tampered) bytes[1] = 32;
+    return ingestBillingDelivery(bytes,headers,adapter,async args => {
+      writes++;
+      return (await db.query<{ result: string }>(
+        "select public.record_research_billing_event(" +
+        Object.keys(args).map((key,index) => key + " => $" + (index+1)).join(",") + ") as result",
+        Object.values(args))).rows[0].result;
+    });
+  };
+  const charge = { eventKey:"fixture-charge", subscriptionKey:"subscription-b", occurredAt:days(-3),
+    kind:"paid", currency:"NGN", amountMinor:price, paymentKey:"fixture-payment", periodStart:days(-3), periodEnd:days(4) };
+  for (const changes of [{tampered:true},{mode:"live"},{merchant:"different"}]) {
+    assert.equal(await deliver(charge,changes),"unverified");
+  }
+  for (const invalid of [{ownerId:owner},{provider:"different"},{periodEnd:days(-4)},{amountMinor:1.5},
+      {eventKey:" "},{kind:"cancel"},{paymentKey:" key"},{kind:"unknown"}]) {
+    assert.equal(await deliver({...charge,...invalid}),"invalid");
+  }
+  assert.equal(writes,0);
+  assert.equal(await deliver({...charge,subscriptionKey:"unregistered"}),"unbound");
+  assert.equal(await deliver({...charge,amountMinor:price-1}),"invalid");
+  assert.equal(await deliver({...charge,currency:"USD"}),"invalid");
+  assert.equal((await billing(other))?.accessUntil,null);
+  assert.equal(await deliver(charge),"recorded");
+  assert.equal(await deliver(charge),"duplicate");
+  assert.equal(await deliver({...charge,periodEnd:days(5)}),"conflict");
+  const control = {subscriptionKey:"subscription-b",occurredAt:days(-2)};
+  assert.equal(await deliver({...control,eventKey:"fixture-cancel",kind:"cancel",cancelAt:days(-1)}),"recorded");
+  assert.equal((await billing(other))?.accessUntil,null);
+  assert.equal(await deliver({...control,eventKey:"fixture-resume",kind:"resume",occurredAt:days(-1)}),"recorded");
+  assert.equal(Date.parse((await billing(other))!.accessUntil!),Date.parse(days(4)));
+  const reversal = { ...control,kind:"refund",currency:"NGN",paymentKey:charge.paymentKey,amountMinor:price,
+    eventKey:"fixture-refund",occurredAt:days(-0.5) };
+  assert.equal(await deliver(reversal),"recorded");
+  assert.equal(await deliver(reversal),"duplicate");
+  assert.equal((await billing(other))?.accessUntil,null);
+  assert.equal(await deliver({...control,eventKey:"fixture-failed",kind:"failed",occurredAt:days(-0.1)}),"recorded");
+  const final = (await billing(other))!;
+  assert.equal(final.renewalFailed,true);
+  assert.equal(final.payments.length,1);
+  assert.equal(final.payments[0].refundedMinor,price);
+  assert.equal(await receipt(owner,final.payments[0].id),null);
+  assert.equal((await snapshot()).plan,"cohort");
 });

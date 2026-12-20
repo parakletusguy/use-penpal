@@ -3,24 +3,9 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Modal } from "@/components/primitives";
 import type { DeletionReceipt } from "@/lib/privacy-requests";
+import { readReceipts, requestDeletion, submitAction } from "@/lib/privacy-client";
 
-const endpoint = "/api/account/privacy";
 const date = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
-
-async function readReceipts(signal?: AbortSignal) {
-  const response = await fetch(endpoint, { cache: "no-store", signal });
-  if (!response.ok) throw new Error("Deletion status is temporarily unavailable.");
-  const { receipts } = await response.json() as { receipts: DeletionReceipt[] };
-  return receipts;
-}
-
-async function submitAction(action: object) {
-  const response = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(action) });
-  const result = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(result?.error ?? "The request could not be completed.");
-  return result;
-}
 
 type Project = { id: string; title: string; lifecycle: string; created_at: string };
 
@@ -39,32 +24,36 @@ export function ProjectDeletion({ projects, initialReceipts }: {
   const pending = receipts?.some((receipt) => !receipt.completed_at && !receipt.last_failed_at);
 
   useEffect(() => {
-    if (!pending) return;
+    if (!pending || busy) return;
     const controller = new AbortController();
     let remaining = 12;
-    const timer = window.setInterval(() => {
-      if (--remaining <= 0) window.clearInterval(timer);
-      void readReceipts(controller.signal).then(setReceipts).catch(() => {});
-    }, 2500);
+    let timer: number;
+    async function poll() {
+      const next = await readReceipts(controller.signal).catch(() => null);
+      if (controller.signal.aborted) return;
+      if (next) setReceipts(next);
+      if (--remaining > 0) timer = window.setTimeout(poll, 2500);
+    }
+    timer = window.setTimeout(poll, 2500);
     return () => {
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
       controller.abort();
     };
-  }, [pending]);
+  }, [pending, busy]);
 
   const requested = new Set(receipts?.map((receipt) => receipt.project_id + receipt.project_created_at));
   const available = projects?.filter((project) => !requested.has(project.id + project.created_at)) ?? [];
   const current = available.find((project) => project.id === selected) ?? available[0];
 
   async function queue() {
-    if (!confirmation || phrase !== "DELETE") return;
+    if (busy || !confirmation || phrase !== "DELETE") return;
     setBusy(true);
     setError("");
     try {
-      await submitAction({ action: "delete-project", projectId: confirmation.project.id, operationId: confirmation.operationId, confirmation: phrase });
+      const next = await requestDeletion(confirmation.project, confirmation.operationId);
       setConfirmation(null);
       setNotice("Deletion request saved.");
-      setReceipts(await readReceipts());
+      setReceipts(next);
     } catch (error) {
       setError(error instanceof Error ? error.message : "The deletion request could not be saved.");
     } finally { setBusy(false); }
@@ -86,6 +75,7 @@ export function ProjectDeletion({ projects, initialReceipts }: {
       <p>Download anything you want to keep before requesting permanent deletion.</p></div>
     {current && receipts && <form className="form-stack" onSubmit={(event) => {
       event.preventDefault();
+      setNotice("");
       setPhrase("");
       setError("");
       setConfirmation({ project: current, operationId: crypto.randomUUID() });
@@ -109,7 +99,7 @@ export function ProjectDeletion({ projects, initialReceipts }: {
       </ul>
       <p>Backup copies may remain until the backups expire. Projects you duplicated are separate copies.</p>
     </div>}
-    {(receipts === null || pending) && <div><button className="button secondary" type="button" disabled={busy}
+    {(receipts === null || pending || error || receipts.some(item => item.last_failed_at && !item.completed_at)) && <div><button className="button secondary" type="button" disabled={busy}
       onClick={() => void review()}>Refresh deletion status</button></div>}
     <div role="status">{notice && <p>{notice}</p>}</div>
     {error && !confirmation && <p className="notice warning" role="alert">{error}</p>}
@@ -118,6 +108,7 @@ export function ProjectDeletion({ projects, initialReceipts }: {
         <p>This permanently removes the project’s drafts, revisions, sources, notes, datasets, and saved files from active PenPal data. Backup copies may remain until the backups expire.</p>
         <label className="field">Type DELETE to confirm <input value={phrase} onChange={(event) => setPhrase(event.target.value)}
           autoComplete="off" disabled={busy} required /></label>
+        <div role="status">{busy ? "Saving deletion request…" : null}</div>
         {error && <p className="notice warning" role="alert">{error}</p>}
         <div className="heading-actions">
           <button className="button secondary" type="button" disabled={busy} onClick={() => setConfirmation(null)}>Cancel</button>
@@ -163,7 +154,7 @@ export function PrivateFeedback() {
     </form>
     <div role="status">
       {status === "received" && <p>Feedback saved.</p>}
-      {status === "failed" && <p className="notice warning">Feedback could not be saved. Try again.</p>}
+      {status === "failed" && <p className="notice warning">PenPal couldn’t confirm your feedback. Your text is still here. Try again.</p>}
     </div>
   </section>;
 }

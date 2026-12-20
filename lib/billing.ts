@@ -1,6 +1,19 @@
 import "server-only";
 import { z } from "zod";
 import { writer } from "@/lib/supabase";
+import { readBoundedUpload } from "@/lib/bounded-upload";
+import { ingestBillingDelivery, type BillingAdapter } from "./billing-delivery.ts";
+
+// No public handler is registered until the payment provider and checkout binding are approved.
+export async function receiveBillingDelivery(request: Request, adapter: BillingAdapter) {
+  const raw = await readBoundedUpload(request, 256 * 1024);
+  if (!raw) return "invalid";
+  return ingestBillingDelivery(raw, request.headers, adapter, async (args) => {
+    const { data, error } = await writer().rpc("record_research_billing_event", args);
+    if (error) throw error;
+    return data;
+  });
+}
 
 const stamp = z.iso.datetime({ offset: true });
 const payment = z.object({

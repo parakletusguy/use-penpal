@@ -35,7 +35,10 @@ export default async function BillingSettings() {
                   <p><time dateTime={item.paidAt}>{formatBillingDate(item.paidAt)}</time></p>
                   {item.refundedMinor > 0 && <p>Refunded {formatBillingAmount(item.refundedMinor,item.currency)}</p>}
                 </div>
-                <a className="button secondary" href={`/api/account/billing/receipts/${item.id}`}>Download payment record</a>
+                <a className="button secondary" href={`/api/account/billing/receipts/${item.id}`}
+                  aria-label={`Download payment record for ${formatBillingAmount(item.amountMinor,item.currency)} on ${formatBillingDate(item.paidAt)}, ending in ${item.id.slice(-8)}`}>
+                  Download payment record
+                </a>
               </div>
             </li>)}
           </ul>
