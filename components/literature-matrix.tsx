@@ -82,7 +82,10 @@ export function LiteratureMatrix({ projectId, sources, suggestionsAvailable, onO
               <div className="matrix-cell">
                 <p>{entry?.detail ?? matrixStatusLabels[entry?.status ?? "not-reviewed"]}</p>
                 {entry?.status === "recorded" && (linked ? <Link className="inline-link" href={passagePath(projectId, linked)}>
-                  Open passage {linked.passage_no}</Link> : <small>No evidence linked</small>)}
+                  Open passage {linked.passage_no}
+                  <span className="sr-only"> for {matrixLabels[field].toLowerCase()} in {source.title}{entry.locator && ", " + entry.locator}</span>
+                </Link> : <small>No evidence linked</small>)}
+                {linked && entry?.locator && <small>{entry.locator}</small>}
                 <button className="icon-button matrix-edit" type="button" onClick={() => { setNotice(""); setEdit({ source, field }); }}
                   aria-label={`Edit ${matrixLabels[field].toLowerCase()} for ${source.title}`}>
                   <Pencil size={15} aria-hidden="true" />

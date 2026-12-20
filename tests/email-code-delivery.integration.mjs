@@ -672,6 +672,33 @@ test("preview email codes open the workspace and authenticate citation and datas
     assert.equal(matching.filter(item => item.text_id === file.id).length, 1);
     assert.equal((await site.newClient().request(detail)).status, 401);
     protectedDownloads.push(detail);
+
+    await t.test("matrix fields retain the right section when two attachments both start at passage 1", async () => {
+      const matrix = projectApi + "/matrix";
+      const inputs = [
+        ["methods", file.id, file.locator, "Sampling by district"],
+        ["findings", evidenceId, "Synthetic field report, paragraph 1", "Barriers were used"],
+      ];
+      for (const [field, text_id, locator, detail] of inputs) {
+        const saved = await request(matrix, {
+          action: "save-field", sourceId: source.id, field, status: "recorded", detail,
+          passage: { text_id, passage_no: 1 }, version: 0,
+        });
+        assert.equal(saved.status, 200, saved.html);
+        assert.equal(JSON.parse(saved.html).field.locator, locator);
+      }
+      const refreshed = await request(matrix);
+      assert.equal(refreshed.status, 200, refreshed.html);
+      const { fields } = JSON.parse(refreshed.html);
+      for (const [field, text_id, locator, detail] of inputs) {
+        const entry = fields.find(item => item.source_id === source.id && item.field === field);
+        assert.deepEqual(entry, {
+          field, text_id, locator, detail, version: 1, passage_no: 1, status: "recorded", source_id: source.id,
+        });
+      }
+      assert.equal((await site.newClient().request(matrix)).status, 401);
+      protectedDownloads.push(matrix);
+    });
   });
   const datasetCsv = "Measurement,Notes\n1,red\n2,green\n3,blue\n";
   let scannedDataset;
