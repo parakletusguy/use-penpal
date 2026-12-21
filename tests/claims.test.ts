@@ -26,6 +26,9 @@ test("the claim span binds to exact draft text and a citation from its paragraph
   const assess = { action: "assess", id, sourceId, draftVersion: 2, span, passage: null };
   assert.equal(claimRequest.safeParse(assess).success, false);
   assert.equal(claimRequest.safeParse({ ...assess, consent: "claim-evidence-v1" }).success, true);
+  const metadataOnly = { ...assess, consent: "claim-metadata-only-v1" };
+  assert.equal(claimRequest.safeParse(metadataOnly).success, true);
+  assert.equal(claimRequest.safeParse({ ...metadataOnly, passage: { text_id: id, passage_no: 1 } }).success, false);
   assert.equal(claimRequest.safeParse({ ...assess, consent: "claim-evidence-v1", span: { ...span, to: 0 } }).success, false);
 });
 

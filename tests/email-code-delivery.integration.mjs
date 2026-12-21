@@ -505,6 +505,11 @@ test("preview email codes open the workspace and authenticate citation and datas
       passage: { text_id: evidenceId, passage_no: passages[0].passage_no },
     };
     assert.equal((await request(claimsApi, { ...input, consent: "not-granted" })).status, 400);
+    assert.equal((await request(claimsApi, { ...input, consent: "claim-metadata-only-v1" })).status, 400);
+    // The saved OpenAlex record has an abstract. A stale metadata-only editor cannot consent to sending it.
+    const staleEditor = await request(claimsApi, { ...input, consent: "claim-metadata-only-v1", passage: null });
+    assert.equal(staleEditor.status, 409, staleEditor.html);
+    assert.equal(staleEditor.headers.get("x-penpal-etta"), null);
     assert.equal(claimRequests.length, 0);
     const rejected = await request(claimsApi, input);
     assert.equal(rejected.status, 503, rejected.html);

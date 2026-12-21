@@ -37,7 +37,7 @@ async function handle(request: Request, context: Context) {
     }
     const result = action.action === "assess" ? await checkClaim(session, id, action, request.signal) : await correctClaimReview(session, id, action);
     if (result === "missing") return fail("The source or claim check could not be found.", 404);
-    if (result === "stale") return fail("A saved version changed. Reopen this claim check and try again.", 409);
+    if (result === "stale") return fail("A saved version changed. Save any edits, refresh the project, then select the claim again.", 409);
     if (result === "invalid") return fail("Select claim text from a saved paragraph that cites this source.", 422);
     if (result === "invalid-evidence") return fail("Choose available text from the cited source.", 422);
     if (result === "limited") return fail("Etta has reached the current request limit. Try again later.", 429);

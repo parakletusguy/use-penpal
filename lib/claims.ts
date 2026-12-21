@@ -2,6 +2,7 @@ import { z } from "zod";
 import { draftParagraphs, evidenceQuery, type Draft } from "./workflow.ts";
 
 export const claimConsent = "claim-evidence-v1";
+export const metadataOnlyConsent = "claim-metadata-only-v1";
 export const claimAssessmentVersion = "claim-support-v1";
 export const claimStatuses = ["supported", "partial", "unsupported", "not-assessed"] as const;
 export type ClaimStatus = (typeof claimStatuses)[number];
@@ -18,7 +19,7 @@ const span = z.strictObject({ paragraph: z.number().int().min(0).max(299), from:
 export type ClaimSpan = z.infer<typeof span>;
 const assess = z.strictObject({
   action: z.literal("assess"), id: z.uuid(), sourceId: z.uuid(), draftVersion: nonnegative,
-  span, consent: z.literal(claimConsent),
+  span, consent: z.enum([claimConsent, metadataOnlyConsent]),
   passage: z.strictObject({ text_id: z.uuid(), passage_no: z.number().int().min(1).max(999_999) }).nullable(),
 });
 const review = z.strictObject({
@@ -27,7 +28,8 @@ const review = z.strictObject({
 });
 export const claimRequest = z.discriminatedUnion("action", [
   assess, review, z.strictObject({ action: z.literal("find-passage"), sourceId: z.uuid(), query: evidenceQuery }),
-]).refine((input) => input.action !== "assess" || input.span.to > input.span.from);
+]).refine((input) => input.action !== "assess" ||
+  (input.span.to > input.span.from && (input.consent !== metadataOnlyConsent || input.passage === null)));
 export type ClaimAssessmentInput = z.infer<typeof assess>;
 export type ClaimReviewInput = z.infer<typeof review>;
 export type ClaimAssessment = {

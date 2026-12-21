@@ -1,5 +1,5 @@
 import type { ExportWarning, ManuscriptExport } from "./manuscript-export.ts";
-import { reviewCategories, reviewSeverity, type ReviewReport } from "./review-model.ts";
+import { reviewCategories, reviewClaimLabel, reviewSeverity, type ReviewReport } from "./review-model.ts";
 
 type Check = { label: string; detail: string; passed: boolean };
 export type ExportReadiness = {
@@ -25,7 +25,8 @@ export function assessExportReadiness(version: number, report: ReviewReport | nu
       const state = finding.severity === "critical" && decision === "resolved" ? "open" : decision;
       findings.push({ key: finding.key, title: finding.title, category: reviewCategories[finding.category],
         severity: reviewSeverity[finding.severity], state,
-        location: [finding.location?.section?.title, finding.location?.paragraph && `Paragraph ${finding.location.paragraph}`].filter(Boolean).join(" · "),
+        location: [finding.location?.section?.title, finding.location?.paragraph && `Paragraph ${finding.location.paragraph}`,
+          finding.claim && reviewClaimLabel(finding.claim)].filter(Boolean).join(" · "),
         fix: finding.fix });
     }
     checks.push(

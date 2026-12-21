@@ -3,10 +3,10 @@ import { auditCitations, toAuditSource, type DoiCheck } from "./citation-audit.t
 import { readClaimSpan, type ClaimAssessment } from "./claims.ts";
 import { checkManuscriptAlignment } from "./manuscript-alignment.ts";
 import type { ResearchProfile } from "./research-profile.ts";
-import type { ReviewFinding, ReviewLocation } from "./review-model.ts";
+import type { ReviewClaim, ReviewFinding, ReviewLocation } from "./review-model.ts";
 import type { Draft, SavedSource, StudyMode } from "./workflow.ts";
 
-type Candidate = Omit<ReviewFinding, "key">;
+type Candidate = Omit<ReviewFinding, "key" | "claim"> & { claim?: ReviewClaim };
 type Section = NonNullable<ReviewLocation["section"]>;
 type Row = { number: number; text: string; section: Section | null; chapter: Section | null; sources: string[] };
 const maxFindings = 100;
@@ -204,20 +204,27 @@ export function reviewManuscript(document: Draft, profile: ResearchProfile, mode
     if (!row || !span || span.text !== claim.claim || !span.sources.includes(claim.source_id)) continue;
     const status = claim.reviewer_status ?? claim.status;
     if (status !== "unsupported" && status !== "partial") continue;
-    const source = byId.get(claim.source_id);
+    // Different evidence can yield identical messages. Bind a decision to this exact assessment and review.
+    const { id, review_version, source_id, span_start, span_end, text_id, passage_no, evidence_access } = claim;
+    const source = byId.get(source_id);
     findings.push({ category: "evidence", severity: claim.reviewer_status === "unsupported" ? "critical" : "major",
       title: status === "unsupported" ? "Claim needs supporting evidence" : "Evidence supports part of the claim",
       rationale: claim.reviewer_note ?? claim.rationale, fix: "Revise the claim to the scope of the evidence or choose a source that supports it.",
+      claim: { id, review_version, source_id, span_start, span_end, text_id, passage_no, evidence_access },
       location: location(row, claim.claim), ...(source ? { source: { id: source.id, title: source.title } } : {}) });
   }
   const overlap = internalOverlap(rows);
   findings.push(...overlap.findings);
-  const unique = new Map<string, ReviewFinding>();
+  const unique = new Map<string, Candidate & { key: string }>();
   for (const finding of findings) {
     const key = createHash("sha256").update(JSON.stringify(finding)).digest("hex");
     unique.set(key, { ...finding, key });
   }
   const ordered = [...unique.values()].sort((a, b) => order[a.severity] - order[b.severity]
     || (a.location?.paragraph ?? 0) - (b.location?.paragraph ?? 0) || a.key.localeCompare(b.key));
-  return { findings: ordered.slice(0, maxFindings), limited: ordered.length > maxFindings || overlap.limited || alignment.limited };
+  // Number checks after hashing so a reordered list cannot invalidate a saved decision.
+  let ordinal = 0;
+  const visible: ReviewFinding[] = ordered.slice(0, maxFindings).map(({ claim, ...finding }) =>
+    claim ? { ...finding, claim: { ...claim, ordinal: ++ordinal } } : finding);
+  return { findings: visible, limited: ordered.length > maxFindings || overlap.limited || alignment.limited };
 }

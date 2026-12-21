@@ -4,9 +4,9 @@ import Link from "next/link";
 import { useEffect, useId, useState } from "react";
 import { EttaAvatar, Modal } from "@/components/primitives";
 import { requestJson } from "@/lib/api-client";
-import { reviewCategories, reviewSeverity, reviewWritingPath, type ReviewDecision, type ReviewFinding,
+import { reviewCategories, reviewClaimLabel, reviewSeverity, reviewWritingPath, type ReviewDecision, type ReviewFinding,
   type ReviewLocation, type ReviewReport, type ReviewState } from "@/lib/review-model";
-import { projectPath, sourcePath } from "@/lib/workflow";
+import { passagePath, projectPath, sourcePath } from "@/lib/workflow";
 
 const states = { open: "Open", acknowledged: "Acknowledged", resolved: "Resolved" } as const;
 const message = (error: unknown) => error instanceof Error ? error.message : "The manuscript review could not be opened.";
@@ -48,6 +48,7 @@ function DecisionDialog({ projectId, reportVersion, finding, prior, onClose, onS
   }
   return <Modal title="Record review decision" onClose={onClose} dismissible={!busy}>
     <p>{finding.title}</p>
+    {finding.claim && <p>{reviewClaimLabel(finding.claim)}</p>}
     {finding.severity === "critical" && <p className="notice warning">Correct this issue in the manuscript or source record and refresh the review. Acknowledging it keeps it in the critical queue.</p>}
     {error && <p className="notice warning" role="alert">{error}</p>}
     <form className="form-stack" onSubmit={(event) => { event.preventDefault(); if (!busy) void save(); }}>
@@ -129,6 +130,7 @@ export function ManuscriptReview({ projectId }: { projectId: string }) {
       {report.findings.length > 0 && visible.length === 0 && <p>No findings match this filter.</p>}
       {visible.map((finding) => {
         const decision = decisions.get(finding.key);
+        const { claim, source } = finding;
         return <article className="panel detail-panel form-stack" key={finding.key}>
           <div className="project-action-buttons">
             <span className={"badge " + (finding.severity === "critical" ? "warning" : "neutral")}>{reviewSeverity[finding.severity]}</span>
@@ -138,10 +140,17 @@ export function ManuscriptReview({ projectId }: { projectId: string }) {
           <h2>{finding.title}</h2><p>{finding.rationale}</p><p><strong>Suggested fix</strong> · {finding.fix}</p>
           {finding.location && <FindingLocation projectId={projectId} version={report.version} location={finding.location} />}
           {finding.earlier && <FindingLocation projectId={projectId} version={report.version} location={finding.earlier} earlier />}
-          {finding.source && <Link className="inline-link" href={sourcePath(projectId, finding.source.id)}>Open source · {finding.source.title}</Link>}
+          {claim && <p>{reviewClaimLabel(claim)}</p>}
+          {claim?.text_id && claim.passage_no ? <Link className="inline-link" href={passagePath(projectId, {
+            source_id: claim.source_id, text_id: claim.text_id, passage_no: claim.passage_no,
+          })}>Open passage {claim.passage_no} for claim check {claim.ordinal}{source && " · " + source.title}</Link>
+            : source && <Link className="inline-link" href={sourcePath(projectId, source.id)}>
+              Open source{claim && " for claim check " + claim.ordinal} · {source.title}
+            </Link>}
           {decision?.note && <p className="preparation-text">{decision.note}</p>}
           <div><button className="button secondary" type="button" onClick={() => select(finding)} disabled={loading || Boolean(error)}>
-            {decision ? "Change review decision" : "Record review decision"}</button></div>
+            {decision ? "Change review decision" : "Record review decision"}
+            {claim && <span className="sr-only"> for claim check {claim.ordinal}</span>}</button></div>
         </article>;
       })}
     </>}

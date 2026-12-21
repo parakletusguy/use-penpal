@@ -6,7 +6,7 @@ import Link from "next/link";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import type { RunListener } from "@/lib/etta-receipt";
 import { requestJson } from "@/lib/api-client";
-import { claimAccessLabels, claimConsent, claimLabels, claimStatuses, type ClaimAssessment, type ClaimSpan,
+import { claimAccessLabels, claimConsent, metadataOnlyConsent, claimLabels, claimStatuses, type ClaimAssessment, type ClaimSpan,
   type ClaimStatus } from "@/lib/claims";
 import { passagePath, sourcePath, type EvidenceResult } from "@/lib/workflow";
 import { Modal } from "@/components/primitives";
@@ -102,12 +102,15 @@ function AssessmentDetails({ path, projectId, assessment, title, currentVersion,
   </article>;
 }
 
-export function ClaimCheck({ projectId, selected, citations, sources, currentVersion, onClose }: {
+export function ClaimCheck({ projectId, selected, citations, sources, abstractSourceIds, currentVersion, onClose }: {
   projectId: string; selected: SelectedClaim | null; citations: Citation[]; currentVersion: number; onClose: () => void;
+  abstractSourceIds: string[];
   sources: Array<{ id: string; publicationStatus?: PublicationStatus }>;
 }) {
   const path = "/api/projects/" + projectId + "/claims";
   const sourceInput = useId();
+  const selectedEvidence = useRef<HTMLDivElement | null>(null);
+  const searchInput = useRef<HTMLInputElement | null>(null);
   const [usage, recordUsage] = useEttaUsage();
   const [sourceId, setSourceId] = useState(selected?.sourceIds[0] ?? "");
   const [query, setQuery] = useState("");
@@ -131,43 +134,69 @@ export function ClaimCheck({ projectId, selected, citations, sources, currentVer
     return () => controller.abort();
   }, [selected, path, attempt]);
 
+  const hasAbstract = abstractSourceIds.includes(sourceId);
+  const choosing = !passage && Boolean(query.trim());
+  const metadataOnly = !passage && !hasAbstract;
+
+  useEffect(() => {
+    if (passage) selectedEvidence.current?.focus();
+  }, [passage]);
+
+  function changeQuery(value: string) {
+    if (pending === "find") {
+      active.current?.abort();
+      active.current = null;
+      setPending(null);
+    }
+    setQuery(value);
+    setPassages(null);
+    setPassage(null);
+    setError("");
+    recordUsage(null);
+  }
+
   async function run(operation: "find" | "assess") {
-    if (!selected || active.current) return;
+    if (!selected || active.current || (operation === "assess" && choosing)) return;
     const controller = new AbortController();
     active.current = controller;
     setPending(operation);
     setError("");
     try {
       if (operation === "find") {
+        setPassages(null);
+        setPassage(null);
         const result = await post<{ passages: EvidenceResult[] }>(path, { action: "find-passage", sourceId, query }, controller.signal);
-        if (!controller.signal.aborted) setPassages(result.passages);
+        if (!controller.signal.aborted) setPassages(result.passages.filter(item => item.source_id === sourceId));
       } else {
         const evidence = passage && { text_id: passage.text_id, passage_no: passage.passage_no };
-        const key = JSON.stringify([sourceId, evidence]);
+        const consent = metadataOnly ? metadataOnlyConsent : claimConsent;
+        const key = JSON.stringify([sourceId, evidence, consent]);
         const id = last.current?.key === key ? last.current.id : crypto.randomUUID();
         last.current = { id, key };
         const result = await post<{ assessment: ClaimAssessment }>(path, {
           action: "assess", id, sourceId, draftVersion: selected.version,
-          span: selected.span, passage: evidence, consent: claimConsent,
+          span: selected.span, passage: evidence, consent,
         }, controller.signal, recordUsage);
         if (!controller.signal.aborted) setAssessments([result.assessment]);
       }
     } catch (failure) {
       if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Could not check this claim.");
     } finally {
-      active.current = null;
-      if (!controller.signal.aborted) setPending(null);
+      if (active.current === controller) {
+        active.current = null;
+        if (!controller.signal.aborted) setPending(null);
+      }
     }
   }
 
   const source = citations.find(({ id }) => id === sourceId);
   return <Modal title={selected ? "Check claim support" : "Saved claim checks"} onClose={onClose}>
-    {selected && !assessments && <div className="form-stack">
+    {selected && !assessments && <div className="form-stack claim-selection">
       <blockquote className="supplied-text-body">{selected.text}</blockquote>
       <div className="field">
         <label htmlFor={sourceInput}>Cited source</label>
         <select id={sourceInput} value={sourceId} disabled={Boolean(pending)} onChange={(event) => {
-          setSourceId(event.target.value); recordUsage(null); setPassage(null); setPassages(null); setAssessments(null); setError("");
+          setSourceId(event.target.value); changeQuery("");
         }}>
           {citations.filter(({ id }) => selected.sourceIds.includes(id)).map(({ id, title }) => <option key={id} value={id}>{title}</option>)}
         </select>
@@ -177,27 +206,39 @@ export function ClaimCheck({ projectId, selected, citations, sources, currentVer
         status={sources.find(({ id }) => id === source.id)?.publicationStatus} />}
       <form className="search-form claim-passage-search" onSubmit={(event) => { event.preventDefault(); void run("find"); }}>
         <label className="field">Find a passage in this source
-          <input type="search" required minLength={2} maxLength={220} value={query} onChange={(event) => setQuery(event.target.value)} />
+          <input ref={searchInput} type="search" required minLength={2} maxLength={220} value={query}
+            disabled={pending === "assess"} onChange={(event) => changeQuery(event.target.value)} />
         </label>
-        <button className="button secondary" type="submit" disabled={Boolean(pending)}>{pending === "find" ? "Finding…" : "Find passage"}</button>
+        <button className="button secondary" type="submit" disabled={Boolean(pending) || query.trim().length < 2}>
+          {pending === "find" ? "Finding…" : "Find passage"}
+        </button>
       </form>
-      {passages?.length === 0 && <p role="status">No matching attached passages.</p>}
+      {passages && <p role="status">{!passages.length ? "No matching attached passages."
+        : `${passages.length} matching ${passages.length === 1 ? "passage" : "passages"}.`}</p>}
       {passages && passages.length > 0 && <ul className="evidence-results">
-        {passages.map((item) => <li key={item.text_id + ":" + item.passage_no} className="panel detail-panel">
+        {passages.map((item, index) => <li key={item.text_id + ":" + item.passage_no} className="panel detail-panel evidence-result">
           <p>{item.locator} · Passage {item.passage_no}</p>
           <blockquote className="supplied-text-body">{item.body}</blockquote>
           <button type="button" className="button secondary" disabled={Boolean(pending)} onClick={() => {
-            setPassage(item); setPassages(null); setAssessments(null);
-          }}>Use passage {item.passage_no}</button>
+            setPassage(item); setPassages(null);
+          }}>Use passage {item.passage_no}<span className="sr-only"> from {item.locator}, result {index + 1}</span></button>
         </li>)}
       </ul>}
-      {passage ? <p>{passage.locator} · Passage {passage.passage_no}{" "}
-        <button type="button" className="text-button inline-link" disabled={Boolean(pending)}
-          onClick={() => { setPassage(null); setAssessments(null); }}>Use available abstract</button></p>
-        : <p>Etta will use the source abstract if available. Choose a passage above to check against attached text.</p>}
-      <p>Send the selected claim and available evidence to OpenAI for assessment.</p>
-      <button className="button primary" type="button" disabled={Boolean(pending)} onClick={() => void run("assess")}>
-        {pending === "assess" ? "Checking support…" : "Send claim and check support"}
+      {passage && <div className="panel detail-panel evidence-result" ref={selectedEvidence} tabIndex={-1}
+        role="group" aria-label={`Selected evidence from ${passage.locator}, passage ${passage.passage_no}`}>
+        <p><strong>Selected evidence</strong> · {passage.locator} · Passage {passage.passage_no}</p>
+        <blockquote className="supplied-text-body">{passage.body}</blockquote>
+      </div>}
+      {(passage || choosing) && <div><button type="button" className="text-button inline-link" disabled={Boolean(pending)}
+        onClick={() => { changeQuery(""); searchInput.current?.focus(); }}>
+        {hasAbstract ? "Use source abstract" : passage ? "Remove selected passage" : "Clear search"}
+      </button></div>}
+      {choosing ? <p>Choose a passage or clear the search before continuing.</p>
+        : metadataOnly ? <p>This source has no saved abstract. Choose a passage or save the claim as unassessed. Saving it sends nothing to OpenAI.</p>
+        : <p>OpenAI will receive the selected claim and {passage ? "the passage shown above" : "the saved source abstract"} for assessment.</p>}
+      <button className="button primary" type="button" disabled={Boolean(pending) || choosing || !source} onClick={() => void run("assess")}>
+        {pending === "assess" ? (metadataOnly ? "Saving…" : "Checking support…")
+          : metadataOnly && !choosing ? "Save as not assessed" : "Send claim and check support"}
       </button>
     </div>}
     {error && <p className="notice warning" role="alert">{error}</p>}

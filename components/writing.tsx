@@ -752,7 +752,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
           setDraftNotice("Suggestion rejected.");
           setWritingReview(null);
         }} />}
-      {claimCheck && <ClaimCheck projectId={id} selected={claimCheck.selection} citations={citations} sources={auditSources}
+      {claimCheck && <ClaimCheck projectId={id} selected={claimCheck.selection} citations={citations} sources={auditSources} abstractSourceIds={abstractSourceIds}
         currentVersion={savedRevision} onClose={() => setClaimCheck(null)} />}
       {auditDraft && <CitationAudit projectId={id} draft={auditDraft} sources={auditSources} saved={status === "saved"}
         onJump={jumpToCitation} onClose={() => setAuditDraft(null)} />}
