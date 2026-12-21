@@ -102,9 +102,9 @@ function AssessmentDetails({ path, projectId, assessment, title, currentVersion,
   </article>;
 }
 
-export function ClaimCheck({ projectId, selected, citations, sources, abstractSourceIds, currentVersion, onClose }: {
+export function ClaimCheck({ projectId, selected, citations, sources, abstractSourceIds, claimsAvailable, currentVersion, onClose }: {
   projectId: string; selected: SelectedClaim | null; citations: Citation[]; currentVersion: number; onClose: () => void;
-  abstractSourceIds: string[];
+  abstractSourceIds: string[]; claimsAvailable: boolean;
   sources: Array<{ id: string; publicationStatus?: PublicationStatus }>;
 }) {
   const path = "/api/projects/" + projectId + "/claims";
@@ -156,7 +156,7 @@ export function ClaimCheck({ projectId, selected, citations, sources, abstractSo
   }
 
   async function run(operation: "find" | "assess") {
-    if (!selected || active.current || (operation === "assess" && choosing)) return;
+    if (!selected || active.current || (operation === "assess" && (choosing || (!metadataOnly && !claimsAvailable)))) return;
     const controller = new AbortController();
     active.current = controller;
     setPending(operation);
@@ -235,10 +235,11 @@ export function ClaimCheck({ projectId, selected, citations, sources, abstractSo
       </button></div>}
       {choosing ? <p>Choose a passage or clear the search before continuing.</p>
         : metadataOnly ? <p>This source has no saved abstract. Choose a passage or save the claim as unassessed. Saving it sends nothing to OpenAI.</p>
+        : !claimsAvailable ? <p>Automated claim checks are unavailable. You can still read attached passages and review saved checks.</p>
         : <p>OpenAI will receive the selected claim and {passage ? "the passage shown above" : "the saved source abstract"} for assessment.</p>}
-      <button className="button primary" type="button" disabled={Boolean(pending) || choosing || !source} onClick={() => void run("assess")}>
+      <button className="button primary" type="button" disabled={Boolean(pending) || choosing || !source || (!metadataOnly && !claimsAvailable)} onClick={() => void run("assess")}>
         {pending === "assess" ? (metadataOnly ? "Saving…" : "Checking support…")
-          : metadataOnly && !choosing ? "Save as not assessed" : "Send claim and check support"}
+          : metadataOnly && !choosing ? "Save as not assessed" : claimsAvailable ? "Send claim and check support" : "Claim check unavailable"}
       </button>
     </div>}
     {error && <p className="notice warning" role="alert">{error}</p>}

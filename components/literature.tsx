@@ -41,9 +41,10 @@ function selectOptions(label: string, options: readonly (readonly [string, strin
   </label>;
 }
 
-export function Literature({ projectId, title, initialSources, initialSource, initialPassage, meaningAvailable }: {
+export function Literature({ projectId, title, initialSources, initialSource, initialPassage, meaningAvailable,
+  synthesisAvailable, matrixAvailable }: {
   projectId: string; title: string; initialSources: SavedSource[]; initialSource?: SavedSource;
-  initialPassage?: EvidencePassage | null; meaningAvailable: boolean;
+  initialPassage?: EvidencePassage | null; meaningAvailable: boolean; synthesisAvailable: boolean; matrixAvailable: boolean;
 }) {
   const discovery = useDiscovery(projectId, title);
   const { input, job, lastSuccess, action, failure, pending } = discovery;
@@ -352,8 +353,8 @@ export function Literature({ projectId, title, initialSources, initialSource, in
         </>
       )}
       {tab === "matrix" ? <LiteratureMatrix projectId={projectId} sources={saved}
-        suggestionsAvailable={meaningAvailable} onOpenLibrary={() => setTab("find")} />
-        : tab === "evidence" ? <EvidenceSearch projectId={projectId} meaningAvailable={meaningAvailable} /> : <div className="split">
+        suggestionsAvailable={matrixAvailable} onOpenLibrary={() => setTab("find")} />
+        : tab === "evidence" ? <EvidenceSearch projectId={projectId} meaningAvailable={meaningAvailable} synthesisAvailable={synthesisAvailable} /> : <div className="split">
         <div className="source-list">
           {tab === "find" && coverage && !previousResults && (
             <div className={"notice" + (coverageLimited ? " warning" : "")} role="status">

@@ -2,12 +2,17 @@ import { redirect } from "next/navigation";
 import { AppHeader } from "@/components/shell";
 import { SignInForm } from "@/components/forms";
 import { getSession } from "@/lib/supabase";
+import { registrationMode, signInPath } from "@/lib/sign-in";
 
 export const metadata = { title: "Sign in" };
 
-export default async function Login({ searchParams }: { searchParams: Promise<{ expired?: string }> }) {
-  if (await getSession()) redirect("/app");
-  const { expired } = await searchParams;
+export default async function Login({ searchParams }: {
+  searchParams: Promise<{ expired?: string; destination?: string | string[] }>;
+}) {
+  const { expired, destination } = await searchParams;
+  if (await getSession()) redirect(signInPath(destination));
+  const pilot = destination === "pilot";
+  const existingOnly = registrationMode(process.env.PENPAL_REGISTRATION_MODE) === "existing-only";
   return (
     <>
       <AppHeader />
@@ -15,10 +20,12 @@ export default async function Login({ searchParams }: { searchParams: Promise<{ 
         <section className="panel login-card">
           <header className="page-heading">
             <h1>Sign in to PenPal</h1>
-            <p>Use your email to open your private research workspace.</p>
+            <p id="sign-in-guidance">{pilot ? "Use the email address on your TRCA pilot invitation."
+              : "Use your email to open your private research workspace."}
+              {existingOnly && " Sign-in is limited to existing PenPal accounts."}</p>
           </header>
           {expired && <p className="notice warning" role="alert">This sign-in link couldn’t be verified. Request a code below.</p>}
-          <SignInForm />
+          <SignInForm pilot={pilot} />
         </section>
       </main>
     </>

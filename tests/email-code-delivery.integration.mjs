@@ -279,10 +279,13 @@ test("preview email codes open the workspace and authenticate citation and datas
   assert.equal(previewOrigin, "https://preview.penpal.example.test");
   process.env.PENPAL_ACCOUNT_DELETION_ENABLED = "1";
   process.env.PENPAL_ETTA_ALERTS = JSON.stringify({ errorsPer15Minutes: 1, dailyUsd: 0.00003 });
-  process.env.PENPAL_ETTA_RATES_USD_PER_MILLION = JSON.stringify({ "gpt-6.1-terra": { input: 2, output: 5 } });
+  process.env.PENPAL_ETTA_RATES_USD_PER_MILLION = JSON.stringify({ "gpt-6.1-terra": { input: 2, cachedInput: 1, output: 5 } });
+  process.env.PENPAL_ETTA_PROVIDER_BUDGET = JSON.stringify({ project: "ci-model", monthlyUsd: 100,
+    alertUsd: [0.000001], tasks: ["claim-check", "writing-suggestion"] });
   // Start with the benchmark's sign-in configuration. Only project writes
   // and later workflows should depend on a server-only Supabase key.
   delete process.env.SUPABASE_SECRET_KEY;
+  delete process.env.PENPAL_REGISTRATION_MODE;
   process.env.OPENAI_API_KEY = "ci-claim-response-fixture";
   let userAuthorization;
   const deletion = { ownerId: null, attempts: 0 };
@@ -354,7 +357,12 @@ test("preview email codes open the workspace and authenticate citation and datas
     const otherBrowser = site.newClient();
     assert.equal(renewal.requests, 0);
     renewal.expireNext = true;
-    await enterCode(email, "Your PenPal sign-in code", site, otherBrowser);
+    process.env.PENPAL_REGISTRATION_MODE = "existing-only";
+    try {
+      await enterCode(email, "Your PenPal sign-in code", site, otherBrowser);
+    } finally {
+      delete process.env.PENPAL_REGISTRATION_MODE;
+    }
     assert.equal(renewal.expireNext, false);
     assert.equal(renewal.requests, 1, "Reload reused the refreshed session without repeating the exchange");
     assert.equal(await confirmedIdentity(), account);
@@ -362,6 +370,29 @@ test("preview email codes open the workspace and authenticate citation and datas
     assert.equal((await otherBrowser.request("/app")).location, "/login", "Only the browser that entered the code signs in");
   });
   await delay(1100);
+
+  await t.test("the closed login form leaves an unknown address out of disposable Auth", async () => {
+    const unknown = "unknown-pilot@penpal.example.test";
+    const client = site.newClient();
+    process.env.PENPAL_REGISTRATION_MODE = "existing-only";
+    try {
+      const form = await client.request("/login");
+      const step = await client.submit(form, { email: unknown });
+      assert.ok(step.html.includes("If this address has a PenPal account"));
+      assert.ok(step.html.includes("one-time-code"));
+      assert.equal((await client.request("/app")).location, "/login");
+    } finally {
+      delete process.env.PENPAL_REGISTRATION_MODE;
+    }
+    // This check is confined to the disposable loopback Auth service established above.
+    const users = await fetch(authOrigin + "/admin/users", {
+      headers: { Authorization: "Bearer " + fixtureRoleKey("service_role") },
+    });
+    assert.equal(users.status, 200);
+    const accounts = (await users.json()).users;
+    assert.ok(accounts.some(account => account.email === email));
+    assert.ok(!accounts.some(account => account.email === unknown));
+  });
 
   for (const [recipient, heading] of [[email, "Existing sign-in link"],
     ["new-researcher@penpal.example.test", "Existing confirmation link"]]) {
@@ -510,6 +541,22 @@ test("preview email codes open the workspace and authenticate citation and datas
     const staleEditor = await request(claimsApi, { ...input, consent: "claim-metadata-only-v1", passage: null });
     assert.equal(staleEditor.status, 409, staleEditor.html);
     assert.equal(staleEditor.headers.get("x-penpal-etta"), null);
+    // Even a direct request with otherwise valid consent must stop before the provider
+    // when the operation is not approved or its reservation exceeds the shared budget.
+    const approved = process.env.PENPAL_ETTA_PROVIDER_BUDGET;
+    try {
+      for (const change of [{ tasks: ["writing-suggestion"] }, { monthlyUsd: 0.000002 }]) {
+        process.env.PENPAL_ETTA_PROVIDER_BUDGET = JSON.stringify({ ...JSON.parse(approved), ...change });
+        const stopped = await request(claimsApi, input);
+        assert.equal(stopped.status, 503, stopped.html);
+        const receipt = JSON.parse(stopped.headers.get("x-penpal-etta"));
+        assert.equal(receipt.state, "not-sent");
+        assert.equal(receipt.tokens, null);
+        assert.equal(claimRequests.length, 0);
+      }
+    } finally {
+      process.env.PENPAL_ETTA_PROVIDER_BUDGET = approved;
+    }
     assert.equal(claimRequests.length, 0);
     const rejected = await request(claimsApi, input);
     assert.equal(rejected.status, 503, rejected.html);

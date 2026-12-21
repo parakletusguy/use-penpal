@@ -27,7 +27,8 @@ function EmailActions() {
   );
 }
 
-export function SignInForm() {
+export function SignInForm({ pilot }: { pilot: boolean }) {
+  const destination = pilot && <input type="hidden" name="destination" value="pilot" />;
   const [state, submit, pending] = useActionState(signIn, null);
   const [codeError, setCodeError] = useState("");
   const messageId = useId();
@@ -35,6 +36,7 @@ export function SignInForm() {
   if (state?.step === "code") {
     return (
       <form key="code" className="form-stack" action={submit} onSubmit={() => setCodeError("")}>
+        {destination}
         <input name="email" type="hidden" value={state.email} />
         <p id={recipientId} className="sign-in-recipient">Signing in as <strong>{state.email}</strong></p>
         <label className="field">Verification code
@@ -44,7 +46,7 @@ export function SignInForm() {
             onChange={(event) => setCodeError(emailCodeHint(event.currentTarget.value))}
             onInvalid={(event) => setCodeError(emailCodeError(event.currentTarget.value))} />
         </label>
-        <p id={messageId} className={state.success && !codeError ? "notice success" : "notice warning"}
+        <p id={messageId} className={codeError || !state.tone ? "notice warning" : state.tone === "success" ? "notice success" : "notice"}
           role="status" aria-atomic="true">{codeError || state.message}</p>
         <details className="export-details">
           <summary>Can’t find the code?</summary>
@@ -68,8 +70,9 @@ export function SignInForm() {
 
   return (
     <form key="email" className="form-stack" action={submit}>
+      {destination}
       <label className="field">Email address
-        <input name="email" type="email" inputMode="email" autoComplete="email" required />
+        <input name="email" type="email" inputMode="email" autoComplete="email" aria-describedby="sign-in-guidance" required />
       </label>
       <p className={state ? "notice warning" : "sr-only"} role="status" aria-atomic="true">{state?.message}</p>
       <EmailActions />

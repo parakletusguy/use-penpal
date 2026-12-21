@@ -20,7 +20,9 @@ const matchLabel: Record<EvidenceHit["match"], string> = {
   keyword: "Keyword match", meaning: "Meaning match", both: "Keyword and meaning match",
 };
 
-export function EvidenceSearch({ projectId, meaningAvailable }: { projectId: string; meaningAvailable: boolean }) {
+export function EvidenceSearch({ projectId, meaningAvailable, synthesisAvailable }: {
+  projectId: string; meaningAvailable: boolean; synthesisAvailable: boolean;
+}) {
   const [query, setQuery] = useState("");
   const [includeMeaning, setIncludeMeaning] = useState(false);
   const [result, setResult] = useState<{ query: string; passages: EvidenceHit[]; coverage: MeaningCoverage } | null>(null);
@@ -89,7 +91,7 @@ export function EvidenceSearch({ projectId, meaningAvailable }: { projectId: str
           : "No matching passages"} for <strong>{result.query}</strong>
       </p>
       {!result.passages.length && <p>Try different keywords or attach text to a saved source.</p>}
-      {meaningAvailable && result.passages.length > 0 && <EvidenceSynthesis
+      {synthesisAvailable && result.passages.length > 0 && <EvidenceSynthesis
         key={JSON.stringify([result.query, result.passages.map(({ text_id, passage_no }) => [text_id, passage_no])])}
         projectId={projectId} query={result.query} passages={result.passages} />}
       <ul className="evidence-results">

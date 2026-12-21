@@ -16,7 +16,7 @@ const user = {
   created_at: "2026-01-01T00:00:00Z",
 };
 
-function assertCodeMessage(html, expected) {
+function assertCodeMessage(html, expected, address = email) {
   const input = html.match(/<input\b[^>]*\bname="code"[^>]*>/i)?.[0];
   const description = input?.match(/\baria-describedby="([^"]+)"/)?.[1];
   assert.ok(description, "The verification field identifies its instructions");
@@ -24,7 +24,7 @@ function assertCodeMessage(html, expected) {
   assert.ok(recipientId && messageId && recipientId !== messageId);
   const recipient = [...html.matchAll(/<p\b([^>]*)>Signing in as <strong>([^<]+)<\/strong><\/p>/gi)]
     .find(([, attributes]) => attributes.includes('id="' + recipientId + '"'));
-  assert.equal(recipient?.[2], email, "The code field identifies the selected inbox");
+  assert.equal(recipient?.[2], address, "The code field identifies the selected inbox");
   assert.match(html, /<summary>Can’t find the code\?<\/summary>/);
   assert.match(html, /Check that your inbox matches the address above/);
   const notice = [...html.matchAll(/<p\b([^>]*)>([^<]*)<\/p>/gi)]
@@ -47,6 +47,9 @@ function fixtureSession(expired = false) {
 
 test("an accepted email code opens the protected workspace and persists on reload", { timeout: 30_000 }, async (t) => {
   const project = "8ec7e4fc-520a-46eb-b427-2a218c5b5e3e";
+  const otpRequests = [];
+  const pilotReads = [];
+  let enrollment = null;
   let codeRequests = 0;
   let verificationAttempts = 0;
   let signOuts = 0;
@@ -74,6 +77,7 @@ test("an accepted email code opens the protected workspace and persists on reloa
       if (url.pathname === "/auth/v1/verify" && input.type === "email" && input.token_hash === "fixture-link") {
         return respond(200, fixtureSession(true));
       }
+      if (url.pathname === "/auth/v1/otp") otpRequests.push([input.email, input.create_user]);
       if (input.email !== email) return respond(400, { msg: "Unexpected fixture email" });
       if (url.pathname === "/auth/v1/otp") {
         if (url.searchParams.get("redirect_to") !== process.env.APP_URL + "/auth/callback") {
@@ -86,6 +90,13 @@ test("an accepted email code opens the protected workspace and persists on reloa
       return input.type === "email" && input.token === code
         ? respond(200, fixtureSession())
         : respond(403, { code: "otp_expired", msg: "Invalid code" });
+    }
+    if (url.pathname === "/rest/v1/rpc/read_research_pilot" && request.method === "POST") {
+      if (request.headers.authorization !== "Bearer fixture-writer") return respond(403, {});
+      let raw = "";
+      for await (const chunk of request) raw += chunk;
+      pilotReads.push(JSON.parse(raw).p_owner_id);
+      return respond(200, enrollment);
     }
     if (url.pathname === "/rest/v1/research_datasets" && request.method === "POST") {
       const chunks = [];
@@ -111,7 +122,8 @@ test("an accepted email code opens the protected workspace and persists on reloa
     respond(404, { msg: "Unknown fixture route" });
   });
 
-  const { request, submit, signOut } = await startEmailCodeSite(t, auth);
+  delete process.env.PENPAL_REGISTRATION_MODE;
+  const { request, submit, signOut, newClient } = await startEmailCodeSite(t, auth);
 
   assert.equal((await request("/app")).location, "/login");
   const login = await request("/login");
@@ -153,6 +165,7 @@ test("an accepted email code opens the protected workspace and persists on reloa
   page = await submit(page, { email, intent: "resend" });
   assertCodeMessage(page.html, "Check your inbox for a six-digit sign-in code.");
   assert.equal(codeRequests, 2);
+  assert.deepEqual(otpRequests.slice(-2), [[email, true], [email, true]]);
   const accepted = await submit(page, { email, intent: "verify", code });
   assert.equal(accepted.status, 303);
   assert.equal(accepted.location, "/app");
@@ -269,6 +282,83 @@ test("an accepted email code opens the protected workspace and persists on reloa
   assert.equal((await request("/api/projects/" + project + "/datasets")).status, 401);
   assert.equal(signOuts, 1);
   assert.equal(refreshes, 0, "A fresh session does not require renewal");
+
+  await t.test("existing accounts can follow pilot links without exposing registration or granting an invitation", async () => {
+    const original = process.env;
+    try {
+      process.env = { ...original, PENPAL_REGISTRATION_MODE: "existing-only",
+        SUPABASE_SECRET_KEY: "fixture-writer", PENPAL_PILOT_ENABLED: "1" };
+      const pilot = "/app/settings/pilot";
+      const path = "/login?destination=pilot";
+      const client = newClient();
+      assert.equal((await client.request(pilot)).location, path);
+      const login = await client.request(path);
+      assert.match(login.html, /email address on your TRCA pilot invitation/);
+      assert.match(login.html, /limited to existing PenPal accounts/);
+      assert.match(login.html, /aria-describedby="sign-in-guidance"/);
+      const proceed = (page, fields) => {
+        assert.match(page.html, /<input\b[^>]*name="destination"[^>]*value="pilot"/);
+        return client.submit(page, { destination: "pilot", email, ...fields }, { path });
+      };
+      const unknown = "unknown@example.test";
+      const neutral = "If this address has a PenPal account, check your inbox for a six-digit code.";
+      const before = otpRequests.length;
+      const unknownStep = await proceed(login, { email: unknown, shouldCreateUser: "true" });
+      assertCodeMessage(unknownStep.html, neutral, unknown);
+      assert.doesNotMatch(unknownStep.html, /Unexpected fixture email|couldn’t send a sign-in code/);
+      assert.equal((await client.request(pilot)).location, path);
+      const changed = await proceed(unknownStep, { email: unknown, intent: "change-email" });
+      const sent = await proceed(changed, {});
+      assertCodeMessage(sent.html, neutral);
+      const resent = await proceed(sent, { intent: "resend" });
+      assertCodeMessage(resent.html, neutral);
+      const resumed = await proceed(await client.request(path), { intent: "use-code" });
+      assertCodeMessage(resumed.html, "Enter the six-digit code from your latest PenPal email.");
+      assert.deepEqual(otpRequests.slice(before), [[unknown, false], [email, false], [email, false]]);
+      const accepted = await proceed(resumed, { intent: "verify", code });
+      assert.equal(accepted.location, pilot);
+      assert.equal((await client.request(path)).location, pilot);
+      assert.equal((await client.request("/login?destination=https://example.test")).location, "/app");
+      const notInvited = await client.request(pilot);
+      assert.match(notInvited.html, /available by invitation/);
+      assert.match(notInvited.html, /href="\/app">Your projects/);
+      assert.doesNotMatch(notInvited.html, />Join pilot</);
+      enrollment = { cohort: "trca-january", status: "invited", consentedAt: null, rating: null, canRate: false,
+        opensAt: "2027-01-01T00:00:00Z", closesAt: "2027-02-01T00:00:00Z" };
+      const invited = await client.request(pilot);
+      assert.match(invited.html, /name="consent"/);
+      assert.match(invited.html, />Join pilot</);
+      process.env.PENPAL_PILOT_ENABLED = "0";
+      enrollment = { ...enrollment, status: "participating", consentedAt: "2027-01-02T00:00:00Z" };
+      const paused = await client.request(pilot);
+      assert.match(paused.html, />Withdraw from pilot</);
+      assert.doesNotMatch(paused.html, />Join pilot</);
+      assert.deepEqual(pilotReads, [user.id, user.id, user.id]);
+    } finally {
+      process.env = original;
+      enrollment = null;
+    }
+  });
+
+  await t.test("invalid registration settings block sending but preserve existing codes and safe redirects", async () => {
+    const original = process.env;
+    try {
+      process.env = { ...original, PENPAL_REGISTRATION_MODE: "closed-by-typo" };
+      const client = newClient();
+      const before = otpRequests.length;
+      const login = await client.request("/login");
+      const blocked = await client.submit(login, { email });
+      assert.match(blocked.html, /New codes are temporarily unavailable/);
+      const resumed = await client.submit(blocked, { email, intent: "use-code" });
+      const resend = await client.submit(resumed, { email, intent: "resend" });
+      assertCodeMessage(resend.html, "New codes are temporarily unavailable");
+      assert.equal(otpRequests.length, before);
+      const signedIn = await client.submit(resend, { email, intent: "verify", code, destination: "//example.test" });
+      assert.equal(signedIn.location, "/app");
+    } finally {
+      process.env = original;
+    }
+  });
 
   const callback = "/auth/callback?token_hash=fixture-link&type=email";
   await t.test("the compatibility callback and renewed session stay private across reloads", async () => {

@@ -142,3 +142,4 @@ compose exec -T db sh -eu -c '
 '
 apply_sql tests/fixtures/supabase-auth/verify-deletion.sql penpal_restore
 apply_sql tests/fixtures/supabase-auth/verify-restore.sql penpal_restore
+compose exec -T db sh < tests/fixtures/supabase-auth/verify-provider-budget.sh

@@ -9,9 +9,23 @@ begin
       'penpal_internal.etta_monitor_windows'::regclass) and not relrowsecurity)
   then raise exception 'Service monitor permissions failed'; end if;
 
-  -- Two malformed claims and a valid claim all reported totals without a breakdown.
+  -- Reconcile the paid holds after the researcher has been deleted in this disposable fixture.
+  if (select count(*) from penpal_internal.etta_provider_holds where project='ci-model') <> 5
+    or (select count(*) from penpal_internal.etta_provider_holds where project='ci-model'
+        and outcome='reported' and actual_micros is null) <> 3
+    or (select count(*) from penpal_internal.etta_provider_holds where project='ci-model'
+        and outcome='reported' and actual_micros=30) <> 2
+    or (select sum(used_micros) from penpal_internal.etta_provider_months where project='ci-model')
+        is distinct from (select sum(coalesce(actual_micros,hold_micros))
+          from penpal_internal.etta_provider_holds where project='ci-model')
+    or exists (select from penpal_internal.etta_provider_months where project='ci-model'
+        and alerted_micros <> array[1]::bigint[])
+  then raise exception 'Monthly provider budget differs from dispatched fixture traffic'; end if;
+
+  -- Two blocked requests failed before dispatch. Two malformed claims and a valid
+  -- claim all reported totals without a breakdown.
   -- Both successful writing requests supplied a breakdown. Replays and local limits are excluded.
-  if (select sum(amount) from penpal_internal.etta_monitor_windows where service='model' and metric='errors') is distinct from 2
+  if (select sum(amount) from penpal_internal.etta_monitor_windows where service='model' and metric='errors') is distinct from 4
     or (select sum(amount) from penpal_internal.etta_monitor_windows where metric='estimated_usd') is distinct from 0.00006
     or (select sum(amount) from penpal_internal.etta_monitor_windows where metric='unpriced') is distinct from 3
     or not exists (select from penpal_internal.etta_monitor_windows where service='openalex' and metric='errors')

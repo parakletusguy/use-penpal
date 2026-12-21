@@ -55,7 +55,7 @@ export function scopedModelGuard(task: ModelTask, reserve: ModelUsageGuard, obse
         scope.signal.throwIfAborted();
         run.state = "unconfirmed";
         const result = await execute((usage, breakdown) => {
-          report(usage);
+          report(usage, breakdown);
           run.state = usage.outcome;
           run.tokens = usage.units;
           if (usage.outcome === "reported") {

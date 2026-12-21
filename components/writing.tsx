@@ -134,13 +134,13 @@ function DraftNotice({ message }: { message: string }) {
 }
 
 export function Writing({ id, ownerId, title, document, version, initialCitationStyle = defaultCitationStyle, citationOptions, auditSources,
-  profileTopic, profileReviews, requestedSection, requestedParagraph, requestedAudit, suggestionsAvailable, abstractSourceIds }: {
+  profileTopic, profileReviews, requestedSection, requestedParagraph, requestedAudit, suggestionsAvailable, claimsAvailable, abstractSourceIds }: {
   id: string; ownerId: string; title: string; document: Draft; version: number;
   profileTopic: string; profileReviews: string[]; requestedSection?: string; requestedParagraph?: { paragraph: number; version: number }; requestedAudit: boolean;
   initialCitationStyle?: CitationStyle;
   citationOptions: Record<CitationStyle, CitationOption[]>;
   auditSources: AuditSource[];
-  suggestionsAvailable: boolean;
+  suggestionsAvailable: boolean; claimsAvailable: boolean;
   abstractSourceIds: string[];
 }) {
   const [status, setStatus] = useState<SaveState>("saved");
@@ -752,7 +752,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
           setDraftNotice("Suggestion rejected.");
           setWritingReview(null);
         }} />}
-      {claimCheck && <ClaimCheck projectId={id} selected={claimCheck.selection} citations={citations} sources={auditSources} abstractSourceIds={abstractSourceIds}
+      {claimCheck && <ClaimCheck projectId={id} claimsAvailable={claimsAvailable} selected={claimCheck.selection} citations={citations} sources={auditSources} abstractSourceIds={abstractSourceIds}
         currentVersion={savedRevision} onClose={() => setClaimCheck(null)} />}
       {auditDraft && <CitationAudit projectId={id} draft={auditDraft} sources={auditSources} saved={status === "saved"}
         onJump={jumpToCitation} onClose={() => setAuditDraft(null)} />}

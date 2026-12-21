@@ -1,13 +1,15 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { PilotParticipation } from "@/components/pilot-participation";
 import { AppHeader } from "@/components/shell";
 import { pilotEnabled, readPilotEnrollment } from "@/lib/pilot";
-import { requireSession } from "@/lib/supabase";
+import { getSession } from "@/lib/supabase";
 
 export const metadata = { title: "TRCA pilot" };
 
 export default async function PilotSettings() {
-  const session = await requireSession();
+  const session = await getSession();
+  if (!session) redirect("/login?destination=pilot");
   const enrollment = await readPilotEnrollment(session.id).catch(() => undefined);
   return <>
     <AppHeader email={session.email} />
@@ -18,7 +20,9 @@ export default async function PilotSettings() {
       </header>
       {enrollment ? <PilotParticipation enrollment={enrollment} enabled={pilotEnabled()} />
         : <p className="notice" role="status">{enrollment === null
-          ? "Pilot participation is available by invitation." : "Pilot settings are temporarily unavailable."}</p>}
+          ? <>Pilot participation is available by invitation. Check that you signed in with the invited email address.{" "}
+            <Link href="/app">Your projects</Link></>
+          : "Pilot settings are temporarily unavailable."}</p>}
     </main>
   </>;
 }

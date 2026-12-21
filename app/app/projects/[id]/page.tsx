@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { ArrowRight, Bookmark, FileText, Search } from "lucide-react";
 import { AppHeader, WorkspaceNav, type WorkspaceView } from "@/components/shell";
 import { Literature } from "@/components/literature";
+import { enabledModelTask } from "@/lib/account-usage";
 import { Writing } from "@/components/writing";
 import { ResearchProfileForm } from "@/components/research-profile";
 import { ProjectNotes } from "@/components/project-notes";
@@ -102,7 +103,8 @@ export default async function Workspace({ params, searchParams }: Props) {
             <Literature key={[id, selected?.id, search.text, search.passage].join(":")} projectId={id}
               title={project.title} initialSources={selected && !listed ? [...sources, selected] : sources}
               initialSource={selected} initialPassage={initialPassage}
-              meaningAvailable={Boolean(process.env.OPENAI_API_KEY)} />
+              meaningAvailable={enabledModelTask("evidence-search")} synthesisAvailable={enabledModelTask("synthesis")}
+              matrixAvailable={enabledModelTask("matrix-extraction")} />
           </>
             : view === "profile" && manuscript ? <ResearchProfileForm key={id} projectId={id}
               initial={profile} initialReviews={reviews} initialGuides={guides} outline={outlineOf(manuscript)} />
@@ -112,7 +114,7 @@ export default async function Workspace({ params, searchParams }: Props) {
               requestedSection={typeof search.section === "string" ? search.section.slice(0, 72) : undefined}
               requestedParagraph={requestedParagraph}
               requestedAudit={search.review === "citations"}
-              suggestionsAvailable={Boolean(process.env.OPENAI_API_KEY)}
+              suggestionsAvailable={enabledModelTask("writing-suggestion")} claimsAvailable={enabledModelTask("claim-check")}
               abstractSourceIds={sources.filter(({ abstract }) => Boolean(abstract?.trim())).map(({ id }) => id)}
               citationOptions={citationCatalog(sources)} auditSources={sources.map(toAuditSource)} />
             : view === "search" ? <ProjectSearchPanel key={id} projectId={id} />
