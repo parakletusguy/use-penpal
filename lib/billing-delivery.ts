@@ -38,7 +38,7 @@ export function billingProviderKey({ provider, merchant, mode }: BillingScope) {
 export type BillingAdapter = BillingScope & {
   verify: (raw: Uint8Array, headers: Headers) => Promise<{
     merchant: string; mode: BillingScope["mode"]; event: unknown;
-  } | null>;
+  } | { merchant: string; mode: BillingScope["mode"]; ignored: true } | null>;
 };
 
 function ledgerArgs(provider: string, event: z.infer<typeof eventSchema>) {
@@ -61,6 +61,7 @@ export async function ingestBillingDelivery(raw: Uint8Array, headers: Headers, a
   if (!raw.byteLength) return "invalid";
   const verified = await adapter.verify(raw, headers);
   if (!verified || verified.merchant !== merchant || verified.mode !== mode) return "unverified";
+  if ("ignored" in verified) return "ignored";
   const parsed = eventSchema.safeParse(verified.event);
   if (!parsed.success) return "invalid";
   const event = parsed.data;

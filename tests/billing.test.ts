@@ -46,7 +46,7 @@ test("billing events reconcile duplicates and refunds without granting unpaid ac
   ])).rows[0].outcome;
   const snapshot = async (at = days(0)) => (await db.query<{ status: { plan: string; expiresAt: string | null } }>(
     "select penpal_internal.research_model_usage($1,$2) as status", [owner,at])).rows[0].status;
-  type Payment = { id: string; amountMinor: number; refundedMinor: number };
+  type Payment = { id: string; amountMinor: number; refundedMinor: number; isTest: boolean };
   const billing = async (account = owner) => (await db.query<{
     view: { accessUntil: string | null; renewalFailed: boolean; cancellationAt: string | null; payments: Payment[] } | null;
   }>("select public.read_research_billing($1) as view",[account])).rows[0].view;
@@ -56,11 +56,14 @@ test("billing events reconcile duplicates and refunds without granting unpaid ac
   await db.exec("set role authenticated");
   await assert.rejects(() => event({ key:"early", kind:"failed", when:days(-3) }), /permission denied/);
   await assert.rejects(() => billing(owner), /permission denied/);
+  await assert.rejects(() => receipt(owner,other), /permission denied/);
   await assert.rejects(() => db.query("select * from public.research_billing_events"), /permission denied/);
   await db.exec("set role service_role");
   assert.equal(await event({ key:"early", kind:"failed", when:days(-3) }), "unbound");
-  await db.query(`insert into public.research_billing_subscriptions(owner_id,provider,external_key,currency,amount_minor)
-    values ($1,$2,$3,'NGN',$5),($4,$2,'subscription-b','NGN',$5)`, [owner,provider,subscription,other,price]);
+  assert.equal(await billing(),null);
+  await db.query(`insert into public.research_billing_subscriptions(owner_id,provider,external_key,currency,amount_minor,created_at)
+    values ($1,$2,$3,'NGN',$5,$6),($4,$2,'subscription-b','NGN',$5,$6)`, [owner,provider,subscription,other,price,days(-4)]);
+  assert.deepEqual(await billing(),{ accessUntil:null,renewalFailed:false,cancellationAt:null,payments:[] });
   assert.equal((await snapshot()).plan,"cohort");
   const failed: Event = { key:"failure", kind:"failed", when:days(-3) };
   assert.equal(await event(failed),"recorded");
@@ -103,6 +106,55 @@ test("billing events reconcile duplicates and refunds without granting unpaid ac
   assert.equal(await event({ key:"old-resume",kind:"resume",when:days(-1.1) }),"recorded");
   assert.equal(Date.parse((await billing())!.accessUntil!),Date.parse(days(1)));
   assert.equal((await snapshot(days(2))).plan,"cohort");
+
+  await t.test("billing follows the paid subscription across abandoned checkouts and replacement refunds", async () => {
+    const original = (await billing())!;
+    assert.equal(original.renewalFailed,true);
+    assert.equal(Date.parse(original.cancellationAt!),Date.parse(days(1)));
+    const checkout = "new-checkout";
+    await db.exec("begin");
+    try {
+      await db.query(`insert into public.research_billing_subscriptions(owner_id,provider,external_key,currency,amount_minor)
+        values ($1,$2,$3,'NGN',$4)`, [owner,provider,checkout,price]);
+      assert.deepEqual(await billing(),original);
+      assert.equal(await event({ subscription:checkout,key:"declined",kind:"failed",when:days(-0.8) }),"recorded");
+      assert.deepEqual(await billing(),original);
+
+      const replacement = { ...paid,subscription:checkout,key:"replacement",payment:"replacement-payment",
+        when:days(-0.7),start:days(-0.7),end:days(7) };
+      assert.equal(await event(replacement),"recorded");
+      const active = (await billing())!;
+      assert.equal(active.renewalFailed,false);
+      assert.equal(active.cancellationAt,null);
+      assert.equal(Date.parse(active.accessUntil!),Date.parse(days(7)));
+      assert.equal(active.payments.length,original.payments.length+1);
+
+      // At equal access ends the more recent event breaks the tie until its payment is fully refunded.
+      assert.equal(await event({ subscription:checkout,key:"replacement-cancel",kind:"cancel",
+        when:days(-0.6),cancel:days(1) }),"recorded");
+      assert.equal((await billing())?.renewalFailed,false);
+      assert.equal(await event({ ...refund,subscription:checkout,key:"replacement-refund",
+        payment:replacement.payment,amount:price,when:days(-0.5) }),"recorded");
+      const restored = (await billing())!;
+      assert.deepEqual(restored,{ ...original,payments:restored.payments });
+      assert.equal(restored.payments.length,active.payments.length);
+      assert.equal(restored.payments.find(p => p.id !== firstReceipt.id)?.refundedMinor,price);
+      assert.equal((await billing(other))?.payments.length,0);
+
+      // After expiry, a later empty checkout must not mask the last meaningful signal either.
+      assert.equal(await event({ key:"ended",kind:"cancel",when:days(-0.4),cancel:days(-0.1) }),"recorded");
+      const ended = (await billing())!;
+      assert.equal(ended.accessUntil,null);
+      assert.equal(ended.renewalFailed,true);
+      assert.equal(Date.parse(ended.cancellationAt!),Date.parse(days(-0.1)));
+      await db.query(`insert into public.research_billing_subscriptions(owner_id,provider,external_key,currency,amount_minor)
+        values ($1,$2,'pending-checkout','NGN',$3)`, [owner,provider,price]);
+      assert.deepEqual(await billing(),ended);
+    } finally {
+      await db.exec("rollback");
+    }
+  });
+
   assert.equal(await event({ key:"resume",kind:"resume",when:days(-0.9) }),"recorded");
   assert.equal(Date.parse((await billing())!.accessUntil!),Date.parse(days(3)));
 
@@ -167,9 +219,9 @@ test("billing events reconcile duplicates and refunds without granting unpaid ac
   assert.equal(writes,0);
   // A legacy provider-only binding cannot prove the merchant or the environment.
   assert.equal(await deliver(charge),"unbound");
-  const bind = async (account: string, scope: BillingScope) => db.query(
+  const bind = async (account: string, scope: BillingScope, externalKey = charge.subscriptionKey) => db.query(
     `insert into public.research_billing_subscriptions(owner_id,provider,external_key,currency,amount_minor)
-      values ($1,$2,$3,$4,$5)`, [account,billingProviderKey(scope),charge.subscriptionKey,charge.currency,price]);
+      values ($1,$2,$3,$4,$5)`, [account,billingProviderKey(scope),externalKey,charge.currency,price]);
   await bind(other,adapter);
   const live: BillingAdapter = { ...adapter, mode:"live" };
   assert.equal(await deliver(charge,{},live),"unbound");
@@ -212,4 +264,37 @@ test("billing events reconcile duplicates and refunds without granting unpaid ac
   assert.equal((await snapshot()).plan,"cohort");
   assert.deepEqual(await receipt(owner,firstReceipt.id),{ ...firstReceipt, refundedMinor:price });
   assert.equal(await receipt(other,firstReceipt.id),null);
+
+  await t.test("only trial bindings label their own receipts, history and account export as test payments", async () => {
+    const paystack: BillingAdapter = { ...adapter,provider:"paystack",merchant:"123456" };
+    const reference = "pp-" + "abcd1234".repeat(4);
+    const trialKey = "PLN_Trial7." + reference;
+    const examples = [trialKey, "PLN_Trial7X" + reference, trialKey + "0", "PLN_Trial7.pp-" + "A".repeat(32)];
+    const previous = (await billing())!.payments;
+    assert.ok(previous.every(p => p.isTest === false));
+    const otherHistory = await billing(other);
+    for (const [index,key] of examples.entries()) {
+      await bind(owner,paystack,key);
+      assert.equal(await deliver({ ...charge,subscriptionKey:key,eventKey:"trial-" + index,
+        paymentKey:"trial-payment-" + index,occurredAt:days(-0.3+index/100) },{},paystack),"recorded");
+      const payment = (await billing())!.payments[0];
+      assert.equal(payment.isTest,key === trialKey);
+      assert.deepEqual(await receipt(owner,payment.id),payment);
+      assert.equal(await receipt(other,payment.id),null);
+    }
+    assert.equal(await deliver({ ...reversal,subscriptionKey:trialKey,eventKey:"trial-refund",
+      paymentKey:"trial-payment-0",occurredAt:days(-0.1) },{},paystack),"recorded");
+    const history = (await billing())!;
+    const marked = history.payments.filter(p => p.isTest);
+    assert.equal(marked.length,1);
+    assert.equal(marked[0].refundedMinor,price);
+    assert.deepEqual(await receipt(owner,marked[0].id),marked[0]);
+    assert.deepEqual(history.payments.slice(examples.length),previous);
+    assert.deepEqual(await billing(other),otherHistory);
+    const exported = (await db.query<{ billing: unknown }>(
+      "select public.read_research_privacy_snapshot($1,null)#>'{data,account,privacy,billing}' as billing",
+      [owner])).rows[0].billing;
+    assert.deepEqual(exported,history);
+    assert.doesNotMatch(JSON.stringify(exported),/PLN_Trial7|trial-payment-/);
+  });
 });

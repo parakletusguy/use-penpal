@@ -3,6 +3,7 @@ import { AppHeader } from "@/components/shell";
 import { availableTokens, dailyModelAttempts, modelPauseSeconds, usageWarningRatio } from "@/lib/etta-allowance";
 import { readAccountUsage } from "@/lib/account-usage";
 import { hasBillingSubscription } from "@/lib/billing";
+import { testSettings } from "@/lib/paystack";
 import { discoveryAttemptLimit } from "@/lib/discovery-search";
 import { pilotEnabled, readPilotEnrollment } from "@/lib/pilot";
 import { requireSession } from "@/lib/supabase";
@@ -47,6 +48,7 @@ function RequestCount({ used, limit, model = false }: { used: number; limit: num
 
 export default async function AccountSettings() {
   const session = await requireSession();
+  const sandbox = testSettings(process.env);
   const [usage, pilot, hasBilling] = await Promise.all([
     readAccountUsage(session.id).catch(() => null),
     readPilotEnrollment(session.id).catch(() => null),
@@ -60,7 +62,7 @@ export default async function AccountSettings() {
         <div><h1>Plan and usage</h1><p>{session.email}</p></div>
         <div className="heading-actions">
           <Link className="button secondary" href="/app/settings/privacy">Data and privacy</Link>
-          {hasBilling && <Link className="button secondary" href="/app/settings/billing">Billing</Link>}
+          {(hasBilling || (sandbox?.canStart && sandbox.owner === session.id && !pilot)) && <Link className="button secondary" href="/app/settings/billing">Billing</Link>}
           {pilot && (pilotEnabled() || pilot.consentedAt) && <Link className="button secondary" href="/app/settings/pilot">TRCA pilot</Link>}
           <Link className="button secondary" href="/app">Your projects</Link>
         </div>

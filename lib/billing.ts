@@ -4,7 +4,7 @@ import { writer } from "@/lib/supabase";
 import { readBoundedUpload } from "@/lib/bounded-upload";
 import { ingestBillingDelivery, type BillingAdapter } from "./billing-delivery.ts";
 
-// No public handler is registered until the payment provider and checkout binding are approved.
+// Keep the original bytes intact for the adapter's signature check.
 export async function receiveBillingDelivery(request: Request, adapter: BillingAdapter) {
   const raw = await readBoundedUpload(request, 256 * 1024);
   if (!raw) return "invalid";
@@ -18,6 +18,7 @@ export async function receiveBillingDelivery(request: Request, adapter: BillingA
 const stamp = z.iso.datetime({ offset: true });
 const payment = z.object({
   id: z.uuid(),
+  isTest: z.boolean().optional(),
   paidAt: stamp,
   currency: z.string().regex(/^[A-Z]{3}$/),
   amountMinor: z.number().int().positive(),

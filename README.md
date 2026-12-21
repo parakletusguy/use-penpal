@@ -88,13 +88,35 @@ The export preview includes a downloadable readiness checklist for the selected 
 
 Open **Review manuscript → Journal match** to search DOAJ, OpenAlex, and Crossref using the displayed topic keywords. PenPal uses the saved project title, topic, and abstract locally to refine topical relevance. Journal records distinguish sourced policies from examples of previously published work, show unavailable evidence, and include a checklist with current author-instruction links where available. The no-author-fees filter requires explicit no-APC and no-other-charges records. Journal discovery shares the daily discovery limit, and IJSDS relationship disclosure is added after ranking.
 
-The gear menu opens **Plan and usage**. The pilot defaults to free access. An active, time-limited TRCA grant increases Etta’s model budget until its UTC expiry, when the free limits resume. The initial operational limits are 300,000 tokens per UTC day and 2,000,000 per UTC month on free access, and 600,000 per day and 5,000,000 per month for a TRCA cohort grant. These are pilot limits. Checkout is unavailable.
+The gear menu opens **Plan and usage**. The pilot defaults to free access. An active, time-limited TRCA grant increases Etta’s model budget until its UTC expiry, when the free limits resume. The initial operational limits are 300,000 tokens per UTC day and 2,000,000 per UTC month on free access, and 600,000 per day and 5,000,000 per month for a TRCA cohort grant. These are pilot limits. Pilot participants have no checkout.
 
 The account totals show reported tokens, active estimates, and estimates awaiting confirmation. All five model-assisted workflows reserve against the same account budget before provider access. Provider-reported usage replaces the estimate, including when a response cannot be used. Explicit request rejections release the estimate. An interrupted request with unconfirmed usage counts against the relevant UTC periods. The service records failed settlement attempts by reservation ID for reconciliation. Discovery retains its separate daily attempt limit.
 
-The billing ledger accepts normalized events from a trusted server. A future provider adapter must verify the original webhook signature and bind the provider subscription to the signed-in account and approved price before calling `record_research_billing_event`. The ledger checks the currency and amount, distinguishes duplicate delivery from a conflicting replay, and applies paid periods, failures, cancellations, resumption, and cumulative verified refunds. A full refund removes that payment’s access. The quota check falls back to the active account grant or free access when paid coverage ends.
+The billing ledger accepts normalized events from a trusted server. The Paystack test adapter verifies the raw signature and binds the subscription to the signed-in tester, merchant and configured test price before calling `record_research_billing_event`. The ledger checks the currency and amount, distinguishes duplicate delivery from a conflicting replay, and applies paid periods, failures, cancellations, resumption, and cumulative verified refunds. A full refund removes that payment’s access. The quota check falls back to the active account grant or free access when paid coverage ends.
 
-Accounts with billing records can open **Plan and usage → Billing** to see the paid-through date and download owner-scoped payment records. Account exports include the same billing summary. Hosted checkout, signed webhooks, provider-driven cancellation, refunds, and retention rules require an approved payment provider and sandbox verification before release.
+Accounts with billing records can open **Plan and usage → Billing** to see the paid-through date and download owner-scoped payment records. Account exports include the same billing summary. Hosted acceptance remains open. The draft supports one monthly NGN test plan. Owner-initiated plan changes, production payments and live keys are outside this adapter.
+
+### Paystack test mode
+
+Use a dedicated sandbox merchant and a disposable tester who has no TRCA invitation. New checkouts remain disabled by default. The server accepts matched loopback origins for local tests or a protected PenPal academic benchmark URL with its isolated Supabase project. Use the canonical browser origin as `APP_URL`. Configure only server variables. Do not commit secrets or log provider payloads.
+
+| Server setting | Test value |
+| --- | --- |
+| `PENPAL_PAYSTACK_TEST_OWNER_ID` | Auth UUID of the designated synthetic test account |
+| `PENPAL_PAYSTACK_TEST_INTEGRATION_ID` | Numeric integration ID of the isolated merchant |
+| `PENPAL_PAYSTACK_TEST_PLAN` | Monthly NGN plan code from the test dashboard |
+| `PENPAL_PAYSTACK_TEST_AMOUNT_KOBO` | Approved positive integer amount in kobo, matching that plan |
+| `PENPAL_PAYSTACK_TEST_SECRET` | Paystack test secret key beginning with `sk_test_` |
+| `PENPAL_PAYSTACK_TEST_WEBHOOK_SECRET` | Test signing secret including the `whsec_` prefix |
+| `PENPAL_PAYSTACK_TEST_CHECKOUT` | Use a fresh random version 4 UUID for one supervised test purchase with pilot enrollment disabled. Unset to pause checkout |
+
+Apply the migrations to the isolated test environment before exercising subscription state. Configure delivery to `POST /api/billing/paystack`. A protected preview may prevent provider delivery. Confirm a route-specific ingress arrangement with the deployment owner before testing. Preserve protection for all other routes and keep preview bypass credentials out of URLs. The [Paystack webhook signature](https://paystack.com/docs/payments/webhooks/) needs the original body and a timestamp within five minutes. The legacy unsigned-time header alone is insufficient. Leave the receiver configured for refunds and renewals when pausing new checkouts.
+
+A test purchase uses one merchant reference across tabs. Only one redirect can pass the unique ledger binding. If an attempt is abandoned, confirm its final state in the test dashboard before issuing a new test UUID. Never reuse an account ID for this value. Keep the existing merchant, plan and price while processing renewals or refunds.
+
+The designated account can select **Billing** in **Plan and usage**. Initialization uses [Paystack Checkout](https://paystack.com/docs/api/transaction/) with a synthetic customer address per checkout. Transaction verification and signed webhooks determine access. The return URL has no entitlement effect. Check renewal periods against [Paystack invoices](https://paystack.com/docs/payments/subscriptions/). Test cancellation from the test dashboard. Confirm [processed refunds](https://paystack.com/docs/api/refund/) agree with all pages of a transaction's refund history, including partial and reordered deliveries. Use test cards only. Confirm delivery, failed payments, duplicate handling, quota changes, receipt ownership, account export and retention with the sandbox before considering paid release.
+
+For local simulation run `npm test`, `npm run build` and `node --test tests/paystack.integration.mjs`. The compiled test uses loopback Auth, a simulated database writer and intercepted provider calls.
 
 Open **Plan and usage → Data and privacy** to prepare a ZIP for one project or your account. The archive contains versioned JSON records, including archived and trashed projects that are still stored, along with original manuscript imports and datasets. The manifest maps each file’s original name to its archive path and SHA-256 hash. Attached source text appears in the JSON. The interactive export rejects requests when the records or original files exceed 32 MiB. If a full account export exceeds that limit, prepare project exports individually.
 
