@@ -89,7 +89,7 @@ async function runExport(request: Request, { params }: Context, settings: Export
     });
     return new Response(formatExportWarnings(manuscript), {
       headers: {
-        ...headers, "Content-Type": "text/plain; charset=utf-8",
+        ...downloadHeaders, "Content-Type": "text/plain; charset=utf-8",
         "Content-Disposition": disposition(exportFilename(manuscript.filename, "warnings"), "penpal-export-warnings.txt"),
       },
     });

@@ -5,7 +5,7 @@ import Link from "next/link";
 import { Download } from "lucide-react";
 import { Modal } from "@/components/primitives";
 import { requestJson } from "@/lib/api-client";
-import { defaultExportSettings, exportFilename, exportPageSizes, type ExportFormat } from "@/lib/export-settings";
+import { defaultExportSettings, exportFailure, exportFilename, exportPageSizes, matchesExport, type ExportFormat } from "@/lib/export-settings";
 import type { ManuscriptExportPreview } from "@/lib/manuscript-export";
 import { citationStyleLabels, projectPath } from "@/lib/workflow";
 
@@ -39,15 +39,21 @@ export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClo
 
   useEffect(() => {
     const controller = new AbortController();
+    const deadline = AbortSignal.timeout(15_000);
     void requestJson<ManuscriptExportPreview>(path, {
-      method: "POST", body: settingsBody, headers: jsonHeaders,
-      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
-    }).then((data) => { if (!controller.signal.aborted) setPreview(data); })
+      method: "POST", body: settingsBody, headers: jsonHeaders, redirect: "error",
+      signal: AbortSignal.any([controller.signal, deadline]),
+    }).then((data) => {
+      if (controller.signal.aborted) return;
+      deadline.throwIfAborted();
+      if (data.version !== version) throw new Error("The saved revision did not match. Refresh the preview.");
+      setPreview(data);
+    })
       .catch((failure: unknown) => {
-        if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "The export could not be previewed.");
+        if (!controller.signal.aborted) setError(exportFailure(failure, "preview", deadline.aborted));
       });
     return () => controller.abort();
-  }, [path, refresh, settingsBody]);
+  }, [path, refresh, settingsBody, version]);
 
   useEffect(() => {
     const trigger = failedDownload.current;
@@ -70,19 +76,29 @@ export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClo
     setBusy(format);
     setError("");
     setNotice("");
+    const deadline = AbortSignal.timeout(30_000);
+    function invalidate() {
+      failedDownload.current = trigger;
+      setChanged(true);
+      setConfirmed(false);
+    }
     try {
       const approval = verified && format !== "warnings" ? "&ready=1" : "";
       const response = await fetch(path + "&format=" + format + "&preview=" + preview.fingerprint + approval,
-        { method: "POST", body: settingsBody, headers: jsonHeaders, signal: AbortSignal.timeout(30_000) });
+        { method: "POST", body: settingsBody, headers: jsonHeaders, signal: deadline, redirect: "error" });
       if (!response.ok) {
         const failure: { error?: string } | null = await response.json().catch(() => null);
-        if (response.status === 409) {
-          failedDownload.current = trigger;
-          setChanged(true);
-        }
+        if (response.status === 409 || response.status === 422) invalidate();
         throw new Error(failure?.error ?? "The download could not be prepared.");
       }
-      const file = URL.createObjectURL(await response.blob());
+      if (!matchesExport(response, format, preview.version, Boolean(approval))) {
+        invalidate();
+        throw new Error("The file did not match your preview. Refresh the preview before downloading.");
+      }
+      const body = await response.blob();
+      deadline.throwIfAborted();
+      if (!body.size) throw new Error("The file was empty. Try the download again.");
+      const file = URL.createObjectURL(body);
       const link = document.createElement("a");
       link.href = file;
       link.download = exportFilename(preview.filename, format);
@@ -92,7 +108,7 @@ export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClo
       window.setTimeout(() => URL.revokeObjectURL(file), 60_000);
       setNotice(downloadNames[format] + " download started.");
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "The download could not be prepared.");
+      setError(exportFailure(failure, "download", deadline.aborted));
     } finally {
       setBusy(undefined);
     }
