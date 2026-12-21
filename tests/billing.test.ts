@@ -2,10 +2,19 @@ import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import test from "node:test";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { ingestBillingDelivery, type BillingAdapter } from "../lib/billing-delivery.ts";
+import { billingProviderKey, ingestBillingDelivery, type BillingAdapter, type BillingScope } from "../lib/billing-delivery.ts";
 import { PGlite } from "@electric-sql/pglite";
 import { vector } from "@electric-sql/pglite-pgvector";
 import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
+
+test("subscription binding uses stable provider, merchant and environment keys", () => {
+  const scope: BillingScope = { provider:"sandbox-fixture", merchant:"test-merchant", mode:"sandbox" };
+  // Changing the key format would orphan existing subscriptions.
+  assert.equal(billingProviderKey(scope),"b1-1cfd3cb801beb6eded9b9d0a35b61fb0b267");
+  assert.throws(() => billingProviderKey({ ...scope, merchant:" " }), /configuration/);
+  assert.throws(() => billingProviderKey({ ...scope, provider:"!" }), /configuration/);
+  assert.throws(() => billingProviderKey({ ...scope, mode:"unknown" } as unknown as BillingScope), /configuration/);
+});
 
 test("billing events reconcile duplicates and refunds without granting unpaid access or sharing receipts", async (t) => {
   const db = new PGlite({ extensions: { vector, pg_trgm } });
@@ -75,6 +84,15 @@ test("billing events reconcile duplicates and refunds without granting unpaid ac
   assert.equal(await receipt(other,firstReceipt.id),null);
   assert.equal((await receipt(owner,firstReceipt.id))?.amountMinor,price);
 
+  // A failed renewal does not end the paid period early or extend it by a grace period.
+  const renewal = { key:"retry-needed", kind:"failed", when:days(-1.8) };
+  assert.equal(await event(renewal),"recorded");
+  assert.equal(await event(renewal),"duplicate");
+  assert.equal((await billing())?.renewalFailed,true);
+  assert.equal(Date.parse((await billing())!.accessUntil!),Date.parse(paid.end!));
+  assert.equal((await snapshot(new Date(Date.parse(paid.end!) - 1).toISOString())).plan,"researcher");
+  assert.equal((await snapshot(paid.end)).plan,"cohort");
+
   const refund: Event = { key:"partial", kind:"refund", when:days(-1.2), payment:"payment-a", currency:"NGN",amount:5000 };
   assert.equal(await event(refund),"recorded");
   assert.equal(await event({ ...refund,key:"older-refund",when:days(-1.5),amount:4000 }),"recorded");
@@ -99,6 +117,9 @@ test("billing events reconcile duplicates and refunds without granting unpaid ac
   assert.equal((await snapshot()).plan,"cohort");
   assert.equal(await event({ ...paid,key:"renewed",when:days(-0.4),payment:"payment-c",start:days(1),end:days(4) }),"recorded");
   assert.equal((await snapshot()).plan,"cohort");
+  assert.equal((await billing())?.renewalFailed,false);
+  assert.equal(await event({ ...renewal, key:"late-failure", when:days(-0.45) }),"recorded");
+  assert.equal((await billing())?.renewalFailed,false);
   assert.equal((await snapshot(days(2))).plan,"researcher");
   assert.equal((await snapshot(days(9))).plan,"free");
   assert.equal((await billing(other))?.payments.length,0);
@@ -120,12 +141,13 @@ test("billing events reconcile duplicates and refunds without granting unpaid ac
     },
   };
   let writes = 0;
-  const deliver = async (event: object, changes: { mode?: string; merchant?: string; tampered?: boolean } = {}) => {
-    const bytes = Buffer.from(JSON.stringify({ merchant:changes.merchant ?? adapter.merchant,
-      mode:changes.mode ?? adapter.mode,event },null,2));
+  const deliver = async (event: object, changes: { mode?: string; merchant?: string; tampered?: boolean } = {},
+    receiver: BillingAdapter = adapter) => {
+    const bytes = Buffer.from(JSON.stringify({ merchant:changes.merchant ?? receiver.merchant,
+      mode:changes.mode ?? receiver.mode,event },null,2));
     const headers = new Headers({ "test-signature":sign(bytes).toString("hex") });
     if (changes.tampered) bytes[1] = 32;
-    return ingestBillingDelivery(bytes,headers,adapter,async args => {
+    return ingestBillingDelivery(bytes,headers,receiver,async args => {
       writes++;
       return (await db.query<{ result: string }>(
         "select public.record_research_billing_event(" +
@@ -143,6 +165,16 @@ test("billing events reconcile duplicates and refunds without granting unpaid ac
     assert.equal(await deliver({...charge,...invalid}),"invalid");
   }
   assert.equal(writes,0);
+  // A legacy provider-only binding cannot prove the merchant or the environment.
+  assert.equal(await deliver(charge),"unbound");
+  const bind = async (account: string, scope: BillingScope) => db.query(
+    `insert into public.research_billing_subscriptions(owner_id,provider,external_key,currency,amount_minor)
+      values ($1,$2,$3,$4,$5)`, [account,billingProviderKey(scope),charge.subscriptionKey,charge.currency,price]);
+  await bind(other,adapter);
+  const live: BillingAdapter = { ...adapter, mode:"live" };
+  assert.equal(await deliver(charge,{},live),"unbound");
+  assert.equal(await deliver(charge,{},{...adapter,merchant:"another-merchant"}),"unbound");
+  assert.equal(await deliver(charge,{},{...adapter,provider:"other-fixture"}),"unbound");
   assert.equal(await deliver({...charge,subscriptionKey:"unregistered"}),"unbound");
   assert.equal(await deliver({...charge,amountMinor:price-1}),"invalid");
   assert.equal(await deliver({...charge,currency:"USD"}),"invalid");
@@ -167,4 +199,17 @@ test("billing events reconcile duplicates and refunds without granting unpaid ac
   assert.equal(final.payments[0].refundedMinor,price);
   assert.equal(await receipt(owner,final.payments[0].id),null);
   assert.equal((await snapshot()).plan,"cohort");
+
+  // Identical external IDs can coexist in two independently verified environments.
+  await bind(owner,live);
+  assert.equal(await deliver(charge,{},live),"recorded");
+  assert.equal(await deliver(charge,{},live),"duplicate");
+  assert.equal((await snapshot()).plan,"researcher");
+  assert.equal((await billing(other))?.accessUntil,null);
+  assert.equal(await deliver(reversal),"duplicate");
+  assert.equal((await snapshot()).plan,"researcher");
+  assert.equal(await deliver(reversal,{},live),"recorded");
+  assert.equal((await snapshot()).plan,"cohort");
+  assert.deepEqual(await receipt(owner,firstReceipt.id),{ ...firstReceipt, refundedMinor:price });
+  assert.equal(await receipt(other,firstReceipt.id),null);
 });

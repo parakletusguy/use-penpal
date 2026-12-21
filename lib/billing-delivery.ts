@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 
 const providerName = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/);
@@ -15,15 +16,28 @@ const eventSchema = z.discriminatedUnion("kind", [
 ]);
 const outcomes = z.enum(["recorded", "duplicate", "unbound", "invalid", "conflict"]);
 
-// Construct this adapter on the server. Verify the original bytes with the approved
-// provider's SDK, including delivery freshness, before normalizing a single event.
-// Return null for an unverifiable delivery. Throw for transient provider failures.
-export type BillingAdapter = {
+export type BillingScope = Readonly<{
   provider: string;
   merchant: string;
   mode: "sandbox" | "live";
+}>;
+
+// Use this key for both subscription binding and event delivery. The ledger scopes
+// subscription, payment and event IDs by its 40-character provider column. Never
+// fall back to a legacy provider name whose merchant and environment are unknown.
+export function billingProviderKey({ provider, merchant, mode }: BillingScope) {
+  if (!providerName.safeParse(provider).success || !key.safeParse(merchant).success ||
+      !["sandbox", "live"].includes(mode)) throw new Error("Billing configuration is incomplete.");
+  const identity = JSON.stringify([provider, merchant, mode]);
+  return "b1-" + createHash("sha256").update(identity).digest("hex").slice(0, 36);
+}
+
+// Construct this adapter on the server. Verify the original bytes with the approved
+// provider's SDK, including delivery freshness, before normalizing a single event.
+// Return null for an unverifiable delivery. Throw for transient provider failures.
+export type BillingAdapter = BillingScope & {
   verify: (raw: Uint8Array, headers: Headers) => Promise<{
-    merchant: string; mode: "sandbox" | "live"; event: unknown;
+    merchant: string; mode: BillingScope["mode"]; event: unknown;
   } | null>;
 };
 
@@ -42,16 +56,16 @@ function ledgerArgs(provider: string, event: z.infer<typeof eventSchema>) {
 
 export async function ingestBillingDelivery(raw: Uint8Array, headers: Headers, adapter: BillingAdapter,
   record: (args: ReturnType<typeof ledgerArgs>) => Promise<unknown>) {
-  if (!providerName.safeParse(adapter.provider).success || !key.safeParse(adapter.merchant).success ||
-      !["sandbox", "live"].includes(adapter.mode)) throw new Error("Billing configuration is incomplete.");
+  const { provider, merchant, mode } = adapter;
+  const providerKey = billingProviderKey({ provider, merchant, mode });
   if (!raw.byteLength) return "invalid";
   const verified = await adapter.verify(raw, headers);
-  if (!verified || verified.merchant !== adapter.merchant || verified.mode !== adapter.mode) return "unverified";
+  if (!verified || verified.merchant !== merchant || verified.mode !== mode) return "unverified";
   const parsed = eventSchema.safeParse(verified.event);
   if (!parsed.success) return "invalid";
   const event = parsed.data;
   if (event.kind === "paid" && Date.parse(event.periodStart) >= Date.parse(event.periodEnd)) return "invalid";
-  const result = await record(ledgerArgs(adapter.provider, event));
+  const result = await record(ledgerArgs(providerKey, event));
   const outcome = outcomes.safeParse(result);
   if (!outcome.success) throw new Error("Payment delivery could not be confirmed.");
   return outcome.data;
