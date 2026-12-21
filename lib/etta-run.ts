@@ -35,6 +35,8 @@ export function estimateUsd(task: ModelTask, total: number, details: unknown, ra
       if (typeof price !== "number" || !Number.isFinite(price) || price < 0) return null;
       cost += count * price;
     }
+    // A zero estimate on positive usage keeps its provider hold until reconciled.
+    if (total > 0 && cost === 0) return null;
     return Number.isFinite(cost) ? cost / 1_000_000 : null;
   } catch { return null; }
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useActionState, useId, useState } from "react";
+import { useActionState, useEffect, useId, useRef, useState } from "react";
 import { useFormStatus } from "react-dom";
 import { ArrowRight, BookOpen, ChevronDown, FileText, FolderOpen, GraduationCap, LockKeyhole, ScrollText } from "lucide-react";
 import { signIn, submitProject } from "@/app/actions";
@@ -33,6 +33,15 @@ export function SignInForm({ pilot }: { pilot: boolean }) {
   const [codeError, setCodeError] = useState("");
   const messageId = useId();
   const recipientId = useId();
+  const entry = useRef<HTMLInputElement>(null);
+  const previous = useRef(state);
+  useEffect(() => {
+    // A pending submit disables the focused button. Respect focus moved elsewhere while waiting.
+    if (state !== previous.current && document.activeElement === document.body) {
+      entry.current?.focus();
+    }
+    previous.current = state;
+  }, [state]);
   if (state?.step === "code") {
     return (
       <form key="code" className="form-stack" action={submit} onSubmit={() => setCodeError("")}>
@@ -40,7 +49,7 @@ export function SignInForm({ pilot }: { pilot: boolean }) {
         <input name="email" type="hidden" value={state.email} />
         <p id={recipientId} className="sign-in-recipient">Signing in as <strong>{state.email}</strong></p>
         <label className="field">Verification code
-          <input name="code" type="text" inputMode="numeric" autoComplete="one-time-code"
+          <input ref={entry} name="code" type="text" inputMode="numeric" autoComplete="one-time-code"
             pattern={emailCodePattern} title="Enter exactly six digits" aria-describedby={recipientId + " " + messageId}
             aria-invalid={codeError ? true : undefined} required autoFocus
             onChange={(event) => setCodeError(emailCodeHint(event.currentTarget.value))}
@@ -72,7 +81,7 @@ export function SignInForm({ pilot }: { pilot: boolean }) {
     <form key="email" className="form-stack" action={submit}>
       {destination}
       <label className="field">Email address
-        <input name="email" type="email" inputMode="email" autoComplete="email" aria-describedby="sign-in-guidance" required />
+        <input ref={entry} name="email" type="email" inputMode="email" autoComplete="email" aria-describedby="sign-in-guidance" required />
       </label>
       <p className={state ? "notice warning" : "sr-only"} role="status" aria-atomic="true">{state?.message}</p>
       <EmailActions />

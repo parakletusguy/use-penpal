@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { ettaPlans, structuredPlan, type ModelTask } from "../lib/etta-policy.ts";
+import { signalRequest, type ModelObservation } from "../lib/etta-monitor.ts";
 import { parseReceipt } from "../lib/etta-receipt.ts";
 import { estimateUsd, scopedModelGuard, withEttaRequest } from "../lib/etta-run.ts";
 import { ModelBudgetExceeded, type ModelUsageGuard } from "../lib/model-budget.ts";
@@ -124,6 +125,37 @@ test("cost estimates require exact model rates and reconciled usage including ca
   }
   assert.equal(estimateUsd(task, 15, usage, rates), null);
   assert.equal(estimateUsd(task, 14, { ...usage, input_tokens_details: { cached_tokens: 11 } }, rates), null);
+});
+
+test("positive usage held for reconciliation is unpriced on the receipt and in daily alerts", async t => {
+  t.mock.method(console, "info", () => {});
+  const previous = process.env.PENPAL_ETTA_RATES_USD_PER_MILLION;
+  t.after(() => {
+    if (previous === undefined) delete process.env.PENPAL_ETTA_RATES_USD_PER_MILLION;
+    else process.env.PENPAL_ETTA_RATES_USD_PER_MILLION = previous;
+  });
+  process.env.PENPAL_ETTA_RATES_USD_PER_MILLION = JSON.stringify({ [model]: { input: 2, cachedInput: 0, output: 4 } });
+  const seen: ModelObservation[] = [];
+  const handler = withEttaRequest([task], async (_req, { cached, output }: { cached: number; output: number }) => {
+    await scopedModelGuard(task, reserve, observation => seen.push(observation))(model, 100, async report => {
+      report({ outcome: "reported", units: cached + output },
+        { input_tokens: cached, output_tokens: output, input_tokens_details: { cached_tokens: cached } });
+    }, task);
+    return new Response();
+  });
+  const receipt = read(await handler(request(), { cached: 10, output: 0 }));
+  assert.ok(receipt);
+  assert.equal(receipt.state, "reported");
+  assert.equal(receipt.tokens, 10);
+  assert.equal(receipt.estimatedUsd, null);
+  assert.deepEqual(seen[0], { failed: false, estimatedUsd: null, unpriced: true });
+  const alerts = JSON.stringify({ dailyUsd: 1 });
+  assert.equal(signalRequest(alerts, "model", seen[0])?.p_unpriced, true);
+
+  assert.equal(read(await handler(request(), { cached: 0, output: 0 }))?.estimatedUsd, 0);
+  assert.equal(signalRequest(alerts, "model", seen[1]), null);
+  assert.equal(read(await handler(request(), { cached: 10, output: 2 }))?.estimatedUsd, 8 / 1_000_000);
+  assert.equal(signalRequest(alerts, "model", seen[2])?.p_unpriced, false);
 });
 
 test("ignore malformed, inconsistent or unrecognised receipts", () => {
