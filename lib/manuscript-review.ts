@@ -167,9 +167,10 @@ function internalOverlap(rows: Row[]) {
 }
 
 export function reviewManuscript(document: Draft, profile: ResearchProfile, mode: StudyMode,
-  sources: SavedSource[], doiChecks: DoiCheck[], claims: ClaimAssessment[]) {
+  sources: SavedSource[], doiChecks: DoiCheck[], claims: ClaimAssessment[], results: Candidate[] = []) {
   const { rows, sections, sectionsWithTables } = manuscriptRows(document);
   const findings: Candidate[] = structure(rows, sections, sectionsWithTables, mode);
+  findings.push(...results);
   const alignment = checkManuscriptAlignment(document, profile, mode);
   for (const finding of alignment.findings) findings.push({ category: finding.kind === "tense" ? "methods" : "consistency", severity: "major",
     title: finding.title, rationale: finding.message + (finding.profileText ? " Recorded wording: " + finding.profileText : ""),

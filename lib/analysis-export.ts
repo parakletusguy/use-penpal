@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { strToU8, zipSync } from "fflate";
 import { analysisMetricLabels, explainAnalysis, formatAnalysisMetric } from "./analysis-explanation.ts";
+import { matchesRecordedAnalysis } from "./analysis-writing.ts";
 import { encodeAnalysisJob, packAnalysisJob } from "./analysis-job.ts";
 import { analysisWorkerResponse, procedureLabels, type AnalysisRun } from "./analysis-run.ts";
 import { evaluateDatasetCell, inspectDataset, type DatasetColumnSetting, type DatasetContent, type DatasetSummary } from "./dataset.ts";
@@ -12,8 +13,11 @@ const digest = (value: Uint8Array) => createHash("sha256").update(value).digest(
 const asJson = (value: unknown) => strToU8(JSON.stringify(value, null, 2) + "\n");
 const csv = (rows: Cell[][]) => strToU8(rows.map(csvLine).join("\r\n") + "\r\n");
 
-export function cleanedDatasetCsv(content: DatasetContent, settings: DatasetColumnSetting[]) {
-  const columns = settings.flatMap((setting, index) => setting.included ? [{ setting, index }] : []);
+export function cleanedDatasetCsv(content: DatasetContent, settings: DatasetColumnSetting[], ids?: number[]) {
+  const columns = (ids ?? settings.map((_, index) => index + 1)).flatMap(id => {
+    const setting = settings[id - 1];
+    return setting.included ? [{ setting, index: id - 1 }] : [];
+  });
   const header = csvLine(columns.map(({ setting }) => setting.name));
   const rows = content.rows.map(({ cells }) => csvLine(columns.map(({ setting, index }) => {
     const cell = evaluateDatasetCell(cells[index], setting);
@@ -73,7 +77,8 @@ export function analysisRunnerFile(version: string) {
   throw new AnalysisArchiveConflict("The script for this runner version is unavailable.");
 }
 
-export function buildAnalysisArchive(run: AnalysisRun, source: DatasetSource, assets: { runner: Uint8Array; requirements: Uint8Array }) {
+export function buildAnalysisArchive(run: AnalysisRun, source: DatasetSource,
+  assets: { runner: Uint8Array; requirements: Uint8Array }, scope: "all" | "selected" = "all") {
   const manifest = analysisManifest(run);
   if (!manifest || !run.result) throw new AnalysisArchiveConflict("This run has no saved result to export.");
   const jamovi = run.parameters.engine === "jamovi";
@@ -84,7 +89,12 @@ export function buildAnalysisArchive(run: AnalysisRun, source: DatasetSource, as
     throw new AnalysisArchiveConflict("The saved engine or settings do not match this analysis.");
   }
   const { dataset, content, settings } = source;
-  const job = encodeAnalysisJob(packAnalysisJob(dataset, run.dataset_revision, content, settings, run.parameters));
+  const input = packAnalysisJob(dataset, run.dataset_revision, content, settings, run.parameters);
+  const job = encodeAnalysisJob(input);
+  if (scope === "selected" && (!run.manifest || !matchesRecordedAnalysis(run.parameters, run.manifest) ||
+      !isDeepStrictEqual(input.columns, manifest.columns) || !isDeepStrictEqual(input.dataset, manifest.dataset))) {
+    throw new AnalysisArchiveConflict("The recorded columns do not match the analysis input.");
+  }
   if (digest(job) !== manifest.inputSha256) throw new AnalysisArchiveConflict("The saved run input could not be reproduced from this dataset revision.");
   let runner = assets.runner;
   if (digest(runner) !== manifest.runnerSha256) {
@@ -127,14 +137,16 @@ export function buildAnalysisArchive(run: AnalysisRun, source: DatasetSource, as
       "Run python runner.py < job.json > rerun.json in a shell with input redirection.",
     ];
   }
-  const quality = inspectDataset(content, settings).dictionary.flatMap(({ column, missing, invalid }) => {
+  const { dictionary } = inspectDataset(content, settings);
+  const ids = scope === "selected" ? input.columns.map(({ id }) => id) : undefined;
+  const quality = (ids ? ids.map(id => dictionary[id - 1]) : dictionary).flatMap(({ column, missing, invalid }) => {
     const setting = settings[column - 1];
     return setting.included ? [[column, setting.name, setting.type, missing, invalid]] : [];
   });
   const files: Record<string, Uint8Array> = {
     "job.json": job,
     ...runtime,
-    "cleaned-data.csv": cleanedDatasetCsv(content, settings),
+    "cleaned-data.csv": cleanedDatasetCsv(content, settings, ids),
     "column-dictionary.csv": csv([["Column ID", "Cleaned name", "Type", "Missing cells", "Invalid cells"], ...quality]),
     "results.json": asJson(run.result),
     "report.md": strToU8(report(run)),
@@ -143,7 +155,11 @@ export function buildAnalysisArchive(run: AnalysisRun, source: DatasetSource, as
       ...instructions,
       "The rerun manifest contains the worker result hash and exact package versions.",
       "Compare numerical results within the precision of the recorded runtime.", "",
-      "The cleaned CSV includes every retained column in the selected dataset revision.",
+      ...(ids ? [
+        "The cleaned CSV and dictionary include only the columns used by this run, in analysis order.",
+        "Column IDs refer to the original dataset. All input rows are included, even those excluded from the results.",
+        "Labels and values can still identify people. Check all files before sharing.",
+      ] : ["The cleaned CSV includes every retained column in the selected dataset revision."]),
       "Missing and invalid cells appear blank. The column dictionary records separate totals.",
       "Spreadsheet-facing exports prefix formula-like text with an apostrophe.",
       "job.json preserves the exact analysis input and the distinction between missing and invalid values.",

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { AnalysisDownloads } from "@/components/analysis-downloads";
 import { readManuscriptRuns, type AnalysisScope } from "@/lib/analysis-run-store";
 import { prepareResults, type ResultsPreview } from "@/lib/analysis-writing";
 import { compareResults, manuscriptRuns, resultsPage, type ResultsLocation } from "@/lib/results-trace";
@@ -40,11 +41,8 @@ function Comparison({ place, preview, projectId }: {
         <tbody>{preview.table.rows.slice(1).map(([label, value], index) =>
           <tr key={index}><th scope="row">{label}</th><td>{value}</td></tr>)}</tbody>
       </table>}
-      <p>The package includes every row and every retained column, even fields outside this analysis. Check for identifiers before sharing.</p>
-      <div className="trace-actions">
-        <a className="inline-link" href={download + "manifest"}>Download manifest</a>
-        <a className="inline-link" href={download + "package"}>Reproducibility package</a>
-      </div>
+      <a className="inline-link" href={download + "manifest"}>Download manifest</a>
+      <AnalysisDownloads base={download} compact />
     </details>
   </>;
 }
@@ -77,7 +75,7 @@ export async function ResultsReview({ document, projectId, version, session, req
       const preview = saved.get(place.reference.id);
       const target = projectPath(projectId, "write") + (place.paragraph
         ? "&paragraph=" + place.paragraph + "&reviewVersion=" + version : "&section=" + place.section);
-      return <section className="panel detail-panel result-trace" key={start + index}>
+      return <section className="panel detail-panel result-trace" id={"reported-result-" + (start + index + 1)} key={start + index}>
         <h2>{start + index + 1}. {place.title} · {place.paragraph ? "Paragraph " + place.paragraph : "Table"}</h2>
         <p>{place.reference.text}</p>
         {preview ? <Comparison place={place} preview={preview} projectId={projectId} />

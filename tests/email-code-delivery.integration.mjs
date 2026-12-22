@@ -921,7 +921,22 @@ test("preview email codes open the workspace and authenticate citation and datas
     });
     const path = comparison.runPath + "&download=package";
     assert.equal((await site.newClient().request(path)).status, 401);
-    protectedDownloads.push(path);
+    const selected = comparison.runPath + "&download=selected";
+    assert.equal((await site.newClient().request(selected)).status, 401);
+    assert.equal((await request(selected + "&download=package")).status, 400);
+    const slim = await request(selected);
+    assert.equal(slim.status, 200);
+    const slimFiles = unzipSync(slim.bytes);
+    const fullFiles = unzipSync((await request(path)).bytes);
+    assert.deepEqual(slimFiles["job.json"], fullFiles["job.json"]);
+    assert.match(Buffer.from(fullFiles["cleaned-data.csv"]).toString(), /Notes/);
+    for (const name of ["cleaned-data.csv", "column-dictionary.csv"]) {
+      const content = Buffer.from(slimFiles[name]).toString();
+      assert.match(content, /Signal/);
+      assert.match(content, /Group/);
+      assert.doesNotMatch(content, /Notes|red|green|blue/);
+    }
+    protectedDownloads.push(path, selected);
   });
 
   await t.test("both verified-ready exports preserve the corrected revision and distinguish same-year references", async () => {
@@ -1241,6 +1256,34 @@ test("preview email codes open the workspace and authenticate citation and datas
     assert.equal(resumed.status, 200);
     assert.ok(resumed.html.includes(note) && resumed.html.includes(doi));
     assert.ok(!resumed.html.includes(claimText));
+
+    // The researcher can compare a linked table, but a reference to the first
+    // researcher's run must behave exactly like an unavailable run.
+    const amended = structuredClone(document);
+    amended.content.push(
+      { type: "manuscriptTable", attrs: { firstRowHeader: true, caption: "Descriptive statistics · Run " + run.runId,
+        rows: [["Statistic", "Value"], ["Mean", "999"]] } },
+      { type: "paragraph", content: [{ type: "text", text: "Analysis run " + run.runId + " · Descriptive statistics · Original dataset settings" }] },
+      { type: "paragraph", content: [{ type: "text", text: "Analysis run " + analysis.runId + " · Descriptive statistics · Original dataset settings" }] },
+    );
+    const change = await request(otherApi, { document: amended, version: revision, operationId: randomUUID(), origin: "autosave" }, "PATCH");
+    assert.equal(change.status, 200, change.html);
+    const check = await request(otherApi + "/review");
+    assert.equal(check.status, 200, check.html);
+    const results = JSON.parse(check.html).report.findings.filter(item => item.reportedResult && item.severity === "critical");
+    assert.deepEqual(results.map(item => [item.reportedResult.ordinal, item.title]), [
+      [1, "Reported table differs from the saved run"], [2, "Reported result cannot be verified"],
+    ]);
+    const changedPath = otherApi + "/export?version=" + JSON.parse(change.html).version;
+    const updated = JSON.parse((await request(changedPath)).html);
+    assert.equal(updated.readiness.eligible, false);
+    const reportPath = changedPath + "&format=readiness&preview=" + updated.fingerprint;
+    assert.equal((await request(reportPath + "&ready=1")).status, 422);
+    const draftReport = await request(reportPath);
+    assert.equal(draftReport.status, 200);
+    assert.match(draftReport.html, /Reported table differs from the saved run/);
+    assert.match(draftReport.html, /Reported result cannot be verified/);
+    otherDownloads.push(run.runPath + "&download=selected", reportPath);
   });
 
   await t.test("25 concurrent accounts can read and finish literature searches", async (perf) => {

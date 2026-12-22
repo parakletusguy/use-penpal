@@ -94,6 +94,42 @@ test("analysis archives bind the exact script, input and dependencies to the sav
   assert.equal(JSON.parse(text(inferred["manifest.json"])).parameters.confidenceLevel, .95);
 });
 
+test("selected package omits unrelated identifiers, keeps input order, exclusions and exact replay bytes", () => {
+  const sample = readDatasetFile(strToU8("Group,Participant,Score\nA,alice-example,3\nB,bruno-example,4\nC,vera-example,NA\n"), "csv");
+  assert.ok("content" in sample);
+  const settings = originalDatasetSettings(sample.content);
+  settings[2].type = "number";
+  settings[2].missingTokens = ["NA"];
+  const parameters = { procedure: "welch" as const, variables: [3, 1] as [number, number], groups: ["A", "B"] as [string, string] };
+  const source = { dataset: { ...dataset, row_count: 3 }, content: sample.content, settings };
+  const job = packAnalysisJob(source.dataset, 1, sample.content, settings, parameters);
+  const runner = strToU8("fixture");
+  const assets = { runner, requirements: strToU8("numpy==2.5.4\nscipy==1.18.1") };
+  const manifest = { schemaVersion: 1 as const, runnerVersion: "1.0.1", dataset: job.dataset, columns: job.columns, seed: null,
+    parameters: { ...parameters, confidenceLevel: .95, alternative: "two-sided" },
+    packages: { python: "3.12.16", numpy: "2.5.4", scipy: "1.18.1" },
+    inputSha256: digest(encodeAnalysisJob(job)), runnerSha256: digest(runner), resultSha256: "e".repeat(64) };
+  const run: AnalysisRun = {
+    id: "7ac1c30d-7928-4ef0-9c1f-905bda5b0b19", status: "blocked", dataset_revision: 1, parameters, manifest,
+    created_at: "2026-12-05T00:00:00Z", finished_at: "2026-12-05T00:00:02Z", error_code: null,
+    result: { procedure: "welch", status: "blocked", counts: { totalRows: 3, usedRows: 2, missingRows: 1, invalidRows: 0, otherGroupRows: 0 },
+      assumptions: [], warnings: [], metrics: {}, tables: [], chart: null, blockedReason: { code: "small-group", message: "Too few records." } },
+  };
+  const full = unzipSync(buildAnalysisArchive(run, source, assets));
+  assert.match(text(full["cleaned-data.csv"]), /alice-example/);
+  const files = unzipSync(buildAnalysisArchive(run, source, assets, "selected"));
+  assert.equal(text(files["cleaned-data.csv"]), '"Score","Group"\r\n3,"A"\r\n4,"B"\r\n,"C"\r\n');
+  assert.match(text(files["column-dictionary.csv"]), /3,"Score","number",1,0\r\n1,"Group","text",0,0/);
+  assert.match(text(files["README.txt"]), /All input rows/);
+  for (const bytes of Object.values(files)) assert.doesNotMatch(text(bytes), /Participant|alice-example|bruno-example|vera-example/);
+  for (const name of ["job.json", "runner.py", "results.json", "report.md"]) assert.deepEqual(files[name], full[name]);
+  const stored = JSON.parse(text(files["manifest.json"]));
+  assert.equal(stored.inputSha256, digest(files["job.json"]));
+  for (const [name, hash] of Object.entries(stored.files)) assert.equal(digest(files[name]), hash);
+  const mislabeled = { ...manifest, columns: [{ ...job.columns[0], name: "Participant" }, job.columns[1]] };
+  assert.throws(() => buildAnalysisArchive({ ...run, manifest: mislabeled }, source, assets, "selected"), AnalysisArchiveConflict);
+});
+
 test("jamovi packages carry the recorded R script, job and R versions without Python assets", async () => {
   const runnerVersion = "jamovi-1.0.0";
   assert.equal(analysisRunnerFile(runnerVersion), "runner.R");

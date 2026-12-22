@@ -121,9 +121,9 @@ export function ManuscriptReview({ projectId, projectTitle }: { projectId: strin
       <section className="panel detail-panel form-stack" aria-label="Review summary">
         <h2 className="review-summary-heading"><EttaAvatar />Review summary</h2>
         <p role="status">{critical} critical · {report.findings.length - critical - resolved} to review · {resolved} resolved</p>
-        <p>Checks cover the saved text, recorded claim assessments, citations, and earlier passages in this manuscript.</p>
+        <p>Checks cover saved text, linked analysis results, claim assessments, citations and earlier passages. Check unlinked numbers separately.</p>
         <p className="profile-field-note">Internal overlap compares text within this manuscript. External similarity screening requires a separate service.</p>
-        {report.limited && <p className="notice warning">The review reached a processing limit or recovered unsupported text. Inspect the affected sections before completing review.</p>}
+        {report.limited && <p className="notice warning">Some checks were incomplete. Check for unavailable results, more than 24 distinct linked runs, other review limits or unsupported text. Refresh the review before confirming readiness.</p>}
       </section>
       {report.findings.length === 0 ? <p>These checks found no issues in the saved revision.</p>
         : <section aria-label="Filter manuscript findings" className="panel detail-panel form-stack">
@@ -189,6 +189,10 @@ export function ManuscriptReview({ projectId, projectTitle }: { projectId: strin
           <h2 id={filterId + "-finding-" + index} tabIndex={-1}>{finding.title}</h2><p>{finding.rationale}</p><p><strong>Suggested fix</strong> · {finding.fix}</p>
           {finding.location && <FindingLocation projectId={projectId} version={report.version} location={finding.location} />}
           {finding.earlier && <FindingLocation projectId={projectId} version={report.version} location={finding.earlier} earlier />}
+          {finding.reportedResult && <Link className="inline-link" prefetch={false}
+            href={projectPath(projectId, "review") + "&tab=results&resultPage=" + finding.reportedResult.page + "#reported-result-" + finding.reportedResult.ordinal}>
+            Compare reported result {finding.reportedResult.ordinal}
+          </Link>}
           {claim && <p>{reviewClaimLabel(claim)}</p>}
           {claim?.text_id && claim.passage_no ? <Link className="inline-link" href={passagePath(projectId, {
             source_id: claim.source_id, text_id: claim.text_id, passage_no: claim.passage_no,

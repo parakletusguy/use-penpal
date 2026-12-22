@@ -11,6 +11,7 @@ export type ReviewLocation = { section: { id: string; title: string } | null; pa
 export type ReviewClaim = Pick<ClaimAssessment, "id" | "review_version" | "source_id" | "span_start" | "span_end"
   | "text_id" | "passage_no" | "evidence_access">;
 export type ReviewFinding = {
+  reportedResult?: { ordinal: number; page: number };
   claim?: ReviewClaim & { ordinal: number };
   key: string; category: keyof typeof reviewCategories; severity: keyof typeof reviewSeverity; title: string;
   rationale: string; fix: string; location?: ReviewLocation; earlier?: ReviewLocation; source?: { id: string; title: string };

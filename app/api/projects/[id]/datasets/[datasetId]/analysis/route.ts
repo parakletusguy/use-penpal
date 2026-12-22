@@ -33,6 +33,11 @@ export async function GET(request: Request, context: Context) {
     if (scope instanceof Response) return scope;
     const query = new URL(request.url).searchParams;
     const id = query.get("run");
+    const download = query.get("download");
+    if (download !== null && (query.getAll("download").length !== 1 || query.getAll("run").length !== 1 ||
+        !["manifest", "selected", "package"].includes(download))) {
+      return reply({ error: "Choose one analysis run and one download type." }, 400);
+    }
     if (id === null) {
       const offset = query.get("offset") ?? "0";
       if (!/^\d{1,6}$/.test(offset)) return reply({ error: "Choose a valid history page." }, 400);
@@ -42,13 +47,13 @@ export async function GET(request: Request, context: Context) {
     if (!projectIdSchema.safeParse(id).success) return missing();
     const run = await readAnalysisRun(scope, id);
     if (!run) return missing();
-    if (query.get("download") === "manifest") {
+    if (download === "manifest") {
       const manifest = analysisManifest(run);
       if (!manifest) return missing();
       return new Response(JSON.stringify(manifest, null, 2) + "\n", { headers: { ...headers, "Content-Type": "application/json",
         "Content-Disposition": `attachment; filename="analysis-${id}-manifest.json"`, "X-Content-Type-Options": "nosniff" } });
     }
-    if (query.get("download") === "package") {
+    if (download === "package" || download === "selected") {
       if (!run.manifest || !run.result) return missing();
       const runnerFile = analysisRunnerFile(run.manifest.runnerVersion);
       const source = await readDatasetForAnalysis(scope, run.dataset_revision);
@@ -57,9 +62,10 @@ export async function GET(request: Request, context: Context) {
         readFile(join(process.cwd(), "workers", "analysis", runnerFile)),
         runnerFile === "runner.R" ? new Uint8Array() : readFile(join(process.cwd(), "workers", "analysis", "requirements.txt")),
       ]);
-      const archive = buildAnalysisArchive(run, source, { runner, requirements });
+      const selected = download === "selected";
+      const archive = buildAnalysisArchive(run, source, { runner, requirements }, selected ? "selected" : "all");
       return new Response(streamExport(archive), { headers: { ...headers, "Content-Type": "application/zip",
-        "Content-Disposition": `attachment; filename="analysis-${id}.zip"`, "X-Content-Type-Options": "nosniff" } });
+        "Content-Disposition": `attachment; filename="analysis-${id}${selected ? "-selected" : ""}.zip"`, "X-Content-Type-Options": "nosniff" } });
     }
     return reply({ run });
   } catch (error) {

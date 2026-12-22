@@ -26,12 +26,14 @@ export function assessExportReadiness(version: number, report: ReviewReport | nu
       findings.push({ key: finding.key, title: finding.title, category: reviewCategories[finding.category],
         severity: reviewSeverity[finding.severity], state,
         location: [finding.location?.section?.title, finding.location?.paragraph && `Paragraph ${finding.location.paragraph}`,
-          finding.claim && reviewClaimLabel(finding.claim)].filter(Boolean).join(" · "),
+          finding.claim && reviewClaimLabel(finding.claim), finding.reportedResult && "Result " + finding.reportedResult.ordinal,
+          finding.earlier?.section && "Earlier in " + finding.earlier.section.title,
+          finding.earlier?.paragraph && "Earlier paragraph " + finding.earlier.paragraph].filter(Boolean).join(" · "),
         fix: finding.fix });
     }
     checks.push(
       { label: "Review coverage", passed: !matching.limited, detail: matching.limited
-        ? "The review reached a limit or encountered unsupported text. Draft export is available."
+        ? "Some checks were incomplete. Check linked results, review limits and unsupported text. Draft export is available."
         : "The checks completed for this saved revision." },
       { label: "Critical findings", passed: critical === 0, detail: critical === 0 ? "No critical findings were detected."
         : `${critical} critical ${critical === 1 ? "finding needs" : "findings need"} correction. Acknowledged critical findings still count.` },

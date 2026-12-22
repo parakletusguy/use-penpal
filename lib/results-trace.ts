@@ -17,7 +17,7 @@ const prose = (block?: Block) => block?.type === "paragraph"
 
 // Bind an optional table only to its own immediately following reference. Keep
 // standalone tables and repeated uses separate, including within one section.
-export function manuscriptRuns(document: Draft) {
+export function manuscriptRuns(document: Draft, onDamaged?: (place: Place) => void) {
   const places: ResultsLocation[] = [];
   let section = "", title = "Manuscript", paragraph = 0;
   const blocks = document.content;
@@ -28,8 +28,16 @@ export function manuscriptRuns(document: Draft) {
     }
     if (block.type === "paragraph") paragraph++;
     const isTable = block.type === "manuscriptTable";
-    const reference = parseAnalysisReference(isTable ? block.attrs.caption : prose(block));
-    if (!reference || reference.kind !== (isTable ? "caption" : "source")) continue;
+    const text = isTable ? block.attrs.caption : prose(block);
+    const reference = parseAnalysisReference(text);
+    if (!reference || reference.kind !== (isTable ? "caption" : "source")) {
+      // A damaged generated reference should still be visible to reviewers.
+      // Avoid ordinary prose such as “Analysis run in March showed ...”.
+      if (isTable ? /·\s*Run\s+[\da-f-]{8}/iu.test(text) : /^Analysis run\s+[^·]{0,80}·/iu.test(text)) {
+        onDamaged?.({ section, title, paragraph: isTable ? 0 : paragraph });
+      }
+      continue;
+    }
     if (isTable) {
       places.push({ section, title, paragraph: 0, reference, table: { reference, attrs: block.attrs },
         preceding: prose(blocks[index - 1]), cautions: [] });
@@ -81,8 +89,9 @@ export function compareResults(place: ResultsLocation, preview: ResultsPreview) 
   return { changes, warnings };
 }
 
+export const resultsPageSize = 6;
 export function resultsPage(places: ResultsLocation[], requested?: string) {
-  const size = 6;
+  const size = resultsPageSize;
   const pages = Math.max(1, Math.ceil(places.length / size));
   const page = typeof requested === "string" && /^[1-9]\d{0,2}$/.test(requested) ? Math.min(Number(requested), pages) : 1;
   const start = (page - 1) * size;

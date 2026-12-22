@@ -1,5 +1,7 @@
 "use client";
 
+import { AnalysisDownloads } from "@/components/analysis-downloads";
+
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent, type Ref } from "react";
 import Link from "next/link";
 import { projectPath } from "@/lib/workflow";
@@ -139,10 +141,7 @@ function RunDetails({ run, path, disabled, offline, onRerun, headingRef, writing
       {writingPath && preview &&
         <Link className="button primary" href={writingPath}>Review for manuscript</Link>}
       {run.manifest && <a className="button secondary" href={`${path}?run=${run.id}&download=manifest`}>Download run manifest</a>}
-      {run.manifest && <div>
-        <p>The package contains all rows and all retained columns. Check for identifiers before sharing it.</p>
-        <a className="button secondary" href={`${path}?run=${run.id}&download=package`}>Download reproducibility package</a>
-      </div>}
+      {run.manifest && <AnalysisDownloads base={`${path}?run=${run.id}&download=`} />}
       {run.status !== "running" && <button className="button secondary" type="button" aria-disabled={disabled || offline || undefined}
         aria-describedby="analysis-rerun-help" onClick={(event) => { if (!disabled && !offline) onRerun(event.currentTarget); }}>Rerun same settings</button>}
     </div>

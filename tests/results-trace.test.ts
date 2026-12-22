@@ -3,6 +3,10 @@ import test from "node:test";
 import type { AnalysisRun } from "../lib/analysis-run.ts";
 import { prepareResults, resultsBlocks } from "../lib/analysis-writing.ts";
 import { compareResults, manuscriptRuns, resultsPage } from "../lib/results-trace.ts";
+import { assessExportReadiness } from "../lib/export-readiness.ts";
+import { reviewManuscript } from "../lib/manuscript-review.ts";
+import { startingProfile } from "../lib/research-profile.ts";
+import { reviewReportedResults } from "../lib/review-results.ts";
 import { draftSchema, type Draft } from "../lib/workflow.ts";
 
 const dataset = "b6f77b1b-a6a7-4a97-b439-47fd9e6ddd11";
@@ -117,4 +121,84 @@ test("pagination keeps repeated references and fetches only the unique IDs for t
   assert.deepEqual(resultsPage(places, "999"), second);
   for (const invalid of ["0", "-1", "1.5", "2e0"]) assert.deepEqual(resultsPage(places, invalid), first);
   assert.deepEqual(resultsPage([], "2"), { page: 1, pages: 1, start: 0, items: [], ids: [] });
+});
+
+const loadRun = async () => [{ ...savedRun(), dataset_id: dataset }];
+const heading = (id: string, title: string) => ({ type: "sectionHeading" as const, attrs: { id, title, level: 1 as const } });
+
+async function readiness(doc: Draft, load: Parameters<typeof reviewReportedResults>[1] = loadRun) {
+  const results = await reviewReportedResults(doc, load);
+  const review = reviewManuscript(doc, startingProfile("Survey scores"), "completed", [], [], [], results.findings);
+  const version = 4;
+  const report = { ...review, version, profileVersion: 1, limited: results.limited || review.limited };
+  const decisions = report.findings.map(({ key }) => ({ finding_key: key, state: "acknowledged" as const,
+    note: "Reviewed against the saved analysis", version: 1, updated_at: "2026-12-22T17:00:00Z" }));
+  return { report, open: assessExportReadiness(version, { ...report, decisions: [] }, [], true),
+    acknowledged: assessExportReadiness(version, { ...report, decisions }, [], true) };
+}
+
+const manuscript = () => draft([heading("introduction", "Introduction"), paragraph("We studied pupil scores."),
+  heading("methods", "Methods"), paragraph("We calculated descriptive statistics."),
+  heading("results", "Results"), ...resultsBlocks(preview(), true),
+  heading("limits", "Limitations"), paragraph("Only one school participated.")]);
+
+test("verified export requires correcting a linked cell even after acknowledgement, while wording can be reviewed", async () => {
+  const doc = manuscript();
+  const original = await readiness(doc);
+  assert.equal(original.open.eligible, true, JSON.stringify(original.report.findings));
+  const table = doc.content[6];
+  assert.equal(table.type, "manuscriptTable");
+  table.attrs.rows[1][1] = "275000";
+  const mismatch = await readiness(doc);
+  assert.equal(mismatch.acknowledged.eligible, false);
+  assert.match(mismatch.open.findings[0].fix, /row 2, column 2/);
+  assert.match(mismatch.open.findings[0].location, /Results · Paragraph 5 · Result 1/);
+  assert.doesNotMatch(JSON.stringify(mismatch.report.findings), /275000|72\.5/);
+  assert.deepEqual((await readiness(doc)).report.findings, mismatch.report.findings);
+  table.attrs.rows[1][1] = "72.5";
+  assert.equal((await readiness(doc)).open.eligible, true);
+  doc.content[5] = paragraph("The average result was 72.5.");
+  const reworded = await readiness(doc);
+  assert.equal(reworded.open.eligible, false);
+  assert.equal(reworded.acknowledged.eligible, true);
+  assert.match(reworded.report.findings[0].rationale, /summary/);
+});
+
+test("a foreign, missing or inconsistent run blocks readiness, and a failed lookup leaves coverage incomplete", async () => {
+  for (const runs of [[], [{ ...savedRun(), dataset_id: other }], [{ ...savedRun(), dataset_id: dataset, manifest: null }]]) {
+    const check = await readiness(manuscript(), async () => runs);
+    assert.equal(check.acknowledged.eligible, false);
+    assert.equal(check.report.findings[0].title, "Reported result cannot be verified");
+  }
+  const unavailable = await readiness(manuscript(), async () => { throw new Error("offline"); });
+  assert.equal(unavailable.acknowledged.eligible, false);
+  assert.equal(unavailable.report.limited, true);
+  assert.equal(unavailable.report.findings.length, 0);
+  await reviewReportedResults(draft([paragraph("Nothing linked here.")]), async () => { assert.fail("unexpected run lookup"); });
+});
+
+test("broken generated references are flagged without looking up arbitrary prose", async () => {
+  const doc = draft([paragraph("Analysis run in March showed consistent findings."),
+    paragraph(preview().source.replace(id, id.slice(0, -2))),
+    { type: "manuscriptTable", attrs: { caption: "Descriptive statistics · Run " + other.slice(0, -1), firstRowHeader: true, rows: [["Score"]] } }]);
+  const result = await reviewReportedResults(doc, async () => { assert.fail("unexpected run lookup"); });
+  assert.deepEqual(result.findings.map(f => [f.severity, f.location?.paragraph]), [["critical", 2], ["critical", null]]);
+});
+
+test("review deduplicates lookups across pages, distinguishes occurrences, and never silently skips excess runs", async () => {
+  const doc = draft(Array.from({ length: 7 }, () => resultsBlocks(preview(), true)).flat());
+  const last = doc.content[25];
+  assert.equal(last.type, "manuscriptTable");
+  last.attrs.rows[1][1] = "99";
+  const calls: string[][] = [];
+  const result = await reviewReportedResults(doc, async ids => { calls.push(ids); return loadRun(); });
+  assert.deepEqual(calls, [[id]]);
+  assert.equal(result.findings.length, 1);
+  assert.deepEqual(result.findings[0].reportedResult, { ordinal: 7, page: 2 });
+  const many = draft(Array.from({ length: 25 }, (_, i) =>
+    paragraph("Analysis run " + id.slice(0, -2) + String(i).padStart(2, "0"))));
+  const batches: string[][] = [];
+  const capped = await reviewReportedResults(many, async ids => { batches.push(ids); return []; });
+  assert.equal(capped.limited, true);
+  assert.deepEqual(batches.map(ids => ids.length), [6, 6, 6, 6]);
 });
