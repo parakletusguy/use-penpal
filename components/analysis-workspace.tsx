@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type Ref } from "react";
 import { EttaAvatar } from "@/components/primitives";
 import { analysisMetricLabels, explainAnalysis, formatAnalysisMetric, formatAnalysisNumber as numeric } from "@/lib/analysis-explanation";
 import { analysisParameters, type AnalysisParameters } from "@/lib/analysis-job";
@@ -43,12 +43,14 @@ function Chart({ chart }: { chart: NonNullable<RunResult["chart"]> }) {
   </figure>;
 }
 
-function RunDetails({ run, path, disabled, onRerun }: { run: AnalysisRun; path: string; disabled: boolean; onRerun: () => void }) {
+function RunDetails({ run, path, disabled, onRerun, headingRef }: {
+  run: AnalysisRun; path: string; disabled: boolean; onRerun: (trigger: HTMLButtonElement) => void; headingRef: Ref<HTMLHeadingElement>;
+}) {
   const { result, manifest } = run;
   const explanation = explainAnalysis(run);
   return <section className="panel detail-panel form-stack" aria-label="Analysis run">
     <header className="heading-actions"><div>
-      <h3>{procedureLabels[run.parameters.procedure]}</h3><p>{revisionLabel(run.dataset_revision)} · {timestamp(run.created_at)}</p>
+      <h3 ref={headingRef} tabIndex={-1}>{procedureLabels[run.parameters.procedure]}</h3><p>{revisionLabel(run.dataset_revision)} · {timestamp(run.created_at)}</p>
     </div><strong>{stateLabels[run.status]}</strong></header>
     {run.status === "failed" && <p className="notice warning">{run.error_code === "expired" ? "The run expired before a result was recorded." : "The worker could not complete this run."}</p>}
     {result && manifest && <>
@@ -87,7 +89,8 @@ function RunDetails({ run, path, disabled, onRerun }: { run: AnalysisRun; path: 
     <div className="project-action-buttons analysis-export-actions">
       {run.manifest && <a className="button secondary" href={`${path}?run=${run.id}&download=manifest`}>Download run manifest</a>}
       {run.manifest && <a className="button secondary" href={`${path}?run=${run.id}&download=package`}>Download reproducibility package</a>}
-      {run.status !== "running" && <button className="button secondary" type="button" disabled={disabled} onClick={onRerun}>Rerun same settings</button>}
+      {run.status !== "running" && <button className="button secondary" type="button" aria-disabled={disabled || undefined}
+        onClick={(event) => { if (!disabled) onRerun(event.currentTarget); }}>Rerun same settings</button>}
     </div>
   </section>;
 }
@@ -108,7 +111,22 @@ export function AnalysisWorkspace({ view, endpoint, dirty }: { view: DatasetView
   const [pendingMessage, setPendingMessage] = useState("");
   const [error, setError] = useState("");
   const attempt = useRef<{ key: string; id: string } | undefined>(undefined);
+  const follow = useRef<{ trigger: HTMLButtonElement; target: "result" | number } | null>(null);
+  const runHeading = useRef<HTMLHeadingElement>(null);
+  const historyList = useRef<HTMLUListElement>(null);
   const runId = run?.id;
+
+  // A running result or the final page removes its trigger. Follow that action
+  // only if focus stayed on the button until the response arrived.
+  useLayoutEffect(() => {
+    const request = follow.current;
+    follow.current = null;
+    if (!request) return;
+    const { trigger, target } = request;
+    if (document.activeElement !== trigger && (trigger.isConnected || document.activeElement !== document.body)) return;
+    if (target === "result") runHeading.current?.focus();
+    else historyList.current?.querySelectorAll("button")[target]?.focus();
+  }, [run, history]);
   const active = run?.status === "running";
   const busy = Boolean(pendingMessage);
   const canStart = Boolean(history?.available && !busy && !active && !dirty);
@@ -173,14 +191,29 @@ export function AnalysisWorkspace({ view, endpoint, dirty }: { view: DatasetView
     finally { setPendingMessage(""); }
   }
 
-  async function readRun(id: string) {
+  async function readRun(id: string, trigger?: HTMLButtonElement) {
     const result = await requestJson<{ run: AnalysisRun }>(`${path}?run=${id}`, { signal: AbortSignal.timeout(12_000) });
+    if (trigger && document.activeElement === trigger) follow.current = { trigger, target: "result" };
     setReconnectingRun(undefined);
     setRun(result.run);
     return result.run;
   }
 
-  function start(parameters: AnalysisParameters, revision = view.revision) {
+  function loadEarlierRuns(trigger: HTMLButtonElement) {
+    if (busy || !history || history.next === null) return;
+    void perform("Loading earlier runs…", async () => {
+      const older = await requestJson<History>(`${path}?offset=${history.next}`, { signal: AbortSignal.timeout(12_000) });
+      const known = new Set(history.runs.map(({ id }) => id));
+      const added = older.runs.filter(({ id }) => !known.has(id));
+      if (document.activeElement === trigger && (added.length || older.next === null)) {
+        // If the final page entirely overlaps the current list, keep the last run in reach.
+        follow.current = { trigger, target: added.length ? history.runs.length : history.runs.length - 1 };
+      }
+      setHistory((current) => current && { ...older, runs: [...current.runs, ...added] });
+    });
+  }
+
+  function start(parameters: AnalysisParameters, revision = view.revision, trigger?: HTMLButtonElement) {
     if (!canStart) return;
     const key = JSON.stringify([revision, parameters]);
     if (attempt.current?.key !== key) attempt.current = { key, id: crypto.randomUUID() };
@@ -188,7 +221,7 @@ export function AnalysisWorkspace({ view, endpoint, dirty }: { view: DatasetView
     void perform("Starting analysis…", async () => {
       await requestJson<{ id: string }>(path, { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id, revision, parameters }), signal: AbortSignal.timeout(20_000) });
-      const saved = await readRun(id);
+      const saved = await readRun(id, trigger);
       setHistory((current) => current && { ...current, runs: [saved, ...current.runs.filter((row) => row.id !== id)] });
       attempt.current = undefined;
     });
@@ -246,19 +279,21 @@ export function AnalysisWorkspace({ view, endpoint, dirty }: { view: DatasetView
       <div><button className="button primary" type="button" disabled={!first || (paired && !second) || dirty}
         aria-disabled={!canStart || undefined} onClick={submit}>Run analysis</button></div>
     </>}
-    {run && <RunDetails run={run} path={path} disabled={!canStart} onRerun={() => start(run.parameters, run.dataset_revision)} />}
+    {run && <RunDetails run={run} path={path} headingRef={runHeading} disabled={!canStart} onRerun={(trigger) => start(run.parameters, run.dataset_revision, trigger)} />}
     {history && history.runs.length > 0 && <section className="form-stack" aria-label="Analysis history">
       <h3>Analysis history</h3>
-      <ul className="project-result-list">{history.runs.map((entry) => <li key={entry.id} className="guide-source">
+      <ul ref={historyList} className="project-result-list">{history.runs.map((entry, index) => <li key={entry.id} className="guide-source">
         <div><strong>{procedureLabels[entry.parameters.procedure]}</strong><p>{stateLabels[entry.status]} · {revisionLabel(entry.dataset_revision)} · {timestamp(entry.created_at)}</p></div>
-        <button className="button secondary" type="button" disabled={busy || entry.id === run?.id}
-          onClick={() => void perform("Opening saved analysis…", async () => { await readRun(entry.id); })}>Open run</button>
+        <button className="button secondary" type="button" aria-disabled={busy || entry.id === runId || undefined}
+          aria-label={`Open run ${index + 1} · ${procedureLabels[entry.parameters.procedure]} · ${revisionLabel(entry.dataset_revision)} · ${timestamp(entry.created_at)}`}
+          onClick={(event) => {
+            if (busy || entry.id === runId) return;
+            const trigger = event.currentTarget;
+            void perform("Opening saved analysis…", async () => { await readRun(entry.id, trigger); });
+          }}>Open run</button>
       </li>)}</ul>
-      {history.next !== null && <div><button type="button" className="button secondary" disabled={busy} onClick={() => void perform("Loading earlier runs…", async () => {
-        const older = await requestJson<History>(`${path}?offset=${history.next}`, { signal: AbortSignal.timeout(12_000) });
-        const known = new Set(history.runs.map(({ id }) => id));
-        setHistory({ ...older, runs: [...history.runs, ...older.runs.filter(({ id }) => !known.has(id))] });
-      })}>Earlier runs</button></div>}
+      {history.next !== null && <div><button type="button" className="button secondary" aria-disabled={busy || undefined}
+        onClick={(event) => loadEarlierRuns(event.currentTarget)}>Earlier runs</button></div>}
     </section>}
   </section>;
 }

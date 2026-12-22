@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { BillingAdapter } from "./billing-delivery.ts";
 import { bindingKey, customerAddress, matchesPlan, merchantId, paymentReference, testPlan,
   type PaystackRequest, type TestSettings } from "./paystack.ts";
+import type { Trial } from "./paystack-subscription.ts";
 import { confirmedRefund } from "./paystack-refund.ts";
 import { verifyPaystackSignature } from "./paystack-signature.ts";
 
@@ -20,14 +21,37 @@ const invoice = z.object({ domain: z.literal("test"), subscription: z.object({ s
   period_end: time, paid: z.boolean(), transaction: z.object({ reference, currency: z.literal("NGN"),
     status: z.string(), amount: id }).nullish() });
 
-async function transaction(api: PaystackRequest, s: TestSettings, ref: string) {
+type Lookup = {
+  find: (reference: string) => Promise<Trial | null>;
+  fullyRefunded: (binding: string, id: number, amount: number) => Promise<boolean>;
+};
+
+// Reversed can also mean a dispute. Only add a historical receipt when an already
+// effective, verified full refund guarantees that this payment cannot grant access.
+async function recordable(t: { status: string; binding: string; id: number; amount: number }, lookup?: Lookup) {
+  if (t.status === "success") return true;
+  if (!lookup) return false;
+  if (!await lookup.fullyRefunded(t.binding, t.id, t.amount)) throw new Error("Awaiting payment reconciliation.");
+  return true;
+}
+
+async function originalSettings(s: TestSettings, email: string, lookup?: Lookup) {
+  if (!lookup) return s;
+  const reference = email.split("@")[0];
+  const trial = await lookup.find(reference);
+  if (!trial || trial.reference !== reference) return null;
+  return { ...s, plan: trial.plan, amount: trial.amount };
+}
+
+async function transaction(api: PaystackRequest, s: TestSettings, ref: string, lookup?: Lookup) {
   const response = z.object({ status: z.literal(true), data: txn }).safeParse(await api("/transaction/verify/" + encodeURIComponent(ref)));
   if (!response.success) return null;
   const t = response.data.data;
   const plan = typeof t.plan === "string" ? t.plan : t.plan?.plan_code;
-  if (t.reference !== ref || t.amount !== s.amount || (t.integration && t.integration !== s.merchant) ||
-      (plan && plan !== s.plan)) return null;
-  return t;
+  if (t.reference !== ref || (t.integration && t.integration !== s.merchant)) return null;
+  const original = await originalSettings(s, t.customer.email, lookup);
+  if (!original || t.amount !== original.amount || (plan && plan !== original.plan)) return null;
+  return { ...t, binding: bindingKey(original, t.customer.email.split("@")[0]) };
 }
 
 // Paystack bills monthly sign-ups on days 29–31 on the following 28th.
@@ -39,7 +63,7 @@ function firstPeriodEnd(start: string) {
 
 const ignored = Symbol("ignored");
 
-async function normalize(event: string, data: unknown, s: TestSettings, api: PaystackRequest) {
+async function normalize(event: string, data: unknown, s: TestSettings, api: PaystackRequest, lookup?: Lookup) {
   if (event === "charge.success") {
     const charge = z.object({ domain: z.literal("test"), integration: merchantId.optional(), id, reference,
       status: z.literal("success"), amount: id, currency: z.literal("NGN") }).safeParse(data);
@@ -47,20 +71,20 @@ async function normalize(event: string, data: unknown, s: TestSettings, api: Pay
     const c = charge.data;
     // Recurring charges arrive separately in invoice.update with authoritative period boundaries.
     if (!paymentReference.test(c.reference)) return ignored;
-    const t = await transaction(api, s, c.reference);
-    if (!t || t.status !== "success" || t.id !== c.id || t.amount !== c.amount ||
-        t.customer.email !== customerAddress(c.reference)) return null;
-    return { kind: "paid", eventKey: "charge." + t.id, subscriptionKey: bindingKey(s, c.reference),
+    const t = await transaction(api, s, c.reference, lookup);
+    if (!t || t.id !== c.id || t.amount !== c.amount || t.customer.email !== customerAddress(c.reference) ||
+        !await recordable(t, lookup)) return null;
+    return { kind: "paid", eventKey: "charge." + t.id, subscriptionKey: t.binding,
       paymentKey: String(t.id), amountMinor: t.amount, currency: t.currency, occurredAt: t.paid_at,
       periodStart: t.paid_at, periodEnd: firstPeriodEnd(t.paid_at) };
   }
   if (event === "refund.processed") {
     const refund = await confirmedRefund(data, s.merchant, api);
     if (!refund || !reference.safeParse(refund.reference).success) return null;
-    const t = await transaction(api, s, refund.reference);
+    const t = await transaction(api, s, refund.reference, lookup);
     if (!t || t.id !== refund.transactionId || refund.currency !== t.currency || refund.amountMinor > t.amount) return null;
     return { kind: "refund", eventKey: "refund." + t.id + "." + refund.amountMinor,
-      subscriptionKey: bindingKey(s, t.customer.email.split("@")[0]), paymentKey: String(t.id),
+      subscriptionKey: t.binding, paymentKey: String(t.id),
       amountMinor: refund.amountMinor, currency: t.currency, occurredAt: refund.occurredAt };
   }
 
@@ -73,18 +97,19 @@ async function normalize(event: string, data: unknown, s: TestSettings, api: Pay
   const response = z.object({ status: z.literal(true), data: subscription }).safeParse(await api("/subscription/" + subCode));
   if (!response.success) return null;
   const sub = response.data.data;
-  if (sub.subscription_code !== subCode || sub.integration !== s.merchant ||
-      !matchesPlan(s, sub.plan) || sub.amount !== s.amount) return null;
-  const subscriptionKey = bindingKey(s, sub.customer.email.split("@")[0]);
+  if (sub.subscription_code !== subCode || sub.integration !== s.merchant) return null;
+  const terms = await originalSettings(s, sub.customer.email, lookup);
+  if (!terms || !matchesPlan(terms, sub.plan) || sub.amount !== terms.amount) return null;
+  const subscriptionKey = bindingKey(terms, sub.customer.email.split("@")[0]);
   if (!bill) {
     // Only a current cancellation confirmed by the provider can change the account.
-    if (!["non-renewing", "cancelled", "complete"].includes(sub.status)) return null;
+    if (!["non-renewing", "cancelled", "complete", "completed"].includes(sub.status)) return null;
     const cancelAt = sub.status === "non-renewing" ? sub.next_payment_date : sub.updatedAt;
     if (!cancelAt) return null;
     return { kind: "cancel", subscriptionKey, occurredAt: sub.updatedAt, cancelAt,
       eventKey: "cancel." + subCode + "." + sub.updatedAt };
   }
-  if (bill.amount !== s.amount || bill.customer.email !== sub.customer.email) return null;
+  if (bill.amount !== terms.amount || bill.customer.email !== sub.customer.email) return null;
   const duration = Date.parse(bill.period_end) - Date.parse(bill.period_start);
   if (duration <= 0 || duration > 32 * 86400000) return null;
   if (event === "invoice.payment_failed") {
@@ -92,16 +117,16 @@ async function normalize(event: string, data: unknown, s: TestSettings, api: Pay
     return { kind: "failed", subscriptionKey, occurredAt: bill.period_start, eventKey: "failed." + bill.invoice_code };
   }
   if (!bill.paid) return ignored;
-  if (bill.transaction?.status !== "success" || bill.transaction.amount !== s.amount) return null;
+  if (bill.transaction?.status !== "success" || bill.transaction.amount !== terms.amount) return null;
   if (paymentReference.test(bill.transaction.reference)) return ignored;
-  const t = await transaction(api, s, bill.transaction.reference);
-  if (!t || t.status !== "success" || t.customer.email !== sub.customer.email) return null;
+  const t = await transaction(api, terms, bill.transaction.reference);
+  if (!t || t.customer.email !== sub.customer.email || !await recordable(t, lookup)) return null;
   return { kind: "paid", subscriptionKey, eventKey: "charge." + t.id, paymentKey: String(t.id),
     occurredAt: t.paid_at, periodStart: bill.period_start, periodEnd: bill.period_end,
     amountMinor: t.amount, currency: t.currency };
 }
 
-export function paystackAdapter(s: TestSettings, api: PaystackRequest): BillingAdapter {
+export function paystackAdapter(s: TestSettings, api: PaystackRequest, lookup?: Lookup): BillingAdapter {
   const { provider, mode, merchant } = s;
   return { provider, mode, merchant, async verify(raw, headers) {
     if (!verifyPaystackSignature(raw, headers, s.signingSecret)) return null;
@@ -110,7 +135,7 @@ export function paystackAdapter(s: TestSettings, api: PaystackRequest): BillingA
     catch { return null; }
     const parsed = z.object({ event: z.string().min(1), data: z.record(z.string(), z.unknown()) }).safeParse(input);
     if (!parsed.success) return null;
-    const result = await normalize(parsed.data.event, parsed.data.data, s, api);
+    const result = await normalize(parsed.data.event, parsed.data.data, s, api, lookup);
     if (result === ignored) return { merchant, mode, ignored: true as const };
     return result && { merchant, mode, event: result };
   } };
