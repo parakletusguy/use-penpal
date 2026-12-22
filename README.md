@@ -142,7 +142,9 @@ Etta's model tasks are versioned in `lib/etta-policy.ts`. A request may run one 
 
 ### Registration for a closed pilot
 
-Set `PENPAL_REGISTRATION_MODE=existing-only` on the server to stop new account creation from the PenPal email form. The default when omitted is `open`. An invalid or blank value stops new code requests. Existing codes can still be verified. An unknown address and an existing one see the same neutral code step in closed mode. The pilot invitation path returns to `/app/settings/pilot` after sign-in. Only the server can determine enrollment. The setting does not configure Supabase registration or rate limits. Verify those separately before opening a closed pilot.
+With `PENPAL_PILOT_ENABLED=1`, both the standard and pilot sign-in forms request codes for existing accounts only. This applies even if `PENPAL_REGISTRATION_MODE` is set to `open` or omitted. Set `PENPAL_REGISTRATION_MODE=existing-only` on the server to keep registration closed during a pilot pause. Outside an active pilot the default is `open`. A blank or invalid registration mode stops new requests and resends in either case. Researchers can still verify a code they already received.
+
+Closed sign-in shows the same neutral code step for existing and unknown addresses. The pilot link returns to `/app/settings/pilot` after sign-in. The server checks the signed-in account for an invitation. Verify Supabase registration and rate limits separately before opening a closed pilot. These app settings leave the Auth service configuration unchanged.
 
 ### Authorizing Etta tasks and limiting provider spend
 
@@ -169,6 +171,8 @@ When `matrix-extraction` is configured, a matrix editor can ask Etta to suggest 
 To enable **Include matches by meaning** in a development environment, authorize `evidence-search` with its exact embedding rate and apply the pgvector migration. Each opted-in search sends its query and up to 24 passages that still need embeddings to OpenAI. The project keeps those embeddings for later searches and deletes them with their passages. Keyword results remain available when meaning search fails or its allowance is reached. All five model tasks share 60 starts per account per UTC day, with 10 seconds between starts. Discover and DOI checks use a separate allowance. Plan and usage warns at 85% of each allowance. The writing preview computes the proposed reservation from the same serialized provider request and output limit as generation. The balance includes pending and unconfirmed reservations. Previewing consumes no attempt or tokens. A snapshot can change before dispatch, so the database still decides every reservation. If the balance lookup fails, the preview labels the balance unavailable. Failed reservation checks never dispatch a provider call.
 
 ## TRCA closed pilot
+
+The [benchmark enrollment command](scripts/pilot-enrollment.md) checks the approved existing test account and invitation window without changing records by default. Run it only against the isolated benchmark.
 
 On the approved pilot environment, provision each invitation in `research_pilot_enrollments` with the participant’s Auth user ID, the cohort `trca-january` or `trca-february`, and the agreed opening and closing timestamps. Keep entitlement grants separate. Enable `PENPAL_PILOT_ENABLED=1` to allow invited researchers to join through **Plan and usage → TRCA pilot** and rate Etta after a literature search returns results. An existing participant can withdraw after a pause or the cohort’s close. Their activity and rating are excluded from future reports, and account exports include their consent record.
 

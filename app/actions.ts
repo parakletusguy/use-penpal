@@ -3,6 +3,7 @@
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { emailCodeError } from "@/lib/email-code";
+import { pilotEnabled } from "@/lib/pilot";
 import { registrationMode, signInPath } from "@/lib/sign-in";
 import { createProject } from "@/lib/repository";
 import { requireSession, sessionClient } from "@/lib/supabase";
@@ -44,7 +45,7 @@ export async function signIn(state: SignInState, form: FormData): Promise<SignIn
     redirect(signInPath(form.get("destination")));
   }
 
-  const mode = registrationMode(process.env.PENPAL_REGISTRATION_MODE);
+  const mode = registrationMode(process.env.PENPAL_REGISTRATION_MODE, pilotEnabled());
   if (mode === "invalid") {
     const message = "New codes are temporarily unavailable. You can still use a code you already have.";
     return state?.step === "code" ? { ...codeStep, message } : { step: "email", message };

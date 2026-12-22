@@ -32,7 +32,7 @@ export default async function PilotSettings() {
         <div><h1>TRCA pilot</h1><p>Try the literature and citation workflow and share your experience.</p></div>
         <Link className="button secondary" href="/app/settings">Plan and usage</Link>
       </header>
-      {enrollment ? <PilotParticipation enrollment={enrollment} enabled={enabled}>
+      {enrollment ? <PilotParticipation key={session.id} ownerId={session.id} enrollment={enrollment} enabled={enabled}>
         {enabled && enrollment.status === "participating" && enrollment.consentedAt &&
           <Suspense fallback={<p role="status">Loading pilot tasks…</p>}>
             <ParticipantTasks session={session} cohort={enrollment.cohort} since={enrollment.consentedAt} />

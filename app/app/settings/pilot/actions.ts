@@ -23,6 +23,11 @@ export async function savePilotDecision(_state: PilotState, form: FormData): Pro
   try {
     const session = await getSession();
     if (!session) return reply("Sign in again to manage your pilot participation.");
+    // The invitation on screen may belong to a previous session in this browser.
+    const expectedOwner = z.uuid().safeParse(form.get("expectedOwnerId"));
+    if (!expectedOwner.success || expectedOwner.data !== session.id) {
+      return reply("The signed-in account changed. Reload the TRCA pilot page before continuing.");
+    }
     const { data, error } = await writer().rpc("update_research_pilot", {
       p_owner_id: session.id,
       p_action: action.action,

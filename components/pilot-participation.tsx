@@ -12,9 +12,10 @@ const date = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "sh
 const showDate = (value: string) => date.format(new Date(value)) + " UTC";
 const ratings = ["Not useful", "Slightly useful", "Moderately useful", "Useful", "Very useful"];
 
-function JoinPilot() {
+function JoinPilot({ ownerId }: { ownerId: string }) {
   const [state, submit, pending] = useActionState(savePilotDecision, null);
   return <form className="form-stack" action={submit}>
+    <input type="hidden" name="expectedOwnerId" value={ownerId} />
     <input type="hidden" name="action" value="join" />
     <input type="hidden" name="version" value={pilotConsentVersion} />
     <label className="check"><input type="checkbox" name="consent" required disabled={pending} />
@@ -24,11 +25,12 @@ function JoinPilot() {
   </form>;
 }
 
-function PilotRating({ rating }: { rating: number | null }) {
+function PilotRating({ ownerId, rating }: { ownerId: string; rating: number | null }) {
   const [state, submit, pending] = useActionState(savePilotDecision, null);
   return <section className="panel detail-panel form-stack" aria-labelledby="pilot-rating-title">
     <div><h2 id="pilot-rating-title">Rate Etta’s help</h2><p>Sharing your rating is optional.</p></div>
     <form className="form-stack" action={submit}>
+      <input type="hidden" name="expectedOwnerId" value={ownerId} />
       <input type="hidden" name="action" value="rate" />
       <div className="field">
         <label htmlFor="pilot-score">How useful was Etta for your research task?</label>
@@ -43,13 +45,14 @@ function PilotRating({ rating }: { rating: number | null }) {
   </section>;
 }
 
-function WithdrawPilot() {
+function WithdrawPilot({ ownerId }: { ownerId: string }) {
   const [open, setOpen] = useState(false);
   const [state, submit, pending] = useActionState(savePilotDecision, null);
   return <div>
     <button className="button secondary" type="button" onClick={() => setOpen(true)}>Withdraw from pilot</button>
     {open && <Modal title="Withdraw from the pilot?" onClose={() => setOpen(false)} dismissible={!pending}>
       <form className="form-stack" action={submit}>
+        <input type="hidden" name="expectedOwnerId" value={ownerId} />
         <input type="hidden" name="action" value="withdraw" />
         <input type="hidden" name="confirm" value="yes" />
         <p>PenPal will exclude your activity and rating from future pilot reports. You can continue using your saved projects.</p>
@@ -120,8 +123,8 @@ export function PilotTaskGuide({ cohort, projects }: {
   </section>;
 }
 
-export function PilotParticipation({ enrollment, enabled, children }: {
-  enrollment: PilotEnrollment; enabled: boolean; children?: ReactNode;
+export function PilotParticipation({ ownerId, enrollment, enabled, children }: {
+  ownerId: string; enrollment: PilotEnrollment; enabled: boolean; children?: ReactNode;
 }) {
   const { status, consentedAt, opensAt, closesAt } = enrollment;
   const statusLabel = {
@@ -137,12 +140,12 @@ export function PilotParticipation({ enrollment, enabled, children }: {
       {(status === "upcoming" || status === "invited") && <p>Participation is optional. PenPal uses saved activity dates
         from projects, searches, sources, evidence, and drafts. Pilot reports contain totals for activity, reported Etta token
         use, and optional ratings. Your projects stay private. You can withdraw at any time.</p>}
-      {enabled && status === "invited" && <JoinPilot />}
-      {consentedAt && status !== "withdrawn" && <WithdrawPilot />}
+      {enabled && status === "invited" && <JoinPilot ownerId={ownerId} />}
+      {consentedAt && status !== "withdrawn" && <WithdrawPilot ownerId={ownerId} />}
     </section>
     {children}
     {enabled && status === "participating" && (enrollment.canRate
-      ? <PilotRating rating={enrollment.rating} />
+      ? <PilotRating ownerId={ownerId} rating={enrollment.rating} />
       : <p>Complete a literature search with results to rate Etta’s help.</p>)}
   </>;
 }

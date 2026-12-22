@@ -62,7 +62,7 @@ export default async function PrivacySettings() {
       </section>
       <AccountDataExport projects={projects} />
       <ProjectDeletion projects={projects} initialReceipts={receipts} />
-      {accountDeletionEnabled() && <AccountDeletionControl />}
+      {accountDeletionEnabled() && <AccountDeletionControl key={session.id} ownerId={session.id} />}
       <PrivateFeedback />
     </main>
   </>;

@@ -49,6 +49,7 @@ test("an accepted email code opens the protected workspace and persists on reloa
   const project = "8ec7e4fc-520a-46eb-b427-2a218c5b5e3e";
   const otpRequests = [];
   const pilotReads = [];
+  let pilotWrites = 0;
   let enrollment = null;
   let codeRequests = 0;
   let verificationAttempts = 0;
@@ -91,6 +92,10 @@ test("an accepted email code opens the protected workspace and persists on reloa
         ? respond(200, fixtureSession())
         : respond(403, { code: "otp_expired", msg: "Invalid code" });
     }
+    if (url.pathname === "/rest/v1/rpc/update_research_pilot" && request.method === "POST") {
+      pilotWrites++;
+      return respond(200, "saved");
+    }
     if (url.pathname === "/rest/v1/rpc/read_research_pilot" && request.method === "POST") {
       if (request.headers.authorization !== "Bearer fixture-writer") return respond(403, {});
       let raw = "";
@@ -123,6 +128,7 @@ test("an accepted email code opens the protected workspace and persists on reloa
   });
 
   delete process.env.PENPAL_REGISTRATION_MODE;
+  process.env.PENPAL_PILOT_ENABLED = "0";
   const { request, submit, signOut, newClient } = await startEmailCodeSite(t, auth);
 
   assert.equal((await request("/app")).location, "/login");
@@ -283,6 +289,33 @@ test("an accepted email code opens the protected workspace and persists on reloa
   assert.equal(signOuts, 1);
   assert.equal(refreshes, 0, "A fresh session does not require renewal");
 
+  await t.test("an active pilot closes both login paths without looking up invitations before sign-in", async () => {
+    const original = process.env;
+    const readsBefore = pilotReads.length;
+    try {
+      process.env = { ...original, PENPAL_PILOT_ENABLED: "1" };
+      for (const path of ["/login", "/login?destination=pilot"]) {
+        if (path === "/login") process.env.PENPAL_REGISTRATION_MODE = "open";
+        else delete process.env.PENPAL_REGISTRATION_MODE;
+        const client = newClient();
+        const before = otpRequests.length;
+        const login = await client.request(path);
+        assert.match(login.html, /limited to existing PenPal accounts/);
+        const fields = path === "/login" ? {} : { destination: "pilot" };
+        const unknown = "unknown@example.test";
+        const sent = await client.submit(login, { ...fields, email: unknown, shouldCreateUser: "true" }, { path });
+        const neutral = "If this address has a PenPal account, check your inbox for a six-digit code.";
+        assertCodeMessage(sent.html, neutral, unknown);
+        const resent = await client.submit(sent, { ...fields, email: unknown, intent: "resend" }, { path });
+        assertCodeMessage(resent.html, neutral, unknown);
+        assert.deepEqual(otpRequests.slice(before), [[unknown, false], [unknown, false]]);
+      }
+      assert.equal(pilotReads.length, readsBefore);
+    } finally {
+      process.env = original;
+    }
+  });
+
   await t.test("existing accounts can follow pilot links without exposing registration or granting an invitation", async () => {
     const original = process.env;
     try {
@@ -328,12 +361,17 @@ test("an accepted email code opens the protected workspace and persists on reloa
       const invited = await client.request(pilot);
       assert.match(invited.html, /name="consent"/);
       assert.match(invited.html, />Join pilot</);
+      assert.ok(invited.html.includes('name="expectedOwnerId" value="' + user.id + '"'));
+      const stale = await client.submit(invited, { action: "join", consent: "on", version: "trca-pilot-v1",
+        expectedOwnerId: "c38349ff-fac3-4a84-b075-d066371b40df" }, { path: pilot, field: "consent" });
+      assert.match(stale.html, /The signed-in account changed/);
+      assert.equal(pilotWrites, 0, "No enrollment changes after an account switch");
       process.env.PENPAL_PILOT_ENABLED = "0";
       enrollment = { ...enrollment, status: "participating", consentedAt: "2027-01-02T00:00:00Z" };
       const paused = await client.request(pilot);
       assert.match(paused.html, />Withdraw from pilot</);
       assert.doesNotMatch(paused.html, />Join pilot</);
-      assert.deepEqual(pilotReads, [user.id, user.id, user.id]);
+      assert.deepEqual(pilotReads, [user.id, user.id, user.id, user.id]);
     } finally {
       process.env = original;
       enrollment = null;
@@ -349,6 +387,7 @@ test("an accepted email code opens the protected workspace and persists on reloa
       const login = await client.request("/login");
       const blocked = await client.submit(login, { email });
       assert.match(blocked.html, /New codes are temporarily unavailable/);
+      process.env.PENPAL_PILOT_ENABLED = "1";
       const resumed = await client.submit(blocked, { email, intent: "use-code" });
       const resend = await client.submit(resumed, { email, intent: "resend" });
       assertCodeMessage(resend.html, "New codes are temporarily unavailable");

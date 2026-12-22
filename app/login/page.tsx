@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { AppHeader } from "@/components/shell";
 import { SignInForm } from "@/components/forms";
 import { getSession } from "@/lib/supabase";
+import { pilotEnabled } from "@/lib/pilot";
 import { registrationMode, signInPath } from "@/lib/sign-in";
 
 export const metadata = { title: "Sign in" };
@@ -12,7 +13,7 @@ export default async function Login({ searchParams }: {
   const { expired, destination } = await searchParams;
   if (await getSession()) redirect(signInPath(destination));
   const pilot = destination === "pilot";
-  const existingOnly = registrationMode(process.env.PENPAL_REGISTRATION_MODE) === "existing-only";
+  const existingOnly = registrationMode(process.env.PENPAL_REGISTRATION_MODE, pilotEnabled()) === "existing-only";
   return (
     <>
       <AppHeader />
