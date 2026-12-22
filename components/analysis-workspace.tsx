@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type Ref } from "react";
+import Link from "next/link";
+import { projectPath } from "@/lib/workflow";
 import { EttaAvatar } from "@/components/primitives";
 import { analysisMetricLabels, explainAnalysis, formatAnalysisMetric, formatAnalysisNumber as numeric } from "@/lib/analysis-explanation";
 import { analysisParameters, type AnalysisParameters } from "@/lib/analysis-job";
@@ -43,7 +45,8 @@ function Chart({ chart }: { chart: NonNullable<RunResult["chart"]> }) {
   </figure>;
 }
 
-function RunDetails({ run, path, disabled, onRerun, headingRef }: {
+function RunDetails({ run, path, disabled, onRerun, headingRef, writingPath }: {
+  writingPath?: string;
   run: AnalysisRun; path: string; disabled: boolean; onRerun: (trigger: HTMLButtonElement) => void; headingRef: Ref<HTMLHeadingElement>;
 }) {
   const { result, manifest } = run;
@@ -87,6 +90,8 @@ function RunDetails({ run, path, disabled, onRerun, headingRef }: {
       </details>
     </>}
     <div className="project-action-buttons analysis-export-actions">
+      {writingPath && run.status === "completed" && result && manifest &&
+        <Link className="button primary" href={writingPath}>Review for manuscript</Link>}
       {run.manifest && <a className="button secondary" href={`${path}?run=${run.id}&download=manifest`}>Download run manifest</a>}
       {run.manifest && <a className="button secondary" href={`${path}?run=${run.id}&download=package`}>Download reproducibility package</a>}
       {run.status !== "running" && <button className="button secondary" type="button" aria-disabled={disabled || undefined}
@@ -95,7 +100,7 @@ function RunDetails({ run, path, disabled, onRerun, headingRef }: {
   </section>;
 }
 
-export function AnalysisWorkspace({ view, endpoint, dirty }: { view: DatasetView; endpoint: string; dirty: boolean }) {
+export function AnalysisWorkspace({ view, endpoint, dirty, writingProject }: { view: DatasetView; endpoint: string; dirty: boolean; writingProject?: string }) {
   const path = endpoint + "/analysis";
   const [history, setHistory] = useState<History>();
   const [historyError, setHistoryError] = useState("");
@@ -279,7 +284,8 @@ export function AnalysisWorkspace({ view, endpoint, dirty }: { view: DatasetView
       <div><button className="button primary" type="button" disabled={!first || (paired && !second) || dirty}
         aria-disabled={!canStart || undefined} onClick={submit}>Run analysis</button></div>
     </>}
-    {run && <RunDetails run={run} path={path} headingRef={runHeading} disabled={!canStart} onRerun={(trigger) => start(run.parameters, run.dataset_revision, trigger)} />}
+    {run && <RunDetails run={run} path={path} headingRef={runHeading}
+      writingPath={writingProject && !dirty && !busy ? projectPath(writingProject, "write") + "&dataset=" + view.dataset.id + "&run=" + run.id : undefined} disabled={!canStart} onRerun={(trigger) => start(run.parameters, run.dataset_revision, trigger)} />}
     {history && history.runs.length > 0 && <section className="form-stack" aria-label="Analysis history">
       <h3>Analysis history</h3>
       <ul ref={historyList} className="project-result-list">{history.runs.map((entry, index) => <li key={entry.id} className="guide-source">

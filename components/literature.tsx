@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useId, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Bookmark, BookOpen, ChevronDown, ExternalLink, Info, Plus, Search } from "lucide-react";
 import { projectRequest } from "@/lib/api-client";
-import { discoverySubjects, hasOpenAlexOnlyFilters, projectPath, searchesCrossref, type DiscoveryRecord, type DuplicateReview, type EvidencePassage,
+import { verificationLabels, discoverySubjects, hasOpenAlexOnlyFilters, projectPath, searchesCrossref, type DiscoveryRecord, type DuplicateReview, type EvidencePassage,
   type SavedSource, type SearchInput, type SourceSaveResponse } from "@/lib/workflow";
 import { openAlexCountries } from "@/lib/openalex-countries";
 import { AccessBadge, EttaAvatar, EttaHeading, Modal, UserSuppliedBadge, VerificationBadge } from "@/components/primitives";
@@ -54,6 +54,14 @@ export function Literature({ projectId, title, initialSources, initialSource, in
   const previousAffiliation = openAlexCountries.find(([code]) => code === lastSuccess?.input.affiliationCountry)?.[1];
   const resultScope = [previousSubject, previousAffiliation && `${previousAffiliation} affiliation`].filter(Boolean).join(" · ");
   const [saved, setSaved] = useState(initialSources);
+  const [libraryQuery, setLibraryQuery] = useState("");
+  const [verification, setVerification] = useState("");
+  const [abstract, setAbstract] = useState("");
+  const libraryInput = useRef<HTMLInputElement>(null);
+  function clearLibraryFilters() {
+    setLibraryQuery(""); setVerification(""); setAbstract("");
+    libraryInput.current?.focus();
+  }
   const [selected, setSelected] = useState<DiscoveryRecord | null>(initialSource ?? null);
   const [linkedPassage, setLinkedPassage] = useState(initialPassage);
   const [tab, setTab] = useState<"find" | "saved" | "evidence" | "matrix">(
@@ -92,7 +100,7 @@ export function Literature({ projectId, title, initialSources, initialSource, in
   const sameSource = (a: DiscoveryRecord, b: DiscoveryRecord) =>
     Boolean((a.workId && a.workId === b.workId) || (a.doi && a.doi === b.doi));
   const selectedSaved = selected ? saved.find((source) =>
-    ("id" in selected && selected.id === source.id) || sameSource(source, selected)) : undefined;
+    "id" in selected ? selected.id === source.id : sameSource(source, selected)) : undefined;
 
   function startSearch(search: SearchInput = input) {
     if (!canStart) return;
@@ -243,7 +251,14 @@ export function Literature({ projectId, title, initialSources, initialSource, in
       <button className="button secondary" type="button" onClick={() => startSearch()} disabled={!canStart}><Search size={17} aria-hidden="true" />Run search</button>
     </>
   );
-  const sourceList = tab === "saved" ? saved : lastSuccess?.results;
+  const terms = libraryQuery.trim().toLowerCase().replace(/https?:\/\/(?:dx\.)?doi\.org\//g, "").split(/\s+/).filter(Boolean);
+  const sourceList = tab === "saved" ? saved.filter(source => {
+    const state = source.provider === "manual" ? "manual" : source.verification;
+    if (verification && verification !== state) return false;
+    if (abstract && (abstract === "yes") !== Boolean(source.abstract?.trim())) return false;
+    const record = [source.title, ...source.authors, source.doi, source.year, source.publication].join(" ").toLowerCase();
+    return terms.every(term => record.includes(term));
+  }) : lastSuccess?.results;
   const previousResults = tab === "find" && Boolean(starting || uncertainStart || job?.status !== "succeeded");
   const showEmpty = tab === "saved" || (!action && !pending && !validation && !failure &&
     (!job || job.status === "succeeded"));
@@ -367,13 +382,39 @@ export function Literature({ projectId, title, initialSources, initialSource, in
               {coverageLimited && <p>Results from the provider that responded are shown. Search again to check both providers.</p>}
             </div>
           )}
-          <p className={sourceList?.length ? "result-count" : "sr-only"} role="status" aria-atomic="true">
+          {tab === "saved" && saved.length > 0 && <section className="panel detail-panel form-stack" aria-label="Filter saved sources">
+            <label className="field">Search saved sources
+              <input type="search" ref={libraryInput} value={libraryQuery} maxLength={300}
+                placeholder="Title, author, DOI, journal or year" onChange={e => setLibraryQuery(e.target.value)} />
+            </label>
+            <div className="workspace-filters">
+              <label className="field">Verification
+                <select value={verification} onChange={e => setVerification(e.target.value)}>
+                  <option value="">All records</option>
+                  {Object.entries(verificationLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+                  <option value="manual">User supplied</option>
+                </select>
+              </label>
+              <label className="field">Abstract
+                <select value={abstract} onChange={e => setAbstract(e.target.value)}>
+                  <option value="">Any availability</option>
+                  <option value="yes">With abstract</option>
+                  <option value="no">Without abstract</option>
+                </select>
+              </label>
+            </div>
+            <div className="heading-actions">
+              <span role="status">{sourceList?.length ?? 0} of {saved.length} loaded sources</span>
+              <button type="button" className="text-button inline-link" onClick={clearLibraryFilters}>Clear filters</button>
+            </div>
+          </section>}
+          {tab !== "saved" && <p className={sourceList?.length ? "result-count" : "sr-only"} role="status" aria-atomic="true">
             {sourceList?.length ? <>
-                {previousResults ? `Previous results · ${sourceList.length}` : `${sourceList.length} ${tab === "saved" ? "saved" : "found"}`}
+                {previousResults ? `Previous results · ${sourceList.length}` : `${sourceList.length} found`}
                 {" "}{sourceList.length === 1 ? "source" : "sources"}
                 {tab === "find" && <> for <strong>{lastSuccess?.input.query}</strong>{resultScope && ` · ${resultScope}`}</>}
             </> : tab === "find" && lastSuccess && showEmpty ? `No sources found for ${lastSuccess.input.query}.` : null}
-          </p>
+          </p>}
           {sourceList?.length ? (
               <ul>
                 {sourceList.map((source) => (
@@ -401,9 +442,9 @@ export function Literature({ projectId, title, initialSources, initialSource, in
           ) : showEmpty && (
             <div className="panel empty-panel">
               <span className="tile-icon"><BookOpen size={23} aria-hidden="true" /></span>
-              <h2>{tab === "saved" ? "No saved sources yet" : lastSuccess ?
+              <h2>{tab === "saved" ? saved.length ? "No saved sources match" : "No saved sources yet" : lastSuccess ?
                 coverageLimited ? "No matches from the provider that responded" : "No matching records" : "Search your research topic"}</h2>
-              <p>{tab === "saved" ? "Sources you save appear here." : lastSuccess ? <>Edit your search terms for <strong>{lastSuccess.input.query}</strong> or remove a filter.</> : "Use keywords and a place to explore the literature. Check what you can read before saving a source."}</p>
+              <p>{tab === "saved" ? saved.length ? "Try a shorter search or clear the filters." : "Sources you save appear here." : lastSuccess ? <>Edit your search terms for <strong>{lastSuccess.input.query}</strong> or remove a filter.</> : "Use keywords and a place to explore the literature. Check what you can read before saving a source."}</p>
             </div>
           )}
         </div>

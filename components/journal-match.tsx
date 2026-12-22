@@ -31,10 +31,62 @@ function feeLabel(fee: NonNullable<JournalMatch["fees"]>["value"]) {
   return `${apc} · ${other}`;
 }
 
-function JournalCard({ match, projectId, articleType }: { match: JournalMatch; projectId: string; articleType: JournalSearchInput["articleType"] }) {
+function JournalComparison({ matches, remove, clear }: {
+  matches: JournalMatch[]; remove: (id: string) => void; clear: () => void;
+}) {
+  return <section className="panel detail-panel form-stack journal-card" aria-label="Compare journals">
+    <div className="heading-actions"><h3>Compare journals</h3>
+      <button type="button" className="text-button inline-link" onClick={clear}>Clear comparison</button></div>
+    <p role="status">{matches.length} of 3 selected. {matches.length === 1 ? "Choose another journal below." : "Shown in the original ranking order."}</p>
+    {matches.length > 1 && <div className="dataset-grid-scroll" role="region" tabIndex={0} aria-label="Selected journals">
+      <table className="journal-compare">
+        <thead><tr><th scope="col">Criteria</th>{matches.map(m => <th key={m.id} scope="col">
+          <ExternalLink href={m.identity.url}>{m.title}</ExternalLink>
+          <button type="button" className="text-button inline-link" onClick={() => remove(m.id)}>
+            Remove<span className="sr-only"> {m.title}</span>
+          </button>
+        </th>)}</tr></thead>
+        <tbody>
+          <tr><th scope="row">Scope fit</th>{matches.map(m => <td key={m.id}>
+            {m.score.scope}/50 · {m.score.matchedTerms.join(", ")}
+            {m.scope && <EvidenceLink {...m.scope} />}
+          </td>)}</tr>
+          <tr><th scope="row">Access</th>{matches.map(m => <td key={m.id}>
+            {m.access ? <>{m.access.value === "open" ? "Open access" : "Mixed or subscription access"}<EvidenceLink {...m.access} /></> : unknown}
+          </td>)}</tr>
+          <tr><th scope="row">Fees</th>{matches.map(m => <td key={m.id}>
+            {m.fees ? <>{feeLabel(m.fees.value)}<EvidenceLink {...m.fees} /></> : unknown}
+          </td>)}</tr>
+          <tr><th scope="row">Index records</th>{matches.map(m => <td key={m.id}>
+            {m.indexing.length ? m.indexing.map(({ value, evidence }) =>
+              <div key={value}><ExternalLink href={evidence.url}>{value} listing</ExternalLink></div>) : unknown}
+          </td>)}</tr>
+          <tr><th scope="row">Author instructions</th>{matches.map(m => <td key={m.id}>
+            {m.instructions ? <ExternalLink href={m.instructions.value}>Read requirements</ExternalLink> : unknown}
+          </td>)}</tr>
+          <tr><th scope="row">Relationship</th>{matches.map(m => <td key={m.id}>
+            {m.relationship === "ijsds" ? "IJSDS · Affiliated and editorially independent" : "No PenPal affiliation recorded"}
+          </td>)}</tr>
+          <tr><th scope="row">Retrieved</th>{matches.map(m => <td key={m.id}>
+            <time dateTime={m.identity.retrievedAt}>{date.format(new Date(m.identity.retrievedAt))} UTC</time>
+          </td>)}</tr>
+        </tbody>
+      </table>
+    </div>}
+  </section>;
+}
+
+function JournalCard({ match, projectId, articleType, selected, full, toggle, target }: {
+  selected: boolean; full: boolean; toggle: () => void; target: string; match: JournalMatch; projectId: string; articleType: JournalSearchInput["articleType"] }) {
   const score = match.score;
   return <article className="panel detail-panel form-stack journal-card">
     <div><h3>{match.title}</h3><p>{[match.publisher, match.issns.length ? `ISSN ${match.issns.join(" / ")}` : undefined].filter(Boolean).join(" · ")}</p></div>
+    <div className="heading-actions">
+      <label className="journal-fee"><input type="checkbox" checked={selected} disabled={!selected && full}
+        onChange={toggle} />Compare<span className="sr-only"> {match.title}</span></label>
+      {selected && <a className="inline-link" href={"#" + target}>View comparison</a>}
+      {!selected && full && <span className="profile-field-note">Remove a journal to compare another.</span>}
+    </div>
     <dl className="journal-facts">
       <div><dt>Scope</dt><dd>{match.scope ? <>{match.scope.value.join(", ") || "Publisher scope statement available"}<EvidenceLink {...match.scope} /></> : unknown}</dd></div>
       <div><dt>Access model</dt><dd>{match.access ? <>{match.access.value === "open" ? "Open access" : "Mixed or subscription access"}<EvidenceLink {...match.access} /></> : unknown}</dd></div>
@@ -85,6 +137,10 @@ export function JournalMatching({ projectId, title, version, keywords, hasAbstra
   const [input, setInput] = useState<JournalSearchInput>({ version, keywords, articleType: "research", access: "any", fees: "any", indexing: "any" });
   const [result, setResult] = useState<{ report: JournalResponse; criteria: JournalSearchInput }>();
   const [pending, setPending] = useState(false);
+  const [chosen, setChosen] = useState<string[]>([]);
+  function toggleJournal(id: string) {
+    setChosen(ids => ids.includes(id) ? ids.filter(item => item !== id) : ids.length < 3 ? [...ids, id] : ids);
+  }
   const [error, setError] = useState("");
   const [stale, setStale] = useState(false);
   const changed = result && Object.keys(input).some((key) => input[key as keyof JournalSearchInput] !== result.criteria[key as keyof JournalSearchInput]);
@@ -95,6 +151,7 @@ export function JournalMatching({ projectId, title, version, keywords, hasAbstra
     try {
       const report = await requestJson<JournalResponse>(`/api/projects/${projectId}/journals`, { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(input), signal: AbortSignal.timeout(20_000) });
+      setChosen([]);
       setResult({ report, criteria: input });
     } catch (failure) {
       setStale(failure instanceof ProjectRequestError && failure.status === 409);
@@ -141,7 +198,13 @@ export function JournalMatching({ projectId, title, version, keywords, hasAbstra
           <p role="status">{result.report.matches.length ? `${result.report.matches.length} ${result.report.matches.length === 1 ? "journal" : "journals"} matched.`
             : "No journals matched the criteria in the available records."}</p>
           <p className="profile-field-note">{journalProviders.map((provider) => `${journalProviderNames[provider]} · ${statuses[result.report.coverage[provider]]}`).join(" | ")}</p>
-          {result.report.matches.map((match) => <JournalCard key={match.id} match={match} projectId={projectId} articleType={result.criteria.articleType} />)}
+          {chosen.length > 0 && <div tabIndex={-1} id={formId + "-comparison"}>
+            <JournalComparison matches={result.report.matches.filter(m => chosen.includes(m.id))}
+              remove={toggleJournal} clear={() => setChosen([])} />
+          </div>}
+          {result.report.matches.map((match) => <JournalCard key={match.id} match={match} projectId={projectId}
+            articleType={result.criteria.articleType} selected={chosen.includes(match.id)} full={chosen.length >= 3}
+            toggle={() => toggleJournal(match.id)} target={formId + "-comparison"} />)}
         </>}
       </section>
     </div>

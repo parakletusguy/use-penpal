@@ -80,7 +80,7 @@ function ColumnSettings({ view, column, setColumn, setting, onChange, disabled }
   </section>;
 }
 
-export function DatasetWorkspace({ projectId }: { projectId: string }) {
+export function DatasetWorkspace({ projectId, completedStudy }: { projectId: string; completedStudy: boolean }) {
   const path = "/api/projects/" + projectId + "/datasets";
   const [collection, setCollection] = useState<DatasetList>();
   const [view, setView] = useState<DatasetView>();
@@ -285,6 +285,6 @@ export function DatasetWorkspace({ projectId }: { projectId: string }) {
       </div>
       <RowsPreview view={inspected} />
     </section>}
-    {view && <AnalysisWorkspace key={view.dataset.id + ":" + view.revision} view={view} endpoint={endpoint} dirty={busy || changed} />}
+    {view && <AnalysisWorkspace key={view.dataset.id + ":" + view.revision} view={view} endpoint={endpoint} writingProject={completedStudy ? projectId : undefined} dirty={busy || changed} />}
   </section>;
 }

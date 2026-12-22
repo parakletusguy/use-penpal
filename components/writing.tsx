@@ -6,7 +6,7 @@ import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import { Node, type JSONContent } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import type { Node as EditorNode } from "@tiptap/pm/model";
-import { NodeSelection } from "@tiptap/pm/state";
+import { NodeSelection, TextSelection } from "@tiptap/pm/state";
 import { Bold, BookOpen, Check, Download, History, Italic, List, ListOrdered, Quote, Save, SearchCheck, Table2 } from "lucide-react";
 import { citationLabels, referenceOrder, type CitationOption } from "@/lib/citation-labels";
 import { ProjectRequestError, projectRequest } from "@/lib/api-client";
@@ -29,6 +29,8 @@ import { ManuscriptExportDialog } from "@/components/manuscript-export";
 import { ManuscriptTable, ManuscriptTableDialog } from "@/components/manuscript-table";
 import type { ManuscriptTableAttrs } from "@/lib/manuscript-table";
 import { ManuscriptAlignmentDialog } from "@/components/manuscript-alignment";
+import { AnalysisToDraft } from "@/components/analysis-to-draft";
+import { resultsBlocks, type ResultsPreview } from "@/lib/analysis-writing";
 import { ManuscriptPreparationDialog } from "@/components/manuscript-preparation";
 import { WritingSuggestionDialog, WritingSuggestionsList, type SelectedWriting } from "@/components/writing-suggestion";
 import { readWritingSelection, type WritingSuggestion } from "@/lib/writing-suggestions";
@@ -134,10 +136,11 @@ function DraftNotice({ message }: { message: string }) {
 }
 
 export function Writing({ id, ownerId, title, document, version, initialCitationStyle = defaultCitationStyle, citationOptions, auditSources,
-  profileTopic, profileReviews, requestedSection, requestedParagraph, requestedAudit, suggestionsAvailable, claimsAvailable, abstractSourceIds }: {
+  profileTopic, profileReviews, requestedSection, requestedParagraph, requestedAudit, analysis, completedStudy, suggestionsAvailable, claimsAvailable, abstractSourceIds }: {
   id: string; ownerId: string; title: string; document: Draft; version: number;
   profileTopic: string; profileReviews: string[]; requestedSection?: string; requestedParagraph?: { paragraph: number; version: number }; requestedAudit: boolean;
   initialCitationStyle?: CitationStyle;
+  completedStudy: boolean; analysis?: ResultsPreview | null;
   citationOptions: Record<CitationStyle, CitationOption[]>;
   auditSources: AuditSource[];
   suggestionsAvailable: boolean; claimsAvailable: boolean;
@@ -541,6 +544,39 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
     return true;
   }
 
+  function insertResults(section: string, table: boolean) {
+    if (!analysis || !completedStudy || !editor || busy.current || pendingSave.current || saveConflict.current ||
+        status !== "saved" || draftVersion.current !== savedRevision) return "Save the current revision before adding results.";
+    const doc = editor.state.doc;
+    if (doc.textContent.includes(analysis.id)) return "This analysis is already in the draft. Check the existing run reference before adding it again.";
+    let start = -1, end = -1;
+    doc.forEach((node, pos) => {
+      if (node.type.name !== "sectionHeading") return;
+      if (start >= 0 && end < 0) end = pos;
+      if (node.attrs.id === section) start = pos + node.nodeSize;
+    });
+    if (start < 0) return "That section changed. Choose a section from the current outline.";
+    if (end < 0) end = doc.content.size;
+    // Replace only an empty placeholder. An existing paragraph, list or table is never overwritten.
+    const placeholder = doc.nodeAt(start);
+    const empty = placeholder?.type.name === "paragraph" && !placeholder.content.size &&
+      !placeholder.attrs.listKind && start + placeholder.nodeSize === end;
+    const pos = empty ? start : end;
+    const nodes = resultsBlocks(analysis, table).map(block => editor.schema.nodeFromJSON(block));
+    const transaction = editor.state.tr.replaceWith(pos, end, nodes);
+    const candidate = draftSchema.safeParse(transaction.doc.toJSON());
+    if (!candidate.success || JSON.stringify(candidate.data).length > 195_000) {
+      return "The results would exceed the draft limits. Try a shorter draft or leave out the table.";
+    }
+    transaction.setSelection(TextSelection.create(transaction.doc, pos + 1));
+    editor.view.dispatch(transaction.scrollIntoView());
+    editor.commands.focus();
+    setCurrentSection(section);
+    setDraftNotice("Added the analysis and its run reference. You can edit the text or undo the insertion.");
+    void saveDraft();
+    return null;
+  }
+
   function insertCitation() {
     const citation = options.get(chosen);
     if (!editor || !citation) return;
@@ -591,6 +627,8 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
         setMessage("");
         setPreparationVersion(savedRevision);
       }}>Prepare manuscript</button>
+      {completedStudy && status === "saved" && <Link className="inline-link" href={projectPath(id, "data")}>
+        Choose a saved analysis for Results</Link>}
       {suggestionsAvailable ? <button className="button secondary" type="button" disabled={!editor}
         onMouseDown={(event) => event.preventDefault()} onClick={openWritingSuggestion}>Ask Etta to edit</button>
         : <p className="etta-note">Writing suggestions are unavailable for this deployment.</p>}
@@ -635,6 +673,9 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
       </p>
       {message && <p className="notice warning" role="alert">{message}</p>}
       <DraftNotice message={draftNotice} />
+      {analysis !== undefined && <AnalysisToDraft key={analysis?.id ?? "missing"} projectId={id} preview={analysis}
+        sections={outlineOf(structuredDraft)} ready={Boolean(editor) && status === "saved"} version={savedRevision}
+        onInsert={insertResults} />}
       {status === "offline" && <p className="notice warning" role="status">
         {localStored ? "Your unsaved edits are kept in this tab. PenPal will retry when you reconnect."
           : "Your unsaved edits are still in the editor. Keep this tab open and retry when you reconnect."}

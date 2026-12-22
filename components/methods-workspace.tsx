@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useId, useRef, useState } from "react";
+import { downloadSheet } from "@/lib/spreadsheet-csv";
 import { History, Save } from "lucide-react";
 import { EthicsFields, EthicsSnapshot } from "@/components/methods-ethics";
 import { EttaAvatar, Modal, useRevisionFocus } from "@/components/primitives";
@@ -106,6 +107,18 @@ export function MethodsPlanEditor({ projectId, initial, initialQuotes, sources }
   const changedProfile = revision !== null && revision.profile_version !== profileVersion;
   const changedPlan = !revision || JSON.stringify(plan) !== JSON.stringify(revision.plan);
   const issues = planIssues(plan, profile);
+  function downloadAlignment() {
+    const saved = revision && !changedPlan && !changedProfile;
+    const state = !saved ? "Working draft" : revision.confirmed_at ? "Confirmed by researcher" : "Saved draft";
+    downloadSheet("penpal-methods-alignment.csv", [
+      ["Status", "Plan revision", "Research profile", "Confirmed at", "Design", "Objective",
+        ...selections.map(item => item.label), ...responses.map(item => item.label), "Mapping checks"],
+      ...plan.rows.map(row => [state, saved ? revision.version : "", profileVersionText(profileVersion),
+        saved ? revision.confirmed_at ?? "" : "", plan.design ? designOptions[plan.design].title : "Design unselected",
+        row.objective, ...selections.map(({ key }) => row[key]), ...responses.map(({ key }) => row[key] ?? ""),
+        mappingIssues(row, plan.design, profile).join(" ")]),
+    ]);
+  }
   const design = plan.design ? designOptions[plan.design] : null;
 
   function edit(value: MethodsPlan) {
@@ -192,6 +205,11 @@ export function MethodsPlanEditor({ projectId, initial, initialQuotes, sources }
             <button className="button secondary" type="button" disabled={busy}
               onClick={() => edit(updateObjectives(plan, profile.objectives))}>Match current objectives</button>}
         </header>
+        {plan.rows.length > 0 && <div className="heading-actions">
+          <p className="profile-field-note">{plan.rows.filter(row => !mappingIssues(row, plan.design, profile).length).length} of {plan.rows.length} objectives mapped without warnings.
+            {(changedPlan || changedProfile) && " The spreadsheet includes current edits as a working draft."}</p>
+          <button className="button secondary" type="button" onClick={downloadAlignment}>Download alignment CSV</button>
+        </div>}
         {!plan.rows.length && <p>{profile.objectives.length
           ? "Choose Match current objectives to bring your saved objectives into this plan."
           : "Add objectives in the research profile to start the alignment matrix."}</p>}

@@ -466,6 +466,21 @@ p.search-permission { color: var(--muted); font-size: .9rem; }
 .review-nav [aria-current="page"] { background: var(--selected); color: var(--action); }
 .journal-layout { display: grid; grid-template-columns: minmax(15rem, 1fr) minmax(0, 2fr); gap: 1.25rem; align-items: start; }
 .journal-card { overflow-wrap: anywhere; }
+.workspace-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr)); gap: .8rem; }
+.workspace-filters .field, .workspace-filters select, .analysis-to-draft, .analysis-to-draft .field { min-width: 0; max-width: 100%; }
+.analysis-to-draft { overflow-wrap: anywhere; }
+.analysis-to-draft caption { text-align: left; white-space: normal; }
+.journal-layout [id$="-comparison"] { min-width: 0; max-width: 100%; contain: inline-size; }
+.journal-layout .journal-card { grid-template-columns: minmax(0, 1fr); }
+.journal-card .dataset-grid-scroll { position: relative; width: 100%; min-width: 0; contain: inline-size; }
+.journal-compare { width: 100%; border-collapse: collapse; table-layout: auto; }
+.journal-compare th, .journal-compare td { padding: .8rem; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
+.journal-compare th { color: var(--ink); }
+.journal-compare td { min-width: 11rem; max-width: 18rem; }
+.journal-compare th:first-child { min-width: 6.5rem; }
+.journal-compare button { display: block; margin-top: .5rem; }
+.manuscript-review h2[tabindex], .journal-layout [tabindex="-1"] { scroll-margin-top: 6rem; }
+
 .journal-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .85rem; margin: 0; }
 .journal-facts dt { font-weight: 650; }
 .journal-facts dd { margin: .2rem 0 0; }

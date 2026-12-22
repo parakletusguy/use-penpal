@@ -10,6 +10,8 @@ import { ResearchProfileForm } from "@/components/research-profile";
 import { ProjectNotes } from "@/components/project-notes";
 import { ProjectSearchPanel } from "@/components/project-search-panel";
 import { MethodsPlanEditor } from "@/components/methods-workspace";
+import { readAnalysisRun } from "@/lib/analysis-run-store";
+import { prepareResults } from "@/lib/analysis-writing";
 import { DatasetWorkspace } from "@/components/dataset-workspace";
 import { JournalMatching } from "@/components/journal-match";
 import { ManuscriptReview } from "@/components/manuscript-review";
@@ -31,6 +33,7 @@ type Props = {
   params: Promise<{ id: string }>;
   searchParams: Promise<{
     view?: string; source?: string; text?: string; passage?: string; section?: string; review?: string;
+    dataset?: string; run?: string;
     note?: string; notePage?: string; new?: string; paragraph?: string; reviewVersion?: string; tab?: string;
   }>;
 };
@@ -66,6 +69,13 @@ export default async function Workspace({ params, searchParams }: Props) {
     view === "search" || view === "notes" || view === "methods" || view === "data" || view === "review" ? Promise.resolve([]) : readProfileReviews(session, id),
   ]);
   if (!project) notFound();
+  const runId = projectIdSchema.safeParse(search.run);
+  const dataset = projectIdSchema.safeParse(search.dataset);
+  const wantsResults = view === "write" && project.mode === "completed" && search.run !== undefined;
+  const results = wantsResults && runId.success && dataset.success
+    ? await readAnalysisRun({ session, projectId: id, datasetId: dataset.data }, runId.data)
+      .then(run => run && prepareResults(run, dataset.data)).catch(() => null)
+    : null;
   const methods = view === "methods" ? await readMethodsWorkspace(session, project) : null;
   const methodsQuotes = methods ? await resolveMethodsQuotes(session, id, methods.revision?.plan.qualitative) : {};
   const profile = savedProfile ?? profileBaseline(project);
@@ -112,13 +122,14 @@ export default async function Workspace({ params, searchParams }: Props) {
               document={manuscript} version={project.draft_version} initialCitationStyle={project.citation_style}
               profileTopic={profile.profile.topic} profileReviews={pending.filter(({ area }) => area !== "analysis").map(({ area }) => reviewLabels[area])}
               requestedSection={typeof search.section === "string" ? search.section.slice(0, 72) : undefined}
-              requestedParagraph={requestedParagraph}
+              requestedParagraph={requestedParagraph} analysis={wantsResults ? results : undefined}
+              completedStudy={project.mode === "completed"}
               requestedAudit={search.review === "citations"}
               suggestionsAvailable={enabledModelTask("writing-suggestion")} claimsAvailable={enabledModelTask("claim-check")}
               abstractSourceIds={sources.filter(({ abstract }) => Boolean(abstract?.trim())).map(({ id }) => id)}
               citationOptions={citationCatalog(sources)} auditSources={sources.map(toAuditSource)} />
             : view === "search" ? <ProjectSearchPanel key={id} projectId={id} />
-            : view === "data" ? <DatasetWorkspace key={id} projectId={id} />
+            : view === "data" ? <DatasetWorkspace key={id} projectId={id} completedStudy={project.mode === "completed"} />
             : view === "review" ? <>
               <nav className="review-nav" aria-label="Manuscript review views">
                 <Link className="button secondary" href={projectPath(id, "review")} aria-current={!journalTab ? "page" : undefined}>Review findings</Link>

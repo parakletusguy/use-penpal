@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { downloadSheet } from "@/lib/spreadsheet-csv";
 import { Pencil } from "lucide-react";
 import { requestJson } from "@/lib/api-client";
 import { matrixFields, matrixLabels, matrixStatusLabels, type MatrixEntry, type MatrixField } from "@/lib/matrix-fields";
@@ -59,7 +60,32 @@ export function LiteratureMatrix({ projectId, sources, suggestionsAvailable, onO
     <button className="button secondary" type="button" onClick={onOpenLibrary}>Go to Discover</button>
   </div>;
 
+  const cells = sources.flatMap(source => matrixFields.map(field =>
+    ({ source, field, entry: byKey.get(fieldKey(source.id, field)) })));
+  const reviewed = cells.filter(({ entry }) => entry && entry.status !== "not-reviewed").length;
+  const missing = cells.filter(({ entry }) => entry?.status === "recorded" && !(entry.text_id && entry.passage_no)).length;
+  function exportMatrix() {
+    downloadSheet("penpal-literature-matrix.csv", [
+      ["Title", "Authors", "Year", "DOI", "Source ID", "Field", "Review status", "Detail", "Locator", "Passage", "Project link"],
+      ...cells.map(({ source, field, entry }) => {
+        const linked = entry?.text_id && entry.passage_no;
+        const path = linked ? passagePath(projectId, { source_id: source.id, text_id: entry.text_id!, passage_no: entry.passage_no! })
+          : sourcePath(projectId, source.id);
+        return [source.title, source.authors.join(", "), source.year ?? "", source.doi ?? "", source.id, matrixLabels[field],
+          entry?.status === "recorded" ? "Recorded" : matrixStatusLabels[entry?.status ?? "not-reviewed"],
+          entry?.detail ?? "", entry?.locator ?? "", linked || "", window.location.origin + path];
+      }),
+    ]);
+  }
+
   return <section aria-label="Compare saved sources">
+    <div className="heading-actions">
+      <div><h2>Literature matrix</h2>
+        <p role="status">{reviewed} of {cells.length} fields reviewed · {missing} recorded without a passage</p>
+        <p className="profile-field-note">Download the loaded sources and all seven fields. Evidence links require project access.</p>
+      </div>
+      <button className="button secondary" type="button" onClick={exportMatrix}>Download matrix CSV</button>
+    </div>
     {notice && <p className="notice success" role="status">{notice}</p>}
     <div className="matrix-scroll" role="region" tabIndex={0} aria-label="Literature matrix, scroll to see study fields">
       <table className="matrix-table" role="table">

@@ -5,20 +5,10 @@ import { encodeAnalysisJob, packAnalysisJob } from "./analysis-job.ts";
 import { procedureLabels, type AnalysisRun } from "./analysis-run.ts";
 import { evaluateDatasetCell, inspectDataset, type DatasetColumnSetting, type DatasetContent, type DatasetSummary } from "./dataset.ts";
 
-type Cell = string | number | boolean | null;
+import { csvLine, type Cell } from "./spreadsheet-csv.ts";
 type DatasetSource = { dataset: DatasetSummary; content: DatasetContent; settings: DatasetColumnSetting[] };
 const digest = (value: Uint8Array) => createHash("sha256").update(value).digest("hex");
 const asJson = (value: unknown) => strToU8(JSON.stringify(value, null, 2) + "\n");
-const csvFormula = /^[\t\r\n]|^[\s\u200b-\u200d\ufeff]*[=+\-@＝＋－＠]/u;
-
-function csvField(value: Cell) {
-  if (value === null) return "";
-  if (typeof value !== "string") return String(value);
-  const text = (csvFormula.test(value) ? "'" : "") + value;
-  return '"' + text.replace(/"/g, '""') + '"';
-}
-
-const csvLine = (cells: Cell[]) => cells.map(csvField).join(",");
 const csv = (rows: Cell[][]) => strToU8(rows.map(csvLine).join("\r\n") + "\r\n");
 
 export function cleanedDatasetCsv(content: DatasetContent, settings: DatasetColumnSetting[]) {
