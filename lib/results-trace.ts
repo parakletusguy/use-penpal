@@ -1,0 +1,91 @@
+import { parseAnalysisReference, matchesAnalysisReference, type AnalysisReference } from "./analysis-reference.ts";
+import type { ResultsPreview } from "./analysis-writing.ts";
+import type { ManuscriptTableAttrs } from "./manuscript-table.ts";
+import type { Draft } from "./workflow.ts";
+
+type Place = { section: string; title: string; paragraph: number };
+export type ResultsLocation = Place & {
+  reference: AnalysisReference;
+  table?: { reference: AnalysisReference; attrs: ManuscriptTableAttrs };
+  preceding: string;
+  cautions: string[];
+};
+
+type Block = Draft["content"][number];
+const prose = (block?: Block) => block?.type === "paragraph"
+  ? (block.content ?? []).map(part => part.type === "text" ? part.text : "\uFFFC").join("").trim() : "";
+
+// Bind an optional table only to its own immediately following reference. Keep
+// standalone tables and repeated uses separate, including within one section.
+export function manuscriptRuns(document: Draft) {
+  const places: ResultsLocation[] = [];
+  let section = "", title = "Manuscript", paragraph = 0;
+  const blocks = document.content;
+  for (const [index, block] of blocks.entries()) {
+    if (block.type === "sectionHeading") {
+      ({ id: section, title } = block.attrs);
+      continue;
+    }
+    if (block.type === "paragraph") paragraph++;
+    const isTable = block.type === "manuscriptTable";
+    const reference = parseAnalysisReference(isTable ? block.attrs.caption : prose(block));
+    if (!reference || reference.kind !== (isTable ? "caption" : "source")) continue;
+    if (isTable) {
+      places.push({ section, title, paragraph: 0, reference, table: { reference, attrs: block.attrs },
+        preceding: prose(blocks[index - 1]), cautions: [] });
+      continue;
+    }
+    let start = index;
+    const cautions: string[] = [];
+    while (start > 0 && cautions.length < 8 && prose(blocks[start - 1]).startsWith("Caution · ")) {
+      cautions.unshift(prose(blocks[--start]).slice("Caution · ".length));
+    }
+    const prior = places.at(-1);
+    const adjacent = blocks[start - 1];
+    const table = prior?.reference.kind === "caption" && prior.reference.id === reference.id &&
+      adjacent?.type === "manuscriptTable" && prior.table?.attrs === adjacent.attrs
+      ? places.pop()?.table : undefined;
+    places.push({ section, title, paragraph, reference, table, cautions,
+      preceding: prose(blocks[start - (table ? 2 : 1)]) });
+  }
+  return places;
+}
+
+export function compareResults(place: ResultsLocation, preview: ResultsPreview) {
+  if (place.reference.id !== preview.id) return null;
+  const captionOnly = place.reference.kind === "caption";
+  const warnings: string[] = [];
+  if (captionOnly) warnings.push("Only the table links to this run. Add the run reference to the text for readers.");
+  else if (!matchesAnalysisReference(place.reference, preview)) warnings.push("The run label or dataset revision differs.");
+  if (place.table && !matchesAnalysisReference(place.table.reference, preview)) warnings.push("The table caption differs.");
+  if (place.preceding !== preview.summary) warnings.push("The original summary is absent or edited. Check the values in your wording.");
+  if (!captionOnly && (place.cautions.length !== preview.warnings.length ||
+      place.cautions.some((value, index) => value !== preview.warnings[index]))) {
+    warnings.push("The cautions beside the reference differ from the saved run.");
+  }
+  const changes: { row: number; column: number; draft?: string; saved?: string }[] = [];
+  if (place.table) {
+    const current = place.table.attrs;
+    const saved = preview.table;
+    if (!saved) warnings.push("This run has no generated statistics table for comparison.");
+    else {
+      if (current.firstRowHeader !== saved.firstRowHeader) warnings.push("The table header setting differs.");
+      for (let r = 0; r < Math.max(current.rows.length, saved.rows.length); r++) {
+        const a = current.rows[r] ?? [], b = saved.rows[r] ?? [];
+        for (let c = 0; c < Math.max(a.length, b.length); c++) {
+          if (a[c] !== b[c]) changes.push({ row: r + 1, column: c + 1, draft: a[c], saved: b[c] });
+        }
+      }
+    }
+  }
+  return { changes, warnings };
+}
+
+export function resultsPage(places: ResultsLocation[], requested?: string) {
+  const size = 6;
+  const pages = Math.max(1, Math.ceil(places.length / size));
+  const page = typeof requested === "string" && /^[1-9]\d{0,2}$/.test(requested) ? Math.min(Number(requested), pages) : 1;
+  const start = (page - 1) * size;
+  const items = places.slice(start, start + size);
+  return { page, pages, start, items, ids: Array.from(new Set(items.map(place => place.reference.id))) };
+}

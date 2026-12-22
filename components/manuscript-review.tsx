@@ -6,6 +6,8 @@ import { EttaAvatar, Modal } from "@/components/primitives";
 import { requestJson } from "@/lib/api-client";
 import { reviewCategories, reviewClaimLabel, reviewSeverity, reviewWritingPath, type ReviewDecision, type ReviewFinding,
   type ReviewLocation, type ReviewReport, type ReviewState } from "@/lib/review-model";
+import { reviewQueue } from "@/lib/review-queue";
+import { downloadSheet } from "@/lib/spreadsheet-csv";
 import { passagePath, projectPath, sourcePath } from "@/lib/workflow";
 
 const states = { open: "Open", acknowledged: "Acknowledged", resolved: "Resolved" } as const;
@@ -73,7 +75,7 @@ function DecisionDialog({ projectId, reportVersion, finding, prior, onClose, onS
 
 const filters = { all: "All severities", blocking: "Blocks verified export", critical: "Critical", major: "Major", suggestion: "Suggestions" } as const;
 
-export function ManuscriptReview({ projectId }: { projectId: string }) {
+export function ManuscriptReview({ projectId, projectTitle }: { projectId: string; projectTitle: string }) {
   const path = `/api/projects/${projectId}/review`;
   const filterId = useId();
   const [report, setReport] = useState<ReviewReport>();
@@ -99,22 +101,8 @@ export function ManuscriptReview({ projectId }: { projectId: string }) {
     return () => controller.abort();
   }, [path, refresh]);
 
-  const decisions = new Map(report?.decisions.map((decision) => [decision.finding_key, decision]));
-  const stateOf = (finding: ReviewFinding) => decisions.get(finding.key)?.state ?? "open";
-  const blocks = (finding: ReviewFinding) => finding.severity === "critical" ||
-    (finding.severity === "major" && stateOf(finding) === "open");
-  const findings = report?.findings ?? [];
-  const blocking = findings.filter(blocks).length;
-  const sections = new Map(findings.map(item => [item.location?.section?.id ?? "-", item.location?.section?.title ?? "Whole manuscript"]));
-  const categories = new Set(findings.map(item => item.category));
-  const visible = findings.filter(finding =>
-    (filter === "all" || finding.severity === filter || (filter === "blocking" && blocks(finding))) &&
-    (!decisionFilter || stateOf(finding) === decisionFilter) &&
-    (!category || finding.category === category) &&
-    (!section || (finding.location?.section?.id ?? "-") === section));
-  const hidden = blocking - visible.filter(blocks).length;
-  const critical = report?.findings.filter(({ severity }) => severity === "critical").length ?? 0;
-  const resolved = report?.findings.filter(({ key, severity }) => severity !== "critical" && decisions.get(key)?.state === "resolved").length ?? 0;
+  const { decisions, findings, sections, categories, visible, blocking, hidden, critical, resolved, pendingCount, correctionList } =
+    reviewQueue(report, { filter, decisionFilter, category, section });
 
   return <section className="form-stack manuscript-review">
     <header className="page-heading heading-actions">
@@ -173,6 +161,19 @@ export function ManuscriptReview({ projectId }: { projectId: string }) {
             {blocking > 0 && <button className="button secondary" type="button" onClick={() => showFindings("blocking")}>
               Show blocking issues ({blocking})</button>}
           </div>
+          {pendingCount > 0 && <div className="form-stack">
+            <div><button type="button" className="button secondary" disabled={loading || Boolean(error)}
+              style={{ maxWidth: "100%", whiteSpace: "normal" }} aria-describedby={filterId + "-corrections"} onClick={() => {
+                try {
+                  downloadSheet("penpal-corrections-revision-" + (report.version + 1) + ".csv", correctionList(projectTitle));
+                  setNotice("Correction list prepared for revision " + (report.version + 1) + ".");
+                } catch { setNotice("The download couldn’t start. Check browser downloads and try again."); }
+              }}>Download correction list (.csv)</button></div>
+            <p id={filterId + "-corrections"} className="profile-field-note">
+              Includes {pendingCount} unresolved {pendingCount === 1 ? "finding" : "findings"} in this view, with locations and suggested fixes.
+              Excerpts and review notes stay in PenPal.
+            </p>
+          </div>}
           {critical > 0 && <p className="profile-field-note">Acknowledged critical issues still block verified export. You can download a draft at any time.</p>}
         </section>}
       {report.findings.length > 0 && visible.length === 0 && <p>No findings match this filter.</p>}

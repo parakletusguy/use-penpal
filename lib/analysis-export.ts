@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { strToU8, zipSync } from "fflate";
 import { analysisMetricLabels, explainAnalysis, formatAnalysisMetric } from "./analysis-explanation.ts";
 import { encodeAnalysisJob, packAnalysisJob } from "./analysis-job.ts";
-import { procedureLabels, type AnalysisRun } from "./analysis-run.ts";
+import { analysisWorkerResponse, procedureLabels, type AnalysisRun } from "./analysis-run.ts";
 import { evaluateDatasetCell, inspectDataset, type DatasetColumnSetting, type DatasetContent, type DatasetSummary } from "./dataset.ts";
 
 import { csvLine, type Cell } from "./spreadsheet-csv.ts";
@@ -38,6 +39,7 @@ function report(run: AnalysisRun) {
     "",
     `- Run ID \`${run.id}\``,
     `- Dataset revision ${run.dataset_revision}`,
+    ...(run.parameters.engine === "jamovi" ? ["- Engine · jamovi (jmv in R)"] : []),
     `- Columns ${manifest.columns.map(({ name }) => markdown(name)).join(" · ")}`,
     `- Result ${result.status === "completed" ? "Completed" : "Blocked"}`,
     "",
@@ -67,12 +69,20 @@ export class AnalysisArchiveConflict extends Error {}
 export function analysisRunnerFile(version: string) {
   if (version === "1.0.1") return "runner.py";
   if (version === "1.0.0") return "runner-1.0.0.py";
-  throw new AnalysisArchiveConflict("The Python script for this runner version is unavailable.");
+  if (version === "jamovi-1.0.0") return "runner.R";
+  throw new AnalysisArchiveConflict("The script for this runner version is unavailable.");
 }
 
 export function buildAnalysisArchive(run: AnalysisRun, source: DatasetSource, assets: { runner: Uint8Array; requirements: Uint8Array }) {
   const manifest = analysisManifest(run);
   if (!manifest || !run.result) throw new AnalysisArchiveConflict("This run has no saved result to export.");
+  const jamovi = run.parameters.engine === "jamovi";
+  // Inference manifests also record derived options such as confidenceLevel.
+  if ((analysisRunnerFile(manifest.runnerVersion) === "runner.R") !== jamovi ||
+      manifest.parameters.engine !== run.parameters.engine || run.result.procedure !== run.parameters.procedure ||
+      !Object.entries(run.parameters).every(([key, value]) => isDeepStrictEqual(manifest.parameters[key], value))) {
+    throw new AnalysisArchiveConflict("The saved engine or settings do not match this analysis.");
+  }
   const { dataset, content, settings } = source;
   const job = encodeAnalysisJob(packAnalysisJob(dataset, run.dataset_revision, content, settings, run.parameters));
   if (digest(job) !== manifest.inputSha256) throw new AnalysisArchiveConflict("The saved run input could not be reproduced from this dataset revision.");
@@ -83,31 +93,54 @@ export function buildAnalysisArchive(run: AnalysisRun, source: DatasetSource, as
     const recordedRunner = [lf, lf.replaceAll("\n", "\r\n")]
       .map((script) => Buffer.from(script, "latin1"))
       .find((script) => digest(script) === manifest.runnerSha256);
-    if (!recordedRunner) throw new AnalysisArchiveConflict("The Python script for this runner version is unavailable.");
+    if (!recordedRunner) throw new AnalysisArchiveConflict("The script for this runner version is unavailable.");
     runner = recordedRunner;
   }
-  const dependencies = new TextDecoder().decode(assets.requirements).split(/\r?\n/);
-  if (!["numpy", "scipy"].every((dependency) => {
-    const version = manifest.packages[dependency as "numpy" | "scipy"];
-    return dependencies.some((line) => line.split(/\s+/)[0] === `${dependency}==${version}`);
-  })) throw new AnalysisArchiveConflict("The dependency lock for this runner version is unavailable.");
+  const runtime: Record<string, Uint8Array> = {};
+  const versions = analysisWorkerResponse.shape.manifest.shape.packages.safeParse(manifest.packages);
+  if (!versions.success) throw new AnalysisArchiveConflict("The saved runtime versions are incomplete.");
+  const packages = versions.data;
+  let instructions: string[];
+  if ("r" in packages) {
+    if (!jamovi) throw new AnalysisArchiveConflict("The saved runtime does not match this analysis.");
+    runtime["runner.R"] = runner;
+    runtime["R-versions.json"] = asJson(packages);
+    instructions = [
+      "Use R " + packages.r + " with the following recorded package versions in a separate R library.",
+      "jmv " + packages.jmv + ", jmvcore " + packages.jmvcore + ", jsonlite " + packages.jsonlite + ", digest " + packages.digest + ".",
+      "R-versions.json records these versions. Install the packages and their dependencies before going offline.",
+      "From the extracted folder, use a shell with input redirection to reproduce this jamovi analysis.",
+      "Rscript --vanilla runner.R < job.json > rerun.json",
+    ];
+  } else {
+    if (jamovi) throw new AnalysisArchiveConflict("The saved runtime does not match this analysis.");
+    const dependencies = new TextDecoder().decode(assets.requirements).split(/\r?\n/);
+    if (!(["numpy", "scipy"] as const).every(dependency =>
+      dependencies.some(line => line.split(/\s+/)[0] === `${dependency}==${packages[dependency]}`))) {
+      throw new AnalysisArchiveConflict("The dependency lock for this runner version is unavailable.");
+    }
+    runtime["runner.py"] = runner;
+    runtime["requirements.txt"] = assets.requirements;
+    instructions = [
+      "Use the Python release recorded in manifest.json with the hash-pinned requirements.txt.",
+      "Install with python -m pip install --require-hashes -r requirements.txt.",
+      "Run python runner.py < job.json > rerun.json in a shell with input redirection.",
+    ];
+  }
   const quality = inspectDataset(content, settings).dictionary.flatMap(({ column, missing, invalid }) => {
     const setting = settings[column - 1];
     return setting.included ? [[column, setting.name, setting.type, missing, invalid]] : [];
   });
   const files: Record<string, Uint8Array> = {
     "job.json": job,
-    "runner.py": runner,
-    "requirements.txt": assets.requirements,
+    ...runtime,
     "cleaned-data.csv": cleanedDatasetCsv(content, settings),
     "column-dictionary.csv": csv([["Column ID", "Cleaned name", "Type", "Missing cells", "Invalid cells"], ...quality]),
     "results.json": asJson(run.result),
     "report.md": strToU8(report(run)),
     "README.txt": strToU8([
       "PenPal analysis reproduction package", "",
-      "Use the Python release recorded in manifest.json with the hash-pinned requirements.txt.",
-      "Install with python -m pip install --require-hashes -r requirements.txt.",
-      "Run python runner.py < job.json > rerun.json in a shell with input redirection.",
+      ...instructions,
       "The rerun manifest contains the worker result hash and exact package versions.",
       "Compare numerical results within the precision of the recorded runtime.", "",
       "The cleaned CSV includes every retained column in the selected dataset revision.",

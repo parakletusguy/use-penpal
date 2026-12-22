@@ -228,10 +228,17 @@ test("an accepted email code opens the protected workspace and persists on reloa
     const path = "/api/projects/" + project + "/datasets";
     const original = process.env;
     try {
-      process.env = { ...original, PENPAL_UPLOAD_SCANNER_URL: "", PENPAL_ANALYSIS_WORKER_URL: "" };
+      process.env = { ...original, PENPAL_UPLOAD_SCANNER_URL: "", PENPAL_ANALYSIS_WORKER_URL: "", PENPAL_JAMOVI_WORKER_URL: "" };
       const unavailable = await request(path);
       assert.equal(unavailable.status, 200, unavailable.html);
       assert.deepEqual(JSON.parse(unavailable.html), { datasets: [], next: null, configured: { imports: false, analysis: false } });
+      // A configured endpoint alone must never enable unreproducible runs.
+      process.env.PENPAL_JAMOVI_WORKER_URL = "https://jamovi.example.test/run";
+      process.env.PENPAL_JAMOVI_WORKER_TOKEN = "z".repeat(32);
+      process.env.PENPAL_JAMOVI_RUNNER_SHA256 = "0".repeat(64);
+      const mismatch = await request(path);
+      assert.deepEqual(JSON.parse(mismatch.html).configured, { imports: false, analysis: false });
+      assert.doesNotMatch(mismatch.html, /jamovi\.example|z{32}/);
       const blocked = await request(path, Buffer.from("x\n1"), "POST", {
         "content-type": "application/octet-stream", "x-penpal-file-name": "test.csv",
       });

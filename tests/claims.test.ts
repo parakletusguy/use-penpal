@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import type { ModelUsageGuard } from "../lib/model-budget.ts";
 import test from "node:test";
 import { assessClaimEvidence } from "../lib/claim-provider.ts";
-import { claimRequest, readClaimSpan } from "../lib/claims.ts";
+import { claimRequest, indexClaimParagraphs, locateClaim, readClaimSpan } from "../lib/claims.ts";
 import type { Draft } from "../lib/workflow.ts";
 
 const fixtureBudget: ModelUsageGuard = (_model, _estimate, execute) => execute(() => undefined);
@@ -30,6 +30,57 @@ test("the claim span binds to exact draft text and a citation from its paragraph
   assert.equal(claimRequest.safeParse(metadataOnly).success, true);
   assert.equal(claimRequest.safeParse({ ...metadataOnly, passage: { text_id: id, passage_no: 1 } }).success, false);
   assert.equal(claimRequest.safeParse({ ...assess, consent: "claim-evidence-v1", span: { ...span, to: 0 } }).success, false);
+});
+
+test("saved checks select only the original trimmed occurrence in the same revision", () => {
+  const prefix = "🧪 Trial. " + claim;
+  const draft: Draft = { type: "doc", content: [
+    { type: "sectionHeading", attrs: { id: "results", level: 1, title: "Results" } },
+    { type: "paragraph" },
+    { type: "paragraph", content: [
+      { type: "text", text: prefix }, { type: "citation", attrs: { sourceId } }, { type: "hardBreak" },
+      { type: "text", text: "  Credit ", marks: [{ type: "bold" }] }, { type: "text", text: claim.slice(7) + " " },
+    ] },
+  ] };
+  const index = indexClaimParagraphs(draft);
+  const from = prefix.length + 4;
+  const check = { claim, source_id: sourceId, draft_version: 2, paragraph_no: 1,
+    span_start: from - 2, span_end: from + claim.length + 1 };
+  const result = locateClaim(index, check, 2);
+  assert.deepEqual(result, { count: 1, cited: true, span: { paragraph: 1, from, to: from + claim.length } });
+  assert.deepEqual(readClaimSpan(draft, result!.span), { text: claim, sources: [sourceId] });
+  assert.equal(locateClaim(index, { ...check, span_start: from + 1 }, 2), null);
+  assert.equal(locateClaim(index, { ...check, paragraph_no: 0 }, 2), null);
+});
+
+test("later revisions identify every exact occurrence and flag changed citations without moving the assessment", () => {
+  const check = { claim, source_id: sourceId, draft_version: 2, paragraph_no: 0, span_start: 0, span_end: claim.length };
+  const draft: Draft = { type: "doc", content: [
+    { type: "paragraph", content: [{ type: "text", text: association }, { type: "citation", attrs: { sourceId } }] },
+    { type: "paragraph", content: [{ type: "text", text: claim + " " + claim }, { type: "citation", attrs: { sourceId: id } }] },
+    { type: "paragraph", content: [{ type: "citation", attrs: { sourceId } }, { type: "text", text: claim }] },
+  ] };
+  const index = indexClaimParagraphs(draft);
+  assert.equal(locateClaim(index, check, 2), null);
+  assert.deepEqual(locateClaim(index, check, 3), { count: 3, cited: false, span: { paragraph: 1, from: 0, to: claim.length } });
+  assert.deepEqual(locateClaim(index, check, 3, 1), { count: 3, cited: false,
+    span: { paragraph: 1, from: claim.length + 1, to: 2 * claim.length + 1 } });
+  assert.deepEqual(locateClaim(index, check, null, 2), { count: 3, cited: true,
+    span: { paragraph: 2, from: 1, to: claim.length + 1 } });
+  assert.equal(locateClaim(index, check, 3, 3), null);
+  assert.equal(check.paragraph_no, 0);
+});
+
+test("wording lookup never stitches across citations or paragraphs or treats paraphrases as exact", () => {
+  const draft: Draft = { type: "doc", content: [
+    { type: "paragraph", content: [{ type: "text", text: claim.slice(0, 7) },
+      { type: "citation", attrs: { sourceId } }, { type: "text", text: claim.slice(7) }] },
+    { type: "paragraph", content: [{ type: "text", text: claim.slice(0, 7) }] },
+    { type: "paragraph", content: [{ type: "text", text: claim.slice(7) }] },
+    { type: "paragraph", content: [{ type: "text", text: association }] },
+  ] };
+  const check = { claim, source_id: sourceId, draft_version: 2, paragraph_no: 0, span_start: 0, span_end: claim.length };
+  assert.equal(locateClaim(indexClaimParagraphs(draft), check, 3), null);
 });
 
 test("claim assessment distinguishes association, contradiction and lack of evidence without accepting ungrounded quotes", async (t) => {

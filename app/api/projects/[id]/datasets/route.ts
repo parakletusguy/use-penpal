@@ -5,7 +5,7 @@ import { DatasetImportError, readDatasetFile } from "@/lib/dataset-import";
 import { datasetFilename, listDatasets, storeDataset } from "@/lib/datasets";
 import { ownsProject } from "@/lib/repository";
 import { getSession } from "@/lib/supabase";
-import { analysisWorkerConfig } from "@/lib/analysis-worker";
+import { analysisWorkerConfig, jamoviWorkerConfig } from "@/lib/analysis-worker";
 import { uploadScanFailure, uploadScannerConfigured } from "@/lib/upload-scan";
 import { projectIdSchema } from "@/lib/workflow";
 
@@ -26,7 +26,7 @@ export async function GET(request: Request, { params }: Context) {
     if (!await ownsProject(session, id)) return missing();
     return reply({
       ...await listDatasets(session, id, Number(offset)),
-      configured: { imports: uploadScannerConfigured(), analysis: Boolean(analysisWorkerConfig()) },
+      configured: { imports: uploadScannerConfigured(), analysis: Boolean(analysisWorkerConfig() || await jamoviWorkerConfig()) },
     });
   } catch { return reply({ error: "The dataset list could not be opened." }, 503); }
 }

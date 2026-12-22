@@ -11,7 +11,7 @@ import { Bold, BookOpen, Check, Download, History, Italic, List, ListOrdered, Qu
 import { citationLabels, referenceOrder, type CitationOption } from "@/lib/citation-labels";
 import { ProjectRequestError, projectRequest } from "@/lib/api-client";
 import type { AuditSource, CitationLocation } from "@/lib/citation-audit";
-import { readClaimSpan } from "@/lib/claims";
+import { readClaimSpan, type ClaimSpan } from "@/lib/claims";
 import { citationStyleLabels, citedSourceIds, defaultCitationStyle, draftSchema,
   projectPath, sourcePath, type CitationStyle, type Draft } from "@/lib/workflow";
 import { CitationStyleSelect, EttaAvatar, EttaHeading, Modal, UserSuppliedBadge, VerificationBadge } from "@/components/primitives";
@@ -161,7 +161,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
   const [message, setMessage] = useState("");
   const [picker, setPicker] = useState(false);
   const [auditDraft, setAuditDraft] = useState<Draft | null>(null);
-  const [claimCheck, setClaimCheck] = useState<{ selection: SelectedClaim | null } | null>(null);
+  const [claimCheck, setClaimCheck] = useState<{ selection: SelectedClaim | null; draft?: Draft; snapshot?: EditorNode } | null>(null);
   const [writingReview, setWritingReview] = useState<{ selection: SelectedWriting; saved?: WritingSuggestion } | null>(null);
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   const [savedRevision, setSavedRevision] = useState(version);
@@ -474,13 +474,32 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
     setAuditDraft(draft.data);
   }
 
-  function jumpToCitation({ paragraph, offset }: CitationLocation) {
-    if (!editor) return;
+  function paragraphStart(paragraph: number) {
     let position = 0;
     let block = 0;
-    editor.state.doc.forEach((node, start) => {
-      if (node.type.name === "paragraph" && block++ === paragraph) position = start + 1 + offset;
+    editor?.state.doc.forEach((node, start) => {
+      if (node.type.name === "paragraph" && block++ === paragraph) position = start + 1;
     });
+    return position;
+  }
+
+  function jumpToClaim({ paragraph, from, to }: ClaimSpan) {
+    setClaimCheck(null);
+    requestAnimationFrame(() => {
+      if (!editor || editor.isDestroyed) return;
+      const start = paragraphStart(paragraph);
+      if (!start || !claimCheck?.snapshot?.eq(editor.state.doc)) {
+        setMessage("The draft changed. Reopen saved claim checks to find the wording again.");
+        return;
+      }
+      editor.chain().setTextSelection({ from: start + from, to: start + to }).focus().scrollIntoView().run();
+    });
+  }
+
+  function jumpToCitation({ paragraph, offset }: CitationLocation) {
+    if (!editor) return;
+    const start = paragraphStart(paragraph);
+    const position = start ? start + offset : 0;
     setAuditDraft(null);
     if (position > 0) requestAnimationFrame(() => {
       editor.chain().setNodeSelection(position).focus().scrollIntoView().run();
@@ -738,7 +757,10 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
               {unresolved === 1 ? "1 cited reference needs review" : unresolved + " cited references need review"}
             </span>}
             <button className="text-button inline-link" disabled={!editor} type="button" onClick={openCitationAudit}>Citation audit</button>
-            <button className="text-button inline-link" type="button" onClick={() => setClaimCheck({ selection: null })}>Saved claim checks</button>
+            <button className="text-button inline-link" type="button" disabled={!editor}
+              onClick={() => setClaimCheck({ selection: null, draft: getCurrentDraft()?.data, snapshot: editor?.state.doc })}>
+              Saved claim checks
+            </button>
           </div>
         </div>
       </div>
@@ -791,7 +813,8 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
           setWritingReview(null);
         }} />}
       {claimCheck && <ClaimCheck projectId={id} claimsAvailable={claimsAvailable} selected={claimCheck.selection} citations={citations} sources={auditSources} abstractSourceIds={abstractSourceIds}
-        currentVersion={savedRevision} onClose={() => setClaimCheck(null)} />}
+        currentVersion={status === "saved" ? savedRevision : null} draft={claimCheck.draft}
+        onJump={jumpToClaim} onClose={() => setClaimCheck(null)} />}
       {auditDraft && <CitationAudit projectId={id} draft={auditDraft} sources={auditSources} saved={status === "saved"}
         onJump={jumpToCitation} onClose={() => setAuditDraft(null)} />}
       {picker && (

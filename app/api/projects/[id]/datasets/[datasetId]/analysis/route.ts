@@ -5,7 +5,7 @@ import { analysisManifest, AnalysisArchiveConflict, analysisRunnerFile, buildAna
 import { encodeAnalysisJob, packAnalysisJob } from "@/lib/analysis-job";
 import { analysisRunInput } from "@/lib/analysis-run";
 import { beginAnalysis, executeAnalysis, listAnalysisRuns, readAnalysisRun, type AnalysisScope } from "@/lib/analysis-run-store";
-import { analysisWorkerConfig } from "@/lib/analysis-worker";
+import { analysisWorkerConfig, jamoviWorkerConfig } from "@/lib/analysis-worker";
 import { readBoundedUpload } from "@/lib/bounded-upload";
 import { readDatasetForAnalysis } from "@/lib/datasets";
 import { ownsProject } from "@/lib/repository";
@@ -36,7 +36,8 @@ export async function GET(request: Request, context: Context) {
     if (id === null) {
       const offset = query.get("offset") ?? "0";
       if (!/^\d{1,6}$/.test(offset)) return reply({ error: "Choose a valid history page." }, 400);
-      return reply({ ...await listAnalysisRuns(scope, Number(offset)), available: Boolean(analysisWorkerConfig()) });
+      return reply({ ...await listAnalysisRuns(scope, Number(offset)), available: Boolean(analysisWorkerConfig()),
+        jamoviAvailable: Boolean(await jamoviWorkerConfig()) });
     }
     if (!projectIdSchema.safeParse(id).success) return missing();
     const run = await readAnalysisRun(scope, id);
@@ -54,7 +55,7 @@ export async function GET(request: Request, context: Context) {
       if (!source) return missing();
       const [runner, requirements] = await Promise.all([
         readFile(join(process.cwd(), "workers", "analysis", runnerFile)),
-        readFile(join(process.cwd(), "workers", "analysis", "requirements.txt")),
+        runnerFile === "runner.R" ? new Uint8Array() : readFile(join(process.cwd(), "workers", "analysis", "requirements.txt")),
       ]);
       const archive = buildAnalysisArchive(run, source, { runner, requirements });
       return new Response(streamExport(archive), { headers: { ...headers, "Content-Type": "application/zip",
@@ -74,8 +75,9 @@ export async function POST(request: Request, context: Context) {
   try {
     const scope = await scopeFor(context);
     if (scope instanceof Response) return scope;
-    const worker = analysisWorkerConfig();
-    if (!worker) return unavailable();
+    const python = analysisWorkerConfig();
+    const jamovi = await jamoviWorkerConfig();
+    if (!python && !jamovi) return unavailable();
     const bytes = await readBoundedUpload(request, 24_000);
     if (!bytes) return reply({ error: "The analysis settings are too large." }, 413);
     let raw: unknown;
@@ -83,6 +85,8 @@ export async function POST(request: Request, context: Context) {
     catch { return reply({ error: "Check the analysis settings and try again." }, 400); }
     const input = analysisRunInput.safeParse(raw);
     if (!input.success) return reply({ error: "Choose a supported procedure and valid columns." }, 400);
+    const worker = input.data.parameters.engine === "jamovi" ? jamovi : python;
+    if (!worker) return unavailable();
     const ready = await readDatasetForAnalysis(scope, input.data.revision);
     if (!ready) return missing();
     let job, body;

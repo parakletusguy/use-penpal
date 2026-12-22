@@ -17,6 +17,7 @@ import { prepareResults } from "@/lib/analysis-writing";
 import { DatasetWorkspace } from "@/components/dataset-workspace";
 import { JournalMatching } from "@/components/journal-match";
 import { ManuscriptReview } from "@/components/manuscript-review";
+import { ResultsReview } from "@/components/results-review";
 import { citationCatalog } from "@/lib/citations";
 import { toAuditSource } from "@/lib/citation-audit";
 import { readEvidencePassage } from "@/lib/evidence";
@@ -35,7 +36,7 @@ type Props = {
   params: Promise<{ id: string }>;
   searchParams: Promise<{
     view?: string; source?: string; text?: string; passage?: string; section?: string; review?: string;
-    dataset?: string; run?: string;
+    dataset?: string; run?: string; resultPage?: string;
     note?: string; notePage?: string; new?: string; paragraph?: string; reviewVersion?: string; tab?: string;
   }>;
 };
@@ -53,6 +54,7 @@ function workspaceView(value?: string): WorkspaceView {
 export async function generateMetadata({ searchParams }: Props): Promise<Metadata> {
   const search = await searchParams;
   const view = workspaceView(search.view);
+  if (view === "review" && search.tab === "results") return { title: "Check reported results" };
   if (view === "review" && search.tab === "journals") return { title: "Journal match" };
   if (view === "literature" && projectIdSchema.safeParse(search.source).success) return { title: "Saved source" };
   if (view === "overview") return { title: "Project overview" };
@@ -71,6 +73,7 @@ export default async function Workspace({ params, searchParams }: Props) {
     view === "search" || view === "notes" || view === "methods" || view === "data" || view === "review" ? Promise.resolve([]) : readProfileReviews(session, id),
   ]);
   if (!project) notFound();
+  const resultsTab = view === "review" && search.tab === "results" && project.mode === "completed";
   const previous = view === "overview" && project.draft_version > 0
     ? await readRevision(session, project, project.draft_version - 1).catch(() => null) : null;
   const runId = projectIdSchema.safeParse(search.run);
@@ -86,7 +89,7 @@ export default async function Workspace({ params, searchParams }: Props) {
   const guides = view === "profile"
     ? await readGuideSources(session, id, (profile.profile.citedRules ?? []).map(({ sourceId }) => sourceId)) : [];
   const pending = pendingProfileReviews(reviews);
-  const manuscript = showsProfile || view === "notes" ? withPathwayOutline(project.draft, project.pathway, project.mode) : null;
+  const manuscript = showsProfile || resultsTab || view === "notes" ? withPathwayOutline(project.draft, project.pathway, project.mode) : null;
   const journalContext = journalTab && manuscript ? { title: project.title, topic: profile.profile.topic, abstract: savedManuscriptAbstract(manuscript) } : null;
   const currentPathway = pathways.find((item) => item.id === project.pathway) ?? pathways[0];
   const sourceId = projectIdSchema.safeParse(search.source);
@@ -136,12 +139,16 @@ export default async function Workspace({ params, searchParams }: Props) {
             : view === "data" ? <DatasetWorkspace key={id} projectId={id} completedStudy={project.mode === "completed"} />
             : view === "review" ? <>
               <nav className="review-nav" aria-label="Manuscript review views">
-                <Link className="button secondary" href={projectPath(id, "review")} aria-current={!journalTab ? "page" : undefined}>Review findings</Link>
+                <Link className="button secondary" href={projectPath(id, "review")} aria-current={!journalTab && !resultsTab ? "page" : undefined}>Review findings</Link>
+                {project.mode === "completed" && <Link className="button secondary" prefetch={false}
+                  href={projectPath(id, "review") + "&tab=results"} aria-current={resultsTab ? "page" : undefined}>Check reported results</Link>}
                 <Link className="button secondary" href={projectPath(id, "review") + "&tab=journals"} aria-current={journalTab ? "page" : undefined}>Journal match</Link>
               </nav>
-              {journalContext ? <JournalMatching key={id + ":" + project.draft_version} projectId={id} title={project.title}
+              {resultsTab && manuscript ? <ResultsReview document={manuscript} projectId={id} version={project.draft_version}
+                session={session} requestedPage={search.resultPage} />
+                : journalContext ? <JournalMatching key={id + ":" + project.draft_version} projectId={id} title={project.title}
                 version={project.draft_version} keywords={initialJournalKeywords(journalContext)} hasAbstract={Boolean(journalContext.abstract)} />
-                : <ManuscriptReview key={id} projectId={id} />}
+                : <ManuscriptReview key={id} projectId={id} projectTitle={project.title} />}
             </>
             : view === "methods" && methods ? <MethodsPlanEditor key={id} projectId={id}
               initial={methods} initialQuotes={methodsQuotes} sources={sources.map(({ id, title }) => ({ id, title }))} />

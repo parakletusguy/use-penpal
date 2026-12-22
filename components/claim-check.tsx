@@ -4,12 +4,12 @@ import { useEttaUsage } from "@/components/etta-usage";
 import { CompareClaim } from "@/components/compare-claim";
 
 import Link from "next/link";
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import type { RunListener } from "@/lib/etta-receipt";
 import { requestJson } from "@/lib/api-client";
-import { claimAccessLabels, claimConsent, metadataOnlyConsent, claimLabels, claimStatuses, type ClaimAssessment, type ClaimSpan,
-  type ClaimStatus } from "@/lib/claims";
-import { passagePath, sourcePath, type EvidenceResult } from "@/lib/workflow";
+import { claimAccessLabels, claimConsent, metadataOnlyConsent, claimLabels, claimStatuses, indexClaimParagraphs, locateClaim,
+  type ClaimAssessment, type ClaimSpan, type ClaimStatus } from "@/lib/claims";
+import { passagePath, sourcePath, type Draft, type EvidenceResult } from "@/lib/workflow";
 import { Modal } from "@/components/primitives";
 import { ClaimPublicationStatus } from "@/components/publication-status";
 import type { PublicationStatus } from "@/lib/publication-status";
@@ -23,8 +23,48 @@ function post<T>(path: string, input: object, signal: AbortSignal, onRun?: RunLi
   }, onRun);
 }
 
-function AssessmentDetails({ path, projectId, assessment, title, currentVersion, status, onReviewed }: {
-  path: string; projectId: string; assessment: ClaimAssessment; title: string; currentVersion: number;
+type ClaimIndex = ReturnType<typeof indexClaimParagraphs>;
+type JumpToClaim = (span: ClaimSpan) => void;
+
+function ClaimPosition({ index, assessment, currentVersion, onJump }: {
+  index: ClaimIndex; assessment: ClaimAssessment; currentVersion: number | null; onJump: JumpToClaim;
+}) {
+  const [occurrence, setOccurrence] = useState(0);
+  const match = useMemo(() => locateClaim(index, assessment, currentVersion, occurrence),
+    [index, assessment, currentVersion, occurrence]);
+  if (!match) return <p className="notice warning">Couldn’t locate the checked wording in this draft. Select the revised claim to check it again.</p>;
+
+  const { span, count, cited } = match;
+  const text = index[span.paragraph].text;
+  const context = (from: number, to: number) => text.slice(from, to).replaceAll("\uFFFC", " [citation] ");
+  const earlier = assessment.draft_version !== currentVersion;
+  return <div>
+    <div role="status" aria-atomic="true">
+      {earlier && <div className="notice">
+        <strong>In this draft · Paragraph {span.paragraph + 1}{count > 1 && " · Match " + (occurrence + 1) + " of " + count}</strong>
+        <p>{span.from > 48 && "…"}{context(Math.max(span.from - 48, 0), span.from)}
+          <strong>{assessment.claim}</strong>{context(span.to, span.to + 48)}{text.length > span.to + 48 && "…"}</p>
+      </div>}
+      {!cited && <p className="notice warning">This paragraph does not cite the checked source.</p>}
+    </div>
+    <div className="citation-audit-actions">
+      {count > 1 && <>
+        <button type="button" className="text-button" aria-disabled={occurrence === 0}
+          onClick={() => { if (occurrence > 0) setOccurrence(occurrence - 1); }}>Previous match</button>
+        <button type="button" className="text-button" aria-disabled={occurrence === count - 1}
+          onClick={() => { if (occurrence < count - 1) setOccurrence(occurrence + 1); }}>Next match</button>
+      </>}
+      <button type="button" className="text-button inline-link" onClick={() => onJump(span)}>
+        Select wording in paragraph {span.paragraph + 1}
+        {count > 1 && <span className="sr-only">, match {occurrence + 1} of {count}</span>}
+      </button>
+    </div>
+  </div>;
+}
+
+function AssessmentDetails({ path, projectId, assessment, title, currentVersion, status, onReviewed, index, onJump }: {
+  path: string; projectId: string; assessment: ClaimAssessment; title: string; currentVersion: number | null;
+  index: ClaimIndex | null; onJump: JumpToClaim;
   status?: PublicationStatus;
   onReviewed: (entry: ClaimAssessment) => void;
 }) {
@@ -67,7 +107,7 @@ function AssessmentDetails({ path, projectId, assessment, title, currentVersion,
   return <article className="panel detail-panel claim-assessment">
     <h3>{title}</h3>
     <p>Revision {assessment.draft_version + 1} · Paragraph {assessment.paragraph_no + 1}</p>
-    {assessment.draft_version !== currentVersion && <p className="badge warning">Earlier draft revision</p>}
+    {assessment.draft_version !== currentVersion && <p className="badge warning">Checked on revision {assessment.draft_version + 1} only</p>}
     <blockquote className="supplied-text-body">{assessment.claim}</blockquote>
     <div className="badges">
       <span className={"badge " + (assessment.status === "supported" ? "success" : assessment.status === "not-assessed" ? "neutral" : "warning")}>
@@ -76,6 +116,7 @@ function AssessmentDetails({ path, projectId, assessment, title, currentVersion,
       <span className="badge neutral">{claimAccessLabels[assessment.evidence_access]}</span>
     </div>
     <p>{assessment.rationale}</p>
+    {index && !correcting && <ClaimPosition index={index} assessment={assessment} currentVersion={currentVersion} onJump={onJump} />}
     <ClaimPublicationStatus projectId={projectId} sourceId={assessment.source_id} status={status} />
     {assessment.excerpt && <blockquote className="supplied-text-body">{assessment.excerpt}</blockquote>}
     <Link className="inline-link" href={source}>{assessment.text_id ? "Open passage in source" : "Open saved source"}</Link>
@@ -103,12 +144,14 @@ function AssessmentDetails({ path, projectId, assessment, title, currentVersion,
   </article>;
 }
 
-export function ClaimCheck({ projectId, selected, citations, sources, abstractSourceIds, claimsAvailable, currentVersion, onClose }: {
-  projectId: string; selected: SelectedClaim | null; citations: Citation[]; currentVersion: number; onClose: () => void;
+export function ClaimCheck({ projectId, selected, citations, sources, abstractSourceIds, claimsAvailable, currentVersion, draft, onJump, onClose }: {
+  projectId: string; selected: SelectedClaim | null; citations: Citation[]; currentVersion: number | null; onClose: () => void;
+  draft?: Draft; onJump: JumpToClaim;
   abstractSourceIds: string[]; claimsAvailable: boolean;
   sources: Array<{ id: string; publicationStatus?: PublicationStatus }>;
 }) {
   const path = "/api/projects/" + projectId + "/claims";
+  const index = useMemo(() => draft ? indexClaimParagraphs(draft) : null, [draft]);
   const sourceInput = useId();
   const selectedEvidence = useRef<HTMLDivElement | null>(null);
   const searchInput = useRef<HTMLInputElement | null>(null);
@@ -260,7 +303,13 @@ export function ClaimCheck({ projectId, selected, citations, sources, abstractSo
       ? <button type="button" className="button secondary" onClick={() => { setError(""); setAttempt((value) => value + 1); }}>Retry</button>
       : <p role="status">Loading saved claim checks…</p>)}
     {!selected && assessments?.length === 0 && <p>No saved claim checks yet.</p>}
+    {!selected && Boolean(assessments?.length) && <p className="profile-field-note">
+      {index ? (currentVersion === null ? "Locations include your unsaved edits. " : "")
+        + "Each check applies to its original revision. Select wording to inspect it or run a new check."
+        : "Locations are unavailable until the current draft can be read."}
+    </p>}
     {assessments?.map((entry) => <AssessmentDetails key={entry.id} projectId={projectId} path={path} assessment={entry}
+      index={index} onJump={onJump}
         status={sources.find(({ id }) => id === entry.source_id)?.publicationStatus}
       currentVersion={currentVersion} title={citations.find(({ id }) => id === entry.source_id)?.title ?? "Saved source"}
       onReviewed={(reviewed) => setAssessments((previous) => previous?.map((item) => item.id === reviewed.id ? reviewed : item) ?? [reviewed])} />)}

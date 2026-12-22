@@ -29,6 +29,16 @@ export async function listAnalysisRuns(scope: AnalysisScope, offset: number) {
   return { runs: (data.slice(0, size) as unknown as AnalysisRunSummary[]).map(displayStatus), next: data.length > size ? offset + size : null };
 }
 
+// References in editable prose are untrusted. Scope the entire page of lookups
+// to this signed-in owner and project, including after a manuscript is copied.
+export async function readManuscriptRuns({ session, projectId }: Pick<AnalysisScope, "session" | "projectId">, ids: string[]) {
+  if (!ids.length) return [];
+  const { data, error } = await session.client.from(table).select(summary + ",dataset_id,manifest,result")
+    .eq("owner_id", session.id).eq("project_id", projectId).in("id", ids).eq("status", "completed");
+  if (error) throw error;
+  return data as unknown as (AnalysisRun & { dataset_id: string })[];
+}
+
 export async function readAnalysisRun(scope: AnalysisScope, id: string) {
   const { data, error } = await filteredRuns(scope, summary + ",manifest,result").eq("id", id).maybeSingle<AnalysisRun>();
   if (error) throw error;
