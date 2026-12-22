@@ -1,6 +1,9 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import Link from "next/link";
+import { ChevronDown } from "lucide-react";
+import { useActionState, useState, type ReactNode } from "react";
+import { projectPath } from "@/lib/workflow";
 import { savePilotDecision } from "@/app/app/settings/pilot/actions";
 import { Modal } from "@/components/primitives";
 import { pilotCohorts, pilotConsentVersion, type PilotEnrollment } from "@/lib/pilot-consent";
@@ -60,7 +63,66 @@ function WithdrawPilot() {
   </div>;
 }
 
-export function PilotParticipation({ enrollment, enabled }: { enrollment: PilotEnrollment; enabled: boolean }) {
+export function PilotTaskGuide({ cohort, projects }: {
+  cohort: PilotEnrollment["cohort"];
+  projects: { id: string; title: string }[] | null;
+}) {
+  const [selection, setSelection] = useState("");
+  const project = projects?.find(({ id }) => id === selection) ?? (projects?.length === 1 ? projects[0] : null);
+  return <section className="panel detail-panel form-stack" aria-labelledby="pilot-tasks">
+    <div>
+      <h2 id="pilot-tasks">Find and cite a paper</h2>
+      <p>Within seven days of joining, create a project for your assigned practice topic.
+        Use the same project for the search, evidence and draft.</p>
+      <p>Taking part in an observed session? Wait for the facilitator to start. Observation needs your separate consent.</p>
+    </div>
+    <div className="literature-source-actions">
+      <Link className={projects?.length ? "button secondary" : "button primary"} href="/app/new">New project</Link>
+      <Link className="button secondary" href="/app">Your projects</Link>
+    </div>
+    {projects === null ? <p className="notice warning" role="status">Project shortcuts are unavailable. Open Your projects to continue.</p>
+      : projects.length > 0 && <div className="field">
+        <label htmlFor="pilot-project">Active projects created since you joined</label>
+        <span className="select-wrap">
+          <select id="pilot-project" value={project?.id ?? ""} onChange={event => setSelection(event.target.value)}>
+            {projects.length > 1 && <option value="">Choose your practice project</option>}
+            {projects.map(({ id, title }) => <option key={id} value={id}>{title}</option>)}
+          </select>
+          <ChevronDown size={17} aria-hidden="true" />
+        </span>
+      </div>}
+    <div>
+      <p><strong>Literature.</strong> Search for your topic with Etta. Save a paper with a DOI and check for “Metadata verified”.
+        Read the source and attach an excerpt you have permission to store.</p>
+      <p><strong>Write.</strong> Cite the paper in a sentence the excerpt supports. Wait for the draft to save,
+        then reopen it and check that the citation links to the same DOI.</p>
+    </div>
+    {project && <div className="literature-source-actions">
+      <Link className="button primary" href={projectPath(project.id, "literature")} prefetch={false}>Open Literature</Link>
+      <Link className="button secondary" href={projectPath(project.id, "write")} prefetch={false}>Open draft</Link>
+    </div>}
+    {cohort === "trca-february" && project && <details className="project-details">
+      <summary>February follow-up tasks</summary>
+      <div className="form-stack">
+        <p>Only try the tasks your facilitator assigns.</p>
+        <p><Link href={projectPath(project.id, "write")} prefetch={false}>Writing</Link> · Revise a paragraph, reopen the draft and restore the earlier wording. Check the citation.</p>
+        <p><Link href={projectPath(project.id, "data")} prefetch={false}>Analysis</Link> · Use the supplied synthetic data. Stop if the safety scan fails.
+          Run the comparison, reopen the result and download the reproducibility package.</p>
+        <p><Link href={projectPath(project.id, "review")} prefetch={false}>Review and export</Link> · Address a finding. Open the Word and PDF copies and compare their revisions and citations.</p>
+        <p><Link href={projectPath(project.id, "review") + "&tab=journals"} prefetch={false}>Journal match</Link> · Explain why one journal might fit and what you still need to check.</p>
+      </div>
+    </details>}
+    <div>
+      <p><strong>Come back 1–14 days later.</strong> Before your cohort closes, add evidence or revise the paragraph.</p>
+      <p>Need help? Ask your facilitator or <Link href="/app/settings/privacy#private-feedback-title" prefetch={false}>send feedback</Link>.
+        Describe where you got stuck without sharing private research.</p>
+    </div>
+  </section>;
+}
+
+export function PilotParticipation({ enrollment, enabled, children }: {
+  enrollment: PilotEnrollment; enabled: boolean; children?: ReactNode;
+}) {
   const { status, consentedAt, opensAt, closesAt } = enrollment;
   const statusLabel = {
     upcoming: `Your invitation opens ${showDate(opensAt)}.`,
@@ -78,6 +140,7 @@ export function PilotParticipation({ enrollment, enabled }: { enrollment: PilotE
       {enabled && status === "invited" && <JoinPilot />}
       {consentedAt && status !== "withdrawn" && <WithdrawPilot />}
     </section>
+    {children}
     {enabled && status === "participating" && (enrollment.canRate
       ? <PilotRating rating={enrollment.rating} />
       : <p>Complete a literature search with results to rate Etta’s help.</p>)}

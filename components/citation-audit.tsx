@@ -1,13 +1,58 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { requestJson } from "@/lib/api-client";
-import { auditCitations, citationCounts, type AuditSource, type CitationLocation, type DoiCheck } from "@/lib/citation-audit";
+import {
+  auditCitations, citationUseIndex, matchesCitedSource, type AuditSource, type CitationLocation, type DoiCheck,
+} from "@/lib/citation-audit";
 import { sourcePath, type Draft } from "@/lib/workflow";
-import { Modal } from "@/components/primitives";
+import { Modal, UserSuppliedBadge, VerificationBadge } from "@/components/primitives";
 
 type CheckResponse = { checks: DoiCheck[]; checked: number; unavailable: number; skipped: number };
+
+function CitedSources({ projectId, index, saved, onJump }: {
+  projectId: string; saved: boolean; index: ReturnType<typeof citationUseIndex>; onJump: (location: CitationLocation) => void;
+}) {
+  const [query, setQuery] = useState("");
+  if (!index.size) return <p>There are no citations in this draft.</p>;
+  const matches = [...index].filter(([, { source }]) => matchesCitedSource(source, query));
+  const count = matches.reduce((sum, [, { locations }]) => sum + locations.length, 0);
+
+  return <section className="picker-filter" aria-label="Cited sources">
+    <h3>Cited sources</h3>
+    <label className="field picker-filter">Find cited sources by author, DOI or title
+      <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} />
+    </label>
+    <p role="status">{matches.length
+      ? `${matches.length} ${matches.length === 1 ? "source" : "sources"} · ${count} ${count === 1 ? "citation" : "citations"}`
+      : "No cited sources match your search."}</p>
+    <ul className="evidence-results">{matches.map(([id, { source, locations }]) => {
+      const title = source ? source.title || source.reference?.title || "Untitled source" : "Source missing";
+      const authors = source && source.authors.slice(0, 3).join(", ") + (source.authors.length > 3 ? " et al." : "");
+      return <li key={id} className="panel detail-panel citation-audit-item">
+        <strong>{title}</strong>
+        {source && <>
+          <p>{[authors, source.year, source.doi ?? source.reference?.DOI].filter(Boolean).join(" · ")}</p>
+          <div className="citation-audit-actions">
+            {source.provider === "manual" && source.verification === "unresolved"
+              ? <UserSuppliedBadge /> : <VerificationBadge status={source.verification} />}
+            <Link className="inline-link" href={sourcePath(projectId, id)} prefetch={false} target={saved ? undefined : "_blank"}>
+              Open saved source<span className="sr-only"> {title}</span>{!saved && " (new tab)"}
+            </Link>
+          </div>
+        </>}
+        <div className="citation-audit-actions">{locations.map(({ section, location }) =>
+          <button type="button" key={location.paragraph + ":" + location.offset} className="text-button" style={{ overflowWrap: "anywhere" }}
+            onClick={() => onJump(location)}>
+            {section && section + " · "}Paragraph {location.paragraph + 1} · Citation{"\u00a0"}{location.ordinal}
+            <span className="sr-only"> in {title}</span>
+          </button>)}
+        </div>
+      </li>;
+    })}</ul>
+  </section>;
+}
 
 export function CitationAudit({ projectId, draft, sources, saved, onJump, onClose }: {
   projectId: string; draft: Draft; sources: AuditSource[]; saved: boolean;
@@ -20,7 +65,7 @@ export function CitationAudit({ projectId, draft, sources, saved, onJump, onClos
   const [running, setRunning] = useState(false);
   const [error, setError] = useState("");
   const active = useRef<AbortController | null>(null);
-  const cited = citationCounts(draft);
+  const cited = useMemo(() => citationUseIndex(draft, sources), [draft, sources]);
   const issues = auditCitations(draft, sources, checks);
   const repairs = issues.filter((issue) => issue.severity !== "info");
   const unused = issues.filter((issue) => issue.severity === "info");
@@ -91,5 +136,6 @@ export function CitationAudit({ projectId, draft, sources, saved, onJump, onClos
       <ul className="evidence-results">{unused.map(({ key, source }) => source &&
         <li key={key}><Link className="inline-link" href={sourcePath(projectId, source.id)}>{source.title}</Link></li>)}</ul>
     </details>}
+    <CitedSources projectId={projectId} index={cited} saved={saved} onJump={onJump} />
   </Modal>;
 }

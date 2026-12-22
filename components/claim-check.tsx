@@ -1,6 +1,7 @@
 "use client";
 
 import { useEttaUsage } from "@/components/etta-usage";
+import { CompareClaim } from "@/components/compare-claim";
 
 import Link from "next/link";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
@@ -13,7 +14,7 @@ import { Modal } from "@/components/primitives";
 import { ClaimPublicationStatus } from "@/components/publication-status";
 import type { PublicationStatus } from "@/lib/publication-status";
 
-export type SelectedClaim = { text: string; span: ClaimSpan; sourceIds: string[]; version: number };
+export type SelectedClaim = { text: string; span: ClaimSpan; sourceIds: string[]; sectionId: string | null; version: number };
 type Citation = { id: string; title: string; status: "verified" | "user-supplied" };
 
 function post<T>(path: string, input: object, signal: AbortSignal, onRun?: RunListener) {
@@ -113,6 +114,9 @@ export function ClaimCheck({ projectId, selected, citations, sources, abstractSo
   const searchInput = useRef<HTMLInputElement | null>(null);
   const [usage, recordUsage] = useEttaUsage();
   const [sourceId, setSourceId] = useState(selected?.sourceIds[0] ?? "");
+  const [comparing, setComparing] = useState(false);
+  const [unsavedNote, setUnsavedNote] = useState(false);
+  const compare = useRef<HTMLButtonElement>(null);
   const [query, setQuery] = useState("");
   const [passages, setPassages] = useState<EvidenceResult[] | null>(null);
   const [passage, setPassage] = useState<EvidenceResult | null>(null);
@@ -190,8 +194,14 @@ export function ClaimCheck({ projectId, selected, citations, sources, abstractSo
   }
 
   const source = citations.find(({ id }) => id === sourceId);
-  return <Modal title={selected ? "Check claim support" : "Saved claim checks"} onClose={onClose}>
-    {selected && !assessments && <div className="form-stack claim-selection">
+  return <Modal title={selected ? "Check claim support" : "Saved claim checks"} onClose={onClose} dismissible={!unsavedNote}>
+    {selected && comparing && source && <CompareClaim projectId={projectId} sourceId={sourceId} title={source.title}
+      claim={selected} passage={passage} onClose={onClose} onDirty={setUnsavedNote} onBack={() => {
+        setUnsavedNote(false);
+        setComparing(false);
+        requestAnimationFrame(() => compare.current?.focus());
+      }} />}
+    {selected && !comparing && !assessments && <div className="form-stack claim-selection">
       <blockquote className="supplied-text-body">{selected.text}</blockquote>
       <div className="field">
         <label htmlFor={sourceInput}>Cited source</label>
@@ -235,15 +245,17 @@ export function ClaimCheck({ projectId, selected, citations, sources, abstractSo
       </button></div>}
       {choosing ? <p>Choose a passage or clear the search before continuing.</p>
         : metadataOnly ? <p>This source has no saved abstract. Choose a passage or save the claim as unassessed. Saving it sends nothing to OpenAI.</p>
-        : !claimsAvailable ? <p>Automated claim checks are unavailable. You can still read attached passages and review saved checks.</p>
+        : !claimsAvailable ? <p>Automated claim checks are unavailable. Compare the evidence yourself or review saved checks.</p>
         : <p>OpenAI will receive the selected claim and {passage ? "the passage shown above" : "the saved source abstract"} for assessment.</p>}
+      {!choosing && !metadataOnly && source && <button className="button secondary" type="button" ref={compare}
+        disabled={Boolean(pending)} onClick={() => { setError(""); setComparing(true); }}>Compare evidence yourself</button>}
       <button className="button primary" type="button" disabled={Boolean(pending) || choosing || !source || (!metadataOnly && !claimsAvailable)} onClick={() => void run("assess")}>
         {pending === "assess" ? (metadataOnly ? "Saving…" : "Checking support…")
           : metadataOnly && !choosing ? "Save as not assessed" : claimsAvailable ? "Send claim and check support" : "Claim check unavailable"}
       </button>
     </div>}
     {error && <p className="notice warning" role="alert">{error}</p>}
-    {usage}
+    {!comparing && usage}
     {!selected && assessments === null && (error
       ? <button type="button" className="button secondary" onClick={() => { setError(""); setAttempt((value) => value + 1); }}>Retry</button>
       : <p role="status">Loading saved claim checks…</p>)}

@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { checkClaim, correctClaimReview, listClaimAssessments } from "@/lib/claim-assessments";
 import { claimRequest } from "@/lib/claims";
 import { findEvidence } from "@/lib/evidence";
-import { ownsProject } from "@/lib/repository";
+import { getSavedSource, ownsProject } from "@/lib/repository";
 import { ownsSource } from "@/lib/source-texts";
 import { getSession } from "@/lib/supabase";
 import { projectIdSchema } from "@/lib/workflow";
@@ -22,7 +22,13 @@ async function handle(request: Request, context: Context) {
     const session = await getSession();
     if (!session) return fail("Sign in again to continue.", 401);
     if (!await ownsProject(session, id)) return fail("Project not found.", 404);
-    if (request.method === "GET") return json({ assessments: await listClaimAssessments(session, id) });
+    if (request.method === "GET") {
+      const source = new URL(request.url).searchParams.get("abstract");
+      if (source === null) return json({ assessments: await listClaimAssessments(session, id) });
+      if (!projectIdSchema.safeParse(source).success) return fail("Source not found.", 404);
+      const record = await getSavedSource(session, id, source);
+      return record?.abstract?.trim() ? json({ abstract: record.abstract }) : fail("No saved abstract for this source.", 404);
+    }
     if (request.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() !== "application/json") return fail("Send this request as JSON.", 415);
     const body = await request.text();
     if (body.length > 4000) return fail("The claim request is too long.", 413);

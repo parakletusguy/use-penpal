@@ -19,6 +19,7 @@ import { ClaimCheck, type SelectedClaim } from "@/components/claim-check";
 import { CitationAudit } from "@/components/citation-audit";
 import { ParagraphLists, toggleParagraphList } from "@/components/paragraph-lists";
 import { ChapterOutline } from "@/components/chapter-outline";
+import { DraftRecovery, draftRecoveryText } from "@/components/draft-recovery";
 import { outlineEdit, SectionHeading } from "@/components/section-heading";
 import { outlineOf, reviseOutline, type OutlineChange } from "@/lib/outline";
 import { draftStoragePrefix, readLocalDraft, storeLocalDraft } from "@/lib/local-draft";
@@ -429,7 +430,9 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
       return;
     }
     setMessage("");
-    setClaimCheck({ selection: { text: selected.text, span, sourceIds, version: draftVersion.current } });
+    const heading = parsed.data?.content.slice(0, block).reverse().find(node => node.type === "sectionHeading");
+    setClaimCheck({ selection: { text: selected.text, span, sourceIds, sectionId: heading?.attrs.id ?? null,
+      version: draftVersion.current } });
   }
 
   function openWritingSuggestion() {
@@ -676,13 +679,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
       {analysis !== undefined && <AnalysisToDraft key={analysis?.id ?? "missing"} projectId={id} preview={analysis}
         sections={outlineOf(structuredDraft)} ready={Boolean(editor) && status === "saved"} version={savedRevision}
         onInsert={insertResults} />}
-      {status === "offline" && <p className="notice warning" role="status">
-        {localStored ? "Your unsaved edits are kept in this tab. PenPal will retry when you reconnect."
-          : "Your unsaved edits are still in the editor. Keep this tab open and retry when you reconnect."}
-      </p>}
-      {status === "conflict" && <div className="chapter-actions">
-        <button className="button secondary" type="button" onClick={() => setRecovery(true)}>Review unsaved text</button>
-      </div>}
+      <DraftRecovery editor={editor} status={status} localStored={localStored} onReview={() => setRecovery(true)} />
       <div className="split writing writing-layout">
         <div className="writing-side">
           <ChapterOutline document={structuredDraft} current={currentSection} disabled={!editor || status === "saving"}
@@ -766,7 +763,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
           setImportOpen(false);
         }} />}
       {recovery && <Modal title="Unsaved draft" onClose={() => setRecovery(false)}>
-        <label className="field">Your unsaved text<textarea rows={9} value={editor?.getText({ blockSeparator: "\n\n" }) ?? ""} readOnly /></label>
+        <label className="field">Your unsaved text<textarea rows={9} value={editor ? draftRecoveryText(editor) : ""} readOnly /></label>
         <p>Copy any text you want to keep before opening the latest revision.</p>
         <div className="dialog-actions">
           <button className="button secondary" type="button" onClick={() => setRecovery(false)}>Keep editing here</button>

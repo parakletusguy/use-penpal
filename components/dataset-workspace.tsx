@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { Download, Upload } from "lucide-react";
 import { AnalysisWorkspace } from "@/components/analysis-workspace";
 import { requestJson } from "@/lib/api-client";
 import { recoverDatasetImport } from "@/lib/dataset-recovery";
+import { downloadSheet } from "@/lib/spreadsheet-csv";
 import { datasetEditInput, datasetMaxBytes, datasetTypeLabels, datasetTypes,
   type DatasetColumnSetting, type DatasetSummary, type DatasetView } from "@/lib/dataset";
 
@@ -39,14 +40,78 @@ function RowsPreview({ view }: { view: DatasetView }) {
   </section>;
 }
 
-function ColumnSettings({ view, column, setColumn, setting, onChange, disabled }: { view: DatasetView; column: number;
-  setColumn: (index: number) => void; setting: DatasetColumnSetting; onChange: (change: Partial<DatasetColumnSetting>) => void; disabled: boolean;
+function DataQuality({ view, column, busy, source, inspect }: {
+  view: DatasetView; column: number; busy: boolean; source: "saved" | "preview" | "pending"; inspect: (index: number) => void;
+}) {
+  const [issuesOnly, setIssuesOnly] = useState(false);
+  const included = view.settings.filter((setting) => setting.included).length;
+  const columns = view.dictionary.map((entry, index) => ({ entry, setting: view.settings[index], index }));
+  const visible = issuesOnly ? columns.filter(({ entry }) => entry.missing || entry.invalid) : columns;
+  const isPreview = source === "preview";
+
+  function downloadDictionary() {
+    const filename = "dataset-" + view.dataset.id + "-revision-" + view.revision + (isPreview ? "-preview" : "") + "-dictionary.csv";
+    downloadSheet(filename, [
+      ["Base revision", "Settings", "Rows", "Column", "Source header", "Column name", "Inferred type", "Column type",
+        "Included", "Trim text", "Missing-value codes", "Missing", "Invalid"],
+      ...columns.map(({ entry, setting }) => [
+        view.revision, isPreview ? "Unsaved preview" : "Saved", view.dataset.row_count, entry.column, entry.original, setting.name,
+        datasetTypeLabels[entry.type], datasetTypeLabels[setting.type], setting.included, setting.trimText,
+        setting.missingTokens.join("\n"), entry.missing, entry.invalid,
+      ]),
+    ]);
+  }
+
+  return <section className="dataset-quality form-stack" aria-label="Data quality">
+    <div>
+      <h3>Data quality</h3>
+      <p>{localNumber.format(view.dataset.row_count)} rows · {included} of {columns.length} columns included · {columns.length - included} excluded</p>
+      <p className="profile-field-note" role="status">{source === "pending"
+        ? "Counts reflect the saved settings. Preview or save your changes to update the dictionary."
+        : isPreview ? "Unsaved preview. The cleaned CSV still uses the saved settings."
+        : view.revision !== view.latestVersion ? "Read-only revision. Restore these settings to edit a new revision."
+        : "Saved settings"}</p>
+    </div>
+    <div className="project-action-buttons analysis-export-actions">
+      <label className="check"><input type="checkbox" checked={issuesOnly} onChange={(event) => setIssuesOnly(event.target.checked)} />
+        Only columns with missing or invalid values
+      </label>
+      <button type="button" className="button secondary" disabled={busy || source === "pending"} onClick={downloadDictionary}>
+        <Download size={17} aria-hidden="true" />Download dictionary CSV
+      </button>
+    </div>
+    <div>
+      <p role="status" className="profile-field-note">{visible.length
+        ? `Showing ${visible.length} of ${columns.length} columns.`
+        : "No missing or invalid values."} The dictionary CSV includes all columns and no data rows.</p>
+      {visible.length > 0 && <div className="dataset-grid-scroll" role="region" aria-label="Column quality table" tabIndex={0}>
+        <table className="dataset-table" aria-label="Column quality">
+          <thead><tr><th scope="col">Column</th><th scope="col">Missing</th><th scope="col">Invalid</th></tr></thead>
+          <tbody>{visible.map(({ entry, setting, index }) => <tr key={entry.column}>
+            <th scope="row"><button type="button" className="text-button" disabled={busy}
+              aria-current={column === index ? "true" : undefined} onClick={() => inspect(index)}>
+              <span className="sr-only">Inspect </span>{setting.name}
+            </button>
+              <span>{datasetTypeLabels[setting.type]} · {setting.included ? "Included" : "Excluded"}</span>
+            </th>
+            <td>{localNumber.format(entry.missing)}</td>
+            <td>{localNumber.format(entry.invalid)}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>}
+    </div>
+  </section>;
+}
+
+function ColumnSettings({ view, column, setColumn, setting, onChange, busy, selector }: {
+  view: DatasetView; column: number; busy: boolean; selector: RefObject<HTMLSelectElement | null>;
+  setColumn: (index: number) => void; setting: DatasetColumnSetting; onChange: (change: Partial<DatasetColumnSetting>) => void;
 }) {
   const entry = view.dictionary[column];
   return <section className="form-stack" aria-label="Data dictionary">
     <h3>Data dictionary</h3>
     <label className="field">Column to inspect
-      <select value={column} disabled={disabled} onChange={(event) => setColumn(Number(event.target.value))}>
+      <select ref={selector} value={column} disabled={busy} onChange={(event) => setColumn(Number(event.target.value))}>
         {view.dictionary.map(({ column, original }, index) => <option key={column} value={index}>
           {view.settings[index].name} · Column {column}{!original ? " (blank header)" : ""}</option>)}
       </select>
@@ -55,7 +120,7 @@ function ColumnSettings({ view, column, setColumn, setting, onChange, disabled }
     <p role="status">{localNumber.format(entry.missing)} missing · {localNumber.format(entry.invalid)} invalid</p>
     {entry.examples.length > 0 && <ul className="methods-issues">{entry.examples.map(({ row, value, reason }) =>
       <li key={row}>Row {row} · {reason} · {value}</li>)}</ul>}
-    <fieldset className="form-stack" disabled={disabled}>
+    <fieldset className="form-stack" disabled={busy || view.revision !== view.latestVersion}>
       <div className="methods-mapping">
         <label className="field">Column name
           <input maxLength={180} value={setting.name} onChange={(event) => onChange({ name: event.target.value })} />
@@ -94,6 +159,7 @@ export function DatasetWorkspace({ projectId, completedStudy }: { projectId: str
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const input = useRef<HTMLInputElement>(null);
+  const columnSelector = useRef<HTMLSelectElement>(null);
   const operation = useRef<{ key: string; id: string } | null>(null);
   const endpoint = view ? path + "/" + view.dataset.id : "";
   const historical = Boolean(view && view.revision !== view.latestVersion);
@@ -275,8 +341,13 @@ export function DatasetWorkspace({ projectId, completedStudy }: { projectId: str
             {item.version === view.latestVersion ? " · Current" : ""}</option>)}
         </select>
       </label>}
+      <DataQuality key={view.dataset.id} view={inspected} column={column} busy={busy}
+        source={preview ? "preview" : changed ? "pending" : "saved"} inspect={(index) => {
+          setColumn(index);
+          requestAnimationFrame(() => columnSelector.current?.focus());
+        }} />
       <ColumnSettings view={inspected} column={column} setColumn={setColumn} setting={settings[column]}
-        onChange={changeColumn} disabled={busy || historical} />
+        onChange={changeColumn} busy={busy} selector={columnSelector} />
       <div className="project-action-buttons">
         {historical ? <button type="button" className="button primary" disabled={busy} onClick={() => update("save", true)}>Restore these settings</button>
           : <><button type="button" className="button secondary" disabled={busy || !changed} onClick={() => update("preview")}>Preview changes</button>

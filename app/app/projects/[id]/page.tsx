@@ -6,6 +6,8 @@ import { AppHeader, WorkspaceNav, type WorkspaceView } from "@/components/shell"
 import { Literature } from "@/components/literature";
 import { enabledModelTask } from "@/lib/account-usage";
 import { Writing } from "@/components/writing";
+import { SavedSections } from "@/components/saved-sections";
+import { readRevision } from "@/lib/revisions";
 import { ResearchProfileForm } from "@/components/research-profile";
 import { ProjectNotes } from "@/components/project-notes";
 import { ProjectSearchPanel } from "@/components/project-search-panel";
@@ -69,6 +71,8 @@ export default async function Workspace({ params, searchParams }: Props) {
     view === "search" || view === "notes" || view === "methods" || view === "data" || view === "review" ? Promise.resolve([]) : readProfileReviews(session, id),
   ]);
   if (!project) notFound();
+  const previous = view === "overview" && project.draft_version > 0
+    ? await readRevision(session, project, project.draft_version - 1).catch(() => null) : null;
   const runId = projectIdSchema.safeParse(search.run);
   const dataset = projectIdSchema.safeParse(search.dataset);
   const wantsResults = view === "write" && project.mode === "completed" && search.run !== undefined;
@@ -149,6 +153,8 @@ export default async function Workspace({ params, searchParams }: Props) {
                     <h1>{project.title}</h1>
                     <p>{currentPathway.label} · {project.mode === "proposal" ? "Research proposal" : "Completed study"}</p>
                   </header>
+                  {manuscript && <SavedSections projectId={id} document={manuscript}
+                    version={project.draft_version} previous={previous?.document} />}
                   <article className="panel first-task">
                     <span className="tile-icon"><Search size={24} aria-hidden="true" /></span>
                     <h2>Find sources for your {project.mode === "proposal" ? "proposal" : "study"}</h2>
