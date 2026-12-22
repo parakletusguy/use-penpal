@@ -35,7 +35,8 @@ export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClo
   const downloadDisabled = Boolean(busy) || changed || settingsChanged;
   const previewMessage = preview ? `Export preview ready for revision ${preview.version + 1}. ${verified ? "Verified ready." : "Draft."}` :
     "Preparing the export preview…";
-  const statusMessage = error ? "" : busy ? `Preparing ${downloadNames[busy]} download…` : notice || previewMessage;
+  const statusMessage = error ? "" : busy ? `Preparing ${downloadNames[busy]} download…`
+    : settingsChanged ? "Update the preview to download your changes." : notice || previewMessage;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -116,12 +117,6 @@ export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClo
 
   return <Modal title={<span ref={dialogTitle} tabIndex={-1}>Export manuscript</span>} onClose={onClose} dismissible={!busy}>
     {pendingEdits && <p className="notice warning">Save current edits and reopen export to include them.</p>}
-    <p className={notice ? "notice" : preview || error ? "sr-only" : undefined} role="status" aria-atomic="true">{statusMessage}</p>
-    <div className={error ? "notice warning" : "sr-only"}>
-      <p role="alert" aria-atomic="true">{error}</p>
-      {error && (!preview || changed) && <button className="text-button inline-link" type="button" ref={refreshButton}
-        onClick={retryPreview}>Refresh preview</button>}
-    </div>
     <div className="form-stack">
       {preview && <div className="export-summary">
         <h3>{preview.title}</h3>
@@ -177,21 +172,29 @@ export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClo
           </label> : <p className="export-confirmation"><Link className="inline-link" href={projectPath(projectId, "review")}>Open current manuscript review</Link></p>}
           <p className="profile-field-note">Readiness reflects PenPal’s manuscript checks.</p>
         </details>
-        <div className="dialog-actions">
+      </>}
+      <div className="export-downloads">
+        <p className={error ? "sr-only" : "export-download-status"} role="status" aria-atomic="true">{statusMessage}</p>
+        <div className={error ? "notice warning" : "sr-only"}>
+          <p role="alert" aria-atomic="true">{error}</p>
+          {error && (!preview || changed) && <button className="text-button inline-link" type="button" ref={refreshButton}
+            onClick={retryPreview}>Refresh preview</button>}
+        </div>
+        {preview && <div className="dialog-actions">
           {preview.warnings.length > 0 && <button className="button secondary" type="button" aria-disabled={downloadDisabled || undefined}
             onClick={(event) => void download("warnings", event.currentTarget)}>Download warnings</button>}
           <button className="button secondary" type="button" aria-disabled={downloadDisabled || undefined}
-            onClick={(event) => void download("readiness", event.currentTarget)}>{busy === "readiness" ? "Preparing report…" : "Download readiness report"}</button>
+            onClick={(event) => void download("readiness", event.currentTarget)}>Download readiness report</button>
           <button className="button primary" type="button" aria-disabled={downloadDisabled || undefined}
             onClick={(event) => void download("docx", event.currentTarget)}>
-            <Download size={17} aria-hidden="true" />{busy === "docx" ? "Preparing DOCX…" : verified ? "Download DOCX" : "Download draft DOCX"}
+            <Download size={17} aria-hidden="true" />{verified ? "Download DOCX" : "Download draft DOCX"}
           </button>
           <button className="button secondary" type="button" disabled={!preview.pdfAvailable} aria-disabled={downloadDisabled || undefined}
             onClick={(event) => void download("pdf", event.currentTarget)}>
-            <Download size={17} aria-hidden="true" />{busy === "pdf" ? "Preparing PDF…" : verified ? "Download PDF" : "Download draft PDF"}
+            <Download size={17} aria-hidden="true" />{verified ? "Download PDF" : "Download draft PDF"}
           </button>
-        </div>
-      </>}
+        </div>}
+      </div>
     </div>
   </Modal>;
 }

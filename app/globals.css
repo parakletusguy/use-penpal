@@ -478,6 +478,13 @@ p.search-permission { color: var(--muted); font-size: .9rem; }
 .methods-issues { color: var(--warning); padding-inline-start: 1.2rem; margin: .15rem 0; }
 [aria-label="Confirm methods plan"] h2 { display: flex; align-items: center; gap: .6rem; }
 .export-summary { display: grid; gap: .25rem; }
+/* Keep the next download in reach when a status update arrives in a scrolled dialog. */
+.export-downloads { min-width: 0; border-top: 1px solid var(--line); padding-top: .85rem; }
+.export-download-status { line-height: 1.45; min-block-size: 2lh; overflow-wrap: anywhere; }
+.export-downloads .dialog-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); border: 0; padding: 0; margin-top: .35rem; }
+.export-downloads .button { white-space: normal; min-width: 0; overflow-wrap: anywhere; }
+.export-downloads .button:first-child:nth-last-child(odd) { grid-column: 1 / -1; }
+.export-downloads .button svg { flex-shrink: 0; }
 .export-details summary { cursor: pointer; color: var(--action); overflow-wrap: anywhere; }
 .export-details ul { padding-inline-start: 1.15rem; margin-block: .65rem 0; overflow-wrap: anywhere; }
 .export-details li + li { margin-top: .35rem; }
