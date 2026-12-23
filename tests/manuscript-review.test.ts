@@ -178,6 +178,15 @@ test("causal overstatements block readiness until the saved wording is corrected
   assert.deepEqual(quoted.findings, []);
   const laterAssertion = report(2, "The survey does not necessarily prove the change caused the decline. The audit proves the fee change led to shorter queues.");
   assert.equal(laterAssertion.findings[0]?.category, "argument");
+
+  const flagged = (sentence: string) => report(2, sentence).findings.some(({ category }) => category === "argument");
+  for (const sentence of ["This audit proved that the new timetable caused higher attendance.",
+    "The audit proved the fee change led to shorter queues.", "The trial has proven that the lamp works.",
+    "The checklist proved useful, and the audit proved the fee change caused shorter queues."]) assert.equal(flagged(sentence), true, sentence);
+  for (const sentence of ["The checklist proves useful for understanding what caused delays.",
+    "Recruitment proved very difficult when transport costs resulted in absences.", "The form proved to be a burden and caused delays.",
+    "The survey did not prove the change caused the decline.", "Staff improved the form that caused delays.",
+    "A proven method caused few delays."]) assert.equal(flagged(sentence), false, sentence);
 });
 
 test("review decisions are private, version checked and idempotent", async (t) => {

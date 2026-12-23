@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Plus } from "lucide-react";
 import { outlineOf, sectionControls, type OutlineChange } from "@/lib/outline";
 import type { Draft } from "@/lib/workflow";
@@ -18,8 +18,14 @@ export function ChapterOutline({ document, current, disabled, onNavigate, onWrit
   const controls = sectionControls(document, current);
   const [form, setForm] = useState<{ action: "add" | "rename"; title: string; parent?: string } | null>(null);
   const [collapsed, setCollapsed] = useState<string[]>([]);
+  const panel = useRef<HTMLDetailsElement>(null);
 
-  return <details className="panel chapter-outline" open>
+  // In the single-column layout an open outline pushes the manuscript off the first screen.
+  useLayoutEffect(() => {
+    if (panel.current && window.matchMedia("(max-width: 60rem)").matches) panel.current.open = false;
+  }, []);
+
+  return <details ref={panel} className="panel chapter-outline" open>
     <summary>Chapter outline</summary>
     <nav aria-label="Manuscript sections">
       <ol>{headings.map(({ id, title, level }, index) => {

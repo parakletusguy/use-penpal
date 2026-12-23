@@ -449,7 +449,9 @@ export function AnalysisWorkspace({ view, endpoint, dirty, writingProject }: { v
         </label>
         {paired && <label className="field">{grouped || procedure === "anova" ? "Grouping column" : procedure === "linear-regression" ? "Outcome column" : "Second column"}
           <select value={second} disabled={busy || !supported || !engineReady} onChange={(event) => { setSecond(event.target.value); setGroupA(""); setGroupB(""); }}>
-            <option value="">Choose a column</option>{secondColumns.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}</select>
+            <option value="">Choose a column</option>{secondColumns.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+            {(grouped || procedure === "anova") && firstColumns.filter(({ id }) => String(id) !== first)
+              .map(({ id, name }) => <option key={id} disabled>{name} (Number, set to Text to group by it)</option>)}</select>
         </label>}
         {procedure === "one-sample-t" && <label className="field">Comparison mean
           <input type="number" step="any" value={mean} disabled={busy} onChange={(event) => setMean(event.target.value)} />
