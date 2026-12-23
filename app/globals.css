@@ -617,6 +617,8 @@ p.search-permission { color: var(--muted); font-size: .9rem; }
   .revision-history-grid ul { max-height: 8.6rem; }
 }
 
+@media (max-width: 24rem) { .writing-actions > .button svg { display: none; } }
+
 @media (max-width: 22rem) {
   .workspace-nav { padding-inline: .25rem; gap: .125rem; }
   .workspace-nav a { padding-inline: .0625rem; }
@@ -640,6 +642,16 @@ p.search-permission { color: var(--muted); font-size: .9rem; }
 @media (max-width: 32rem) {
   .project-options { grid-template-columns: minmax(0, 1fr); }
   .draft-actions { width: 100%; }
+  .writing-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.6rem), 1fr)); gap: .5rem; }
+  .writing-actions > .field { grid-column: 1 / -1; }
+  .writing-actions > .button { padding-inline: .4rem; font-size: .84rem; gap: .35rem; }
+  .writing-actions > .button svg { width: .95rem; }
+  .draft-save-status { margin-block: 0 .6rem; }
+  .writing-side { grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.6rem), 1fr)); gap: .5rem; }
+  .writing-side > .button { padding-inline: .4rem; font-size: .84rem; }
+  .writing-side .chapter-outline { padding: .15rem .5rem; }
+  .writing-side .chapter-outline summary { font-size: .84rem; padding-block: .6rem; }
+  .writing-side .chapter-outline[open] { grid-column: 1 / -1; padding: .5rem .85rem .85rem; }
   .add-source-fields { gap: .85rem; }
   .manual-source-fields { gap: .7rem; align-items: end; }
   .brand { font-size: 1.35rem; gap: .37rem; }

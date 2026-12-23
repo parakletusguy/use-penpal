@@ -670,7 +670,7 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
     <section>
       <header className="page-heading heading-actions">
         <div><h1>Write</h1><p>{title}</p></div>
-        <div className="draft-actions">
+        <div className="draft-actions writing-actions">
           <CitationStyleSelect value={citationStyle} disabled={!editor || status === "saving" || status === "conflict"}
             onChange={(style) => void saveDraft(style)} />
           <button className="button secondary" type="button" disabled={!editor || status === "saving" || status === "saved" || status === "conflict"}
