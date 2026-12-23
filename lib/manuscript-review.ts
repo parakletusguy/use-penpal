@@ -14,7 +14,13 @@ const order = { critical: 0, major: 1, suggestion: 2 };
 const excerpt = (text: string) => text.length > 300 ? text.slice(0, 299).toWellFormed() + "…" : text;
 const location = (row: Row, text = row.text): ReviewLocation => ({ section: row.section, paragraph: row.number, excerpt: excerpt(text.trim()) });
 const norm = (text: string) => text.normalize("NFKC").trim().toLowerCase().replace(/\s+/gu, " ");
-const overstatement = /\b(?:proves?\s+(?:that|beyond|[^.!?;\n]{1,110}?\b(?:cause[sd]?|led to|resulted in))|guarantees?\s+(?:that|a|results?|success)|definitively\s+(?:causes?|establishes?))\b/giu;
+// "Proved useful" or "proves to be difficult" describes how something turned out. It makes no causal claim.
+const turnedOut = "(?:to\\s+be\\b|(?:(?:very|more|most|less|too|quite|\\w+ly)\\s+)?(?:useful|helpful|valuable|beneficial|effective|ineffective|"
+  + "successful|unsuccessful|difficult|hard|harder|challenging|easy|easier|problematic|costly|popular|reliable|unreliable|feasible|"
+  + "practical|impractical|impossible|possible|important|essential|necessary|unnecessary|crucial|decisive|influential|insufficient|"
+  + "inadequate|better|worse|correct|incorrect|wrong|true|false)\\b)";
+const overstatement = new RegExp("\\b(?:(?:prove[sd]?|(?:has|have|had|is|was|been)\\s+proven)\\s+(?:that|beyond|(?!" + turnedOut
+  + ")[^.!?;\\n]{1,110}?\\b(?:cause[sd]?|led to|resulted in))|guarantees?\\s+(?:that|a|results?|success)|definitively\\s+(?:causes?|establishes?))\\b", "giu");
 const qualifiedClaim = /\b(?:not(?:\s+(?:necessarily|by itself))?|never|cannot(?:\s+reliably)?|(?:can|doesn|didn|couldn)['’]t|no evidence to)\s+$/iu;
 const externalEmpiricalClaim = /\b(?:stud(?:y|ies)|research|survey|trial)\b.{0,110}\b(?:found|reported|showed|demonstrated)\b.{0,110}\d/u;
 
