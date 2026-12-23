@@ -537,7 +537,9 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
     if (write) {
       const chain = editor.chain();
       if (!hasParagraph) chain.insertContentAt(after, { type: "paragraph" });
-      chain.setTextSelection(after + 1).focus().scrollIntoView().run();
+      chain.setTextSelection(after + 1).scrollIntoView().run();
+      // The focus command waits for the next frame, which drops keys typed straight after "Write here".
+      editor.view.focus();
       return;
     }
     editor.view.dispatch(editor.state.tr.setSelection(NodeSelection.create(editor.state.doc, position)));
