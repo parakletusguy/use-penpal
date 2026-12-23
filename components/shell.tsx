@@ -6,17 +6,11 @@ import { SignOutForm } from "@/components/sign-out-form";
 
 export type WorkspaceView = "overview" | "literature" | "write" | "profile" | "search" | "notes" | "methods" | "data" | "review";
 
-function Brand({ stacked }: { stacked: boolean }) {
+function Brand() {
   return (
-    <Link className={stacked ? "brand brand--stacked" : "brand"} href="/app" aria-label="PenPal projects">
-      {stacked ? (
-        <Image src="/brand/penpal-lockup.jpeg" width={229} height={223} alt="" loading="eager" unoptimized />
-      ) : (
-        <>
-          <Image src="/brand/penpal-mark.jpeg" width={149} height={153} alt="" loading="eager" unoptimized />
-          <span>PenPal</span>
-        </>
-      )}
+    <Link className="brand" href="/app" aria-label="PenPal projects">
+      <Image src="/brand/penpal-mark.jpeg" width={149} height={153} alt="" loading="eager" unoptimized />
+      <span>PenPal</span>
     </Link>
   );
 }
@@ -26,7 +20,7 @@ export function AppHeader({ email, title, section }: { email?: string; title?: s
     <>
       <a className="skip-link" href="#main-content">Skip to main content</a>
       <header className="topbar">
-        <Brand stacked={email === undefined} />
+        <Brand />
         <nav className="crumbs" aria-label="Current location">
           {title ? <><span>{title}</span><span className="crumb-section" aria-current="page">{section}</span></>
             : <span aria-current="page">Projects</span>}
