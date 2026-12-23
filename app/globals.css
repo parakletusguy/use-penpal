@@ -144,6 +144,7 @@ p { overflow-wrap: anywhere; }
 .form-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
 .draft-actions { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .65rem; }
 .draft-actions .field { min-width: 0; }
+.page-heading:has(> .writing-actions) > div:first-child { min-width: 7rem; }
 .pathways, .picker-options { border: 0; padding: 0; margin: 0; min-width: 0; }
 .pathways legend { padding: 0; margin-bottom: .5rem; }
 .pathway-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .7rem; }
