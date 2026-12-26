@@ -1,5 +1,7 @@
 "use client";
 
+import { useEttaUsage } from "@/components/etta-usage";
+
 import { useEffect, useId, useRef, useState } from "react";
 import { ProjectRequestError, requestJson } from "@/lib/api-client";
 import { matrixExtractionConsent, matrixExtractionLimit, matrixLabels, matrixStatusLabels, matrixStatuses,
@@ -23,7 +25,7 @@ export function MatrixFieldEditor({ path, source, field, initial, suggestionsAva
   const [passage, setPassage] = useState<MatrixEdit["passage"]>(
     initial?.text_id && initial.passage_no ? { text_id: initial.text_id, passage_no: initial.passage_no } : null,
   );
-  const [loc, setLoc] = useState("");
+  const [loc, setLoc] = useState(initial?.locator ?? "");
   const [version, setVersion] = useState(initial?.version ?? 0);
   const [conflict, setConflict] = useState(false);
   const [latest, setLatest] = useState<MatrixEntry | null | undefined>(undefined);
@@ -33,6 +35,7 @@ export function MatrixFieldEditor({ path, source, field, initial, suggestionsAva
   const [hits, setHits] = useState<EvidenceResult[] | null>(null);
   const [pending, setPending] = useState<"save" | "find" | "suggest" | "load" | null>(null);
   const [suggestion, setSuggestion] = useState<MatrixSuggestionResponse | null>(null);
+  const [usage, recordUsage] = useEttaUsage();
   const [suggestionError, setSuggestionError] = useState("");
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
@@ -43,7 +46,7 @@ export function MatrixFieldEditor({ path, source, field, initial, suggestionsAva
     active.current = controller;
     setPending(operation);
     if (operation === "save") setError("");
-    else if (operation === "find") setLookupError("");
+    else if (operation === "find") { setLookupError(""); setHits(null); }
     else { setSuggestionError(""); setSuggestion(null); }
     try {
       const input = operation === "find" ? { action: "find-passage", query }
@@ -56,7 +59,7 @@ export function MatrixFieldEditor({ path, source, field, initial, suggestionsAva
       const result = await requestJson<{ field: MatrixEntry } | { passages: EvidenceResult[] } | MatrixSuggestionResponse>(path, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...input, sourceId: source.id }), signal: controller.signal,
-      });
+      }, operation === "suggest" ? recordUsage : undefined);
       if (controller.signal.aborted) return;
       if ("field" in result) onSaved(result.field);
       else if ("passages" in result) setHits(result.passages);
@@ -109,6 +112,7 @@ export function MatrixFieldEditor({ path, source, field, initial, suggestionsAva
       <button type="button" className="button secondary" disabled={Boolean(pending)} onClick={() => void submit("suggest")}>
         {pending === "suggest" ? "Finding an excerpt…" : "Send passages and suggest"}
       </button>
+      {usage}
       {suggestionError && <p className="notice warning" role="alert">{suggestionError}</p>}
       {suggestion?.suggestion ? <div className="panel detail-panel matrix-suggestion">
         <h4>Suggested excerpt</h4>
@@ -137,7 +141,16 @@ export function MatrixFieldEditor({ path, source, field, initial, suggestionsAva
       <form className="search-form" onSubmit={(event) => { event.preventDefault(); void submit("find"); }}>
         <label className="field"><span>Search text in this source</span>
           <input type="search" value={query} minLength={2} maxLength={220} required
-            onChange={(event) => setQuery(event.target.value)} />
+            onChange={(event) => {
+              if (pending === "find") {
+                active.current?.abort();
+                active.current = null;
+                setPending(null);
+              }
+              setQuery(event.target.value);
+              setHits(null);
+              setLookupError("");
+            }} />
         </label>
         <button className="button secondary" disabled={Boolean(pending)} type="submit">
           {pending === "find" ? "Finding…" : "Find passage"}
@@ -153,7 +166,7 @@ export function MatrixFieldEditor({ path, source, field, initial, suggestionsAva
             setPassage({ text_id: hit.text_id, passage_no: hit.passage_no });
             setLoc(hit.locator);
             setHits(null);
-          }}>Link passage {hit.passage_no}</button>
+          }}>Link passage {hit.passage_no}<span className="sr-only"> from {hit.locator}</span></button>
         </li>)}
       </ul>}
     </section>}
@@ -165,6 +178,7 @@ export function MatrixFieldEditor({ path, source, field, initial, suggestionsAva
         : <>
           <p><strong>Saved version</strong></p>
           <p>{latest?.detail ?? matrixStatusLabels[latest?.status ?? "not-reviewed"]}</p>
+          {latest?.passage_no && <p>{latest.locator && latest.locator + " · "}Passage {latest.passage_no}</p>}
           <button type="button" className="button secondary" onClick={() => {
             setVersion(latest?.version ?? 0); setConflict(false); setError("");
           }}>Keep editing my version</button>

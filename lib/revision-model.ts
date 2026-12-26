@@ -32,6 +32,17 @@ export const localDraftSchema = z.strictObject({
 }).refine(({ baseVersion, pending }) => !pending || pending.version === baseVersion);
 export type LocalDraft = z.infer<typeof localDraftSchema>;
 
+type SavedDraft = Pick<PendingSave, "version" | "document" | "citationStyle">;
+
+export function isRedundantAutosave(saved: SavedDraft, local: LocalDraft) {
+  // A lost response may hide a committed edit. Always resolve its original operation first.
+  if (local.pending || saved.version !== local.baseVersion || saved.citationStyle !== local.citationStyle) return false;
+  // Parse both sides to normalise JSONB key ordering and the editor's default paragraph attributes.
+  const previous = draftSchema.safeParse(saved.document);
+  const current = draftSchema.safeParse(local.document);
+  return previous.success && current.success && JSON.stringify(previous.data) === JSON.stringify(current.data);
+}
+
 export function revisionLines(document: Draft, catalog: CitationOption[]) {
   const citations = new Map(citationLabels(catalog, citedSourceIds(document)).map((option) => [option.id, option]));
   return document.content.flatMap((block) => {

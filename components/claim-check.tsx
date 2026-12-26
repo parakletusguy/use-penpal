@@ -1,26 +1,70 @@
 "use client";
 
+import { useEttaUsage } from "@/components/etta-usage";
+import { CompareClaim } from "@/components/compare-claim";
+
 import Link from "next/link";
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import type { RunListener } from "@/lib/etta-receipt";
 import { requestJson } from "@/lib/api-client";
-import { claimAccessLabels, claimConsent, claimLabels, claimStatuses, type ClaimAssessment, type ClaimSpan,
-  type ClaimStatus } from "@/lib/claims";
-import { passagePath, sourcePath, type EvidenceResult } from "@/lib/workflow";
+import { claimAccessLabels, claimConsent, metadataOnlyConsent, claimLabels, claimStatuses, indexClaimParagraphs, locateClaim,
+  type ClaimAssessment, type ClaimSpan, type ClaimStatus } from "@/lib/claims";
+import { passagePath, sourcePath, type Draft, type EvidenceResult } from "@/lib/workflow";
 import { Modal } from "@/components/primitives";
 import { ClaimPublicationStatus } from "@/components/publication-status";
 import type { PublicationStatus } from "@/lib/publication-status";
 
-export type SelectedClaim = { text: string; span: ClaimSpan; sourceIds: string[]; version: number };
+export type SelectedClaim = { text: string; span: ClaimSpan; sourceIds: string[]; sectionId: string | null; version: number };
 type Citation = { id: string; title: string; status: "verified" | "user-supplied" };
 
-function post<T>(path: string, input: object, signal: AbortSignal) {
+function post<T>(path: string, input: object, signal: AbortSignal, onRun?: RunListener) {
   return requestJson<T>(path, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal,
-  });
+  }, onRun);
 }
 
-function AssessmentDetails({ path, projectId, assessment, title, currentVersion, status, onReviewed }: {
-  path: string; projectId: string; assessment: ClaimAssessment; title: string; currentVersion: number;
+type ClaimIndex = ReturnType<typeof indexClaimParagraphs>;
+type JumpToClaim = (span: ClaimSpan) => void;
+
+function ClaimPosition({ index, assessment, currentVersion, onJump }: {
+  index: ClaimIndex; assessment: ClaimAssessment; currentVersion: number | null; onJump: JumpToClaim;
+}) {
+  const [occurrence, setOccurrence] = useState(0);
+  const match = useMemo(() => locateClaim(index, assessment, currentVersion, occurrence),
+    [index, assessment, currentVersion, occurrence]);
+  if (!match) return <p className="notice warning">Couldn’t locate the checked wording in this draft. Select the revised claim to check it again.</p>;
+
+  const { span, count, cited } = match;
+  const text = index[span.paragraph].text;
+  const context = (from: number, to: number) => text.slice(from, to).replaceAll("\uFFFC", " [citation] ");
+  const earlier = assessment.draft_version !== currentVersion;
+  return <div>
+    <div role="status" aria-atomic="true">
+      {earlier && <div className="notice">
+        <strong>In this draft · Paragraph {span.paragraph + 1}{count > 1 && " · Match " + (occurrence + 1) + " of " + count}</strong>
+        <p>{span.from > 48 && "…"}{context(Math.max(span.from - 48, 0), span.from)}
+          <strong>{assessment.claim}</strong>{context(span.to, span.to + 48)}{text.length > span.to + 48 && "…"}</p>
+      </div>}
+      {!cited && <p className="notice warning">This paragraph does not cite the checked source.</p>}
+    </div>
+    <div className="citation-audit-actions">
+      {count > 1 && <>
+        <button type="button" className="text-button" aria-disabled={occurrence === 0}
+          onClick={() => { if (occurrence > 0) setOccurrence(occurrence - 1); }}>Previous match</button>
+        <button type="button" className="text-button" aria-disabled={occurrence === count - 1}
+          onClick={() => { if (occurrence < count - 1) setOccurrence(occurrence + 1); }}>Next match</button>
+      </>}
+      <button type="button" className="text-button inline-link" onClick={() => onJump(span)}>
+        Select wording in paragraph {span.paragraph + 1}
+        {count > 1 && <span className="sr-only">, match {occurrence + 1} of {count}</span>}
+      </button>
+    </div>
+  </div>;
+}
+
+function AssessmentDetails({ path, projectId, assessment, title, currentVersion, status, onReviewed, index, onJump }: {
+  path: string; projectId: string; assessment: ClaimAssessment; title: string; currentVersion: number | null;
+  index: ClaimIndex | null; onJump: JumpToClaim;
   status?: PublicationStatus;
   onReviewed: (entry: ClaimAssessment) => void;
 }) {
@@ -63,7 +107,7 @@ function AssessmentDetails({ path, projectId, assessment, title, currentVersion,
   return <article className="panel detail-panel claim-assessment">
     <h3>{title}</h3>
     <p>Revision {assessment.draft_version + 1} · Paragraph {assessment.paragraph_no + 1}</p>
-    {assessment.draft_version !== currentVersion && <p className="badge warning">Earlier draft revision</p>}
+    {assessment.draft_version !== currentVersion && <p className="badge warning">Checked on revision {assessment.draft_version + 1} only</p>}
     <blockquote className="supplied-text-body">{assessment.claim}</blockquote>
     <div className="badges">
       <span className={"badge " + (assessment.status === "supported" ? "success" : assessment.status === "not-assessed" ? "neutral" : "warning")}>
@@ -72,6 +116,7 @@ function AssessmentDetails({ path, projectId, assessment, title, currentVersion,
       <span className="badge neutral">{claimAccessLabels[assessment.evidence_access]}</span>
     </div>
     <p>{assessment.rationale}</p>
+    {index && !correcting && <ClaimPosition index={index} assessment={assessment} currentVersion={currentVersion} onJump={onJump} />}
     <ClaimPublicationStatus projectId={projectId} sourceId={assessment.source_id} status={status} />
     {assessment.excerpt && <blockquote className="supplied-text-body">{assessment.excerpt}</blockquote>}
     <Link className="inline-link" href={source}>{assessment.text_id ? "Open passage in source" : "Open saved source"}</Link>
@@ -99,13 +144,22 @@ function AssessmentDetails({ path, projectId, assessment, title, currentVersion,
   </article>;
 }
 
-export function ClaimCheck({ projectId, selected, citations, sources, currentVersion, onClose }: {
-  projectId: string; selected: SelectedClaim | null; citations: Citation[]; currentVersion: number; onClose: () => void;
+export function ClaimCheck({ projectId, selected, citations, sources, abstractSourceIds, claimsAvailable, currentVersion, draft, onJump, onClose }: {
+  projectId: string; selected: SelectedClaim | null; citations: Citation[]; currentVersion: number | null; onClose: () => void;
+  draft?: Draft; onJump: JumpToClaim;
+  abstractSourceIds: string[]; claimsAvailable: boolean;
   sources: Array<{ id: string; publicationStatus?: PublicationStatus }>;
 }) {
   const path = "/api/projects/" + projectId + "/claims";
+  const index = useMemo(() => draft ? indexClaimParagraphs(draft) : null, [draft]);
   const sourceInput = useId();
+  const selectedEvidence = useRef<HTMLDivElement | null>(null);
+  const searchInput = useRef<HTMLInputElement | null>(null);
+  const [usage, recordUsage] = useEttaUsage();
   const [sourceId, setSourceId] = useState(selected?.sourceIds[0] ?? "");
+  const [comparing, setComparing] = useState(false);
+  const [unsavedNote, setUnsavedNote] = useState(false);
+  const compare = useRef<HTMLButtonElement>(null);
   const [query, setQuery] = useState("");
   const [passages, setPassages] = useState<EvidenceResult[] | null>(null);
   const [passage, setPassage] = useState<EvidenceResult | null>(null);
@@ -127,43 +181,75 @@ export function ClaimCheck({ projectId, selected, citations, sources, currentVer
     return () => controller.abort();
   }, [selected, path, attempt]);
 
+  const hasAbstract = abstractSourceIds.includes(sourceId);
+  const choosing = !passage && Boolean(query.trim());
+  const metadataOnly = !passage && !hasAbstract;
+
+  useEffect(() => {
+    if (passage) selectedEvidence.current?.focus();
+  }, [passage]);
+
+  function changeQuery(value: string) {
+    if (pending === "find") {
+      active.current?.abort();
+      active.current = null;
+      setPending(null);
+    }
+    setQuery(value);
+    setPassages(null);
+    setPassage(null);
+    setError("");
+    recordUsage(null);
+  }
+
   async function run(operation: "find" | "assess") {
-    if (!selected || active.current) return;
+    if (!selected || active.current || (operation === "assess" && (choosing || (!metadataOnly && !claimsAvailable)))) return;
     const controller = new AbortController();
     active.current = controller;
     setPending(operation);
     setError("");
     try {
       if (operation === "find") {
+        setPassages(null);
+        setPassage(null);
         const result = await post<{ passages: EvidenceResult[] }>(path, { action: "find-passage", sourceId, query }, controller.signal);
-        if (!controller.signal.aborted) setPassages(result.passages);
+        if (!controller.signal.aborted) setPassages(result.passages.filter(item => item.source_id === sourceId));
       } else {
         const evidence = passage && { text_id: passage.text_id, passage_no: passage.passage_no };
-        const key = JSON.stringify([sourceId, evidence]);
+        const consent = metadataOnly ? metadataOnlyConsent : claimConsent;
+        const key = JSON.stringify([sourceId, evidence, consent]);
         const id = last.current?.key === key ? last.current.id : crypto.randomUUID();
         last.current = { id, key };
         const result = await post<{ assessment: ClaimAssessment }>(path, {
           action: "assess", id, sourceId, draftVersion: selected.version,
-          span: selected.span, passage: evidence, consent: claimConsent,
-        }, controller.signal);
+          span: selected.span, passage: evidence, consent,
+        }, controller.signal, recordUsage);
         if (!controller.signal.aborted) setAssessments([result.assessment]);
       }
     } catch (failure) {
       if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Could not check this claim.");
     } finally {
-      active.current = null;
-      if (!controller.signal.aborted) setPending(null);
+      if (active.current === controller) {
+        active.current = null;
+        if (!controller.signal.aborted) setPending(null);
+      }
     }
   }
 
   const source = citations.find(({ id }) => id === sourceId);
-  return <Modal title={selected ? "Check claim support" : "Saved claim checks"} onClose={onClose}>
-    {selected && !assessments && <div className="form-stack">
+  return <Modal title={selected ? "Check claim support" : "Saved claim checks"} onClose={onClose} dismissible={!unsavedNote}>
+    {selected && comparing && source && <CompareClaim projectId={projectId} sourceId={sourceId} title={source.title}
+      claim={selected} passage={passage} onClose={onClose} onDirty={setUnsavedNote} onBack={() => {
+        setUnsavedNote(false);
+        setComparing(false);
+        requestAnimationFrame(() => compare.current?.focus());
+      }} />}
+    {selected && !comparing && !assessments && <div className="form-stack claim-selection">
       <blockquote className="supplied-text-body">{selected.text}</blockquote>
       <div className="field">
         <label htmlFor={sourceInput}>Cited source</label>
         <select id={sourceInput} value={sourceId} disabled={Boolean(pending)} onChange={(event) => {
-          setSourceId(event.target.value); setPassage(null); setPassages(null); setAssessments(null); setError("");
+          setSourceId(event.target.value); changeQuery("");
         }}>
           {citations.filter(({ id }) => selected.sourceIds.includes(id)).map(({ id, title }) => <option key={id} value={id}>{title}</option>)}
         </select>
@@ -173,35 +259,57 @@ export function ClaimCheck({ projectId, selected, citations, sources, currentVer
         status={sources.find(({ id }) => id === source.id)?.publicationStatus} />}
       <form className="search-form claim-passage-search" onSubmit={(event) => { event.preventDefault(); void run("find"); }}>
         <label className="field">Find a passage in this source
-          <input type="search" required minLength={2} maxLength={220} value={query} onChange={(event) => setQuery(event.target.value)} />
+          <input ref={searchInput} type="search" required minLength={2} maxLength={220} value={query}
+            disabled={pending === "assess"} onChange={(event) => changeQuery(event.target.value)} />
         </label>
-        <button className="button secondary" type="submit" disabled={Boolean(pending)}>{pending === "find" ? "Finding…" : "Find passage"}</button>
+        <button className="button secondary" type="submit" disabled={Boolean(pending) || query.trim().length < 2}>
+          {pending === "find" ? "Finding…" : "Find passage"}
+        </button>
       </form>
-      {passages?.length === 0 && <p role="status">No matching attached passages.</p>}
+      {passages && <p role="status">{!passages.length ? "No matching attached passages."
+        : `${passages.length} matching ${passages.length === 1 ? "passage" : "passages"}.`}</p>}
       {passages && passages.length > 0 && <ul className="evidence-results">
-        {passages.map((item) => <li key={item.text_id + ":" + item.passage_no} className="panel detail-panel">
+        {passages.map((item, index) => <li key={item.text_id + ":" + item.passage_no} className="panel detail-panel evidence-result">
           <p>{item.locator} · Passage {item.passage_no}</p>
           <blockquote className="supplied-text-body">{item.body}</blockquote>
           <button type="button" className="button secondary" disabled={Boolean(pending)} onClick={() => {
-            setPassage(item); setPassages(null); setAssessments(null);
-          }}>Use passage {item.passage_no}</button>
+            setPassage(item); setPassages(null);
+          }}>Use passage {item.passage_no}<span className="sr-only"> from {item.locator}, result {index + 1}</span></button>
         </li>)}
       </ul>}
-      {passage ? <p>{passage.locator} · Passage {passage.passage_no}{" "}
-        <button type="button" className="text-button inline-link" disabled={Boolean(pending)}
-          onClick={() => { setPassage(null); setAssessments(null); }}>Use available abstract</button></p>
-        : <p>Etta will use the source abstract if available. Choose a passage above to check against attached text.</p>}
-      <p>Send the selected claim and available evidence to OpenAI for assessment.</p>
-      <button className="button primary" type="button" disabled={Boolean(pending)} onClick={() => void run("assess")}>
-        {pending === "assess" ? "Checking support…" : "Send claim and check support"}
+      {passage && <div className="panel detail-panel evidence-result" ref={selectedEvidence} tabIndex={-1}
+        role="group" aria-label={`Selected evidence from ${passage.locator}, passage ${passage.passage_no}`}>
+        <p><strong>Selected evidence</strong> · {passage.locator} · Passage {passage.passage_no}</p>
+        <blockquote className="supplied-text-body">{passage.body}</blockquote>
+      </div>}
+      {(passage || choosing) && <div><button type="button" className="text-button inline-link" disabled={Boolean(pending)}
+        onClick={() => { changeQuery(""); searchInput.current?.focus(); }}>
+        {hasAbstract ? "Use source abstract" : passage ? "Remove selected passage" : "Clear search"}
+      </button></div>}
+      {choosing ? <p>Choose a passage or clear the search before continuing.</p>
+        : metadataOnly ? <p>This source has no saved abstract. Choose a passage or save the claim as unassessed. Saving it sends nothing to OpenAI.</p>
+        : !claimsAvailable ? <p>Automated claim checks are unavailable. Compare the evidence yourself or review saved checks.</p>
+        : <p>OpenAI will receive the selected claim and {passage ? "the passage shown above" : "the saved source abstract"} for assessment.</p>}
+      {!choosing && !metadataOnly && source && <button className="button secondary" type="button" ref={compare}
+        disabled={Boolean(pending)} onClick={() => { setError(""); setComparing(true); }}>Compare evidence yourself</button>}
+      <button className="button primary" type="button" disabled={Boolean(pending) || choosing || !source || (!metadataOnly && !claimsAvailable)} onClick={() => void run("assess")}>
+        {pending === "assess" ? (metadataOnly ? "Saving…" : "Checking support…")
+          : metadataOnly && !choosing ? "Save as not assessed" : claimsAvailable ? "Send claim and check support" : "Claim check unavailable"}
       </button>
     </div>}
     {error && <p className="notice warning" role="alert">{error}</p>}
+    {!comparing && usage}
     {!selected && assessments === null && (error
       ? <button type="button" className="button secondary" onClick={() => { setError(""); setAttempt((value) => value + 1); }}>Retry</button>
       : <p role="status">Loading saved claim checks…</p>)}
     {!selected && assessments?.length === 0 && <p>No saved claim checks yet.</p>}
+    {!selected && Boolean(assessments?.length) && <p className="profile-field-note">
+      {index ? (currentVersion === null ? "Locations include your unsaved edits. " : "")
+        + "Each check applies to its original revision. Select wording to inspect it or run a new check."
+        : "Locations are unavailable until the current draft can be read."}
+    </p>}
     {assessments?.map((entry) => <AssessmentDetails key={entry.id} projectId={projectId} path={path} assessment={entry}
+      index={index} onJump={onJump}
         status={sources.find(({ id }) => id === entry.source_id)?.publicationStatus}
       currentVersion={currentVersion} title={citations.find(({ id }) => id === entry.source_id)?.title ?? "Saved source"}
       onReviewed={(reviewed) => setAssessments((previous) => previous?.map((item) => item.id === reviewed.id ? reviewed : item) ?? [reviewed])} />)}

@@ -57,6 +57,102 @@ test("manuscript review locates seeded structure, evidence, wording, cross-chapt
   assert.deepEqual(new Set(proposal.findings.map(({ category }) => category)), new Set(["structure", "methods"]));
 });
 
+test("a decision about one passage cannot clear another claim check on the same revision", () => {
+  const text = "Reported visits increased by 70%.";
+  const draft: Draft = { type: "doc", content: [
+    heading("introduction", "Introduction"), paragraph(text, id(1)),
+    heading("methods", "Methods"), paragraph("Review of records."),
+  ] };
+  const source: SavedSource = { id: id(1), title: "Test report", authors: ["A. Example"], year: 2026, doi: null,
+    workId: null, provider: "manual", manualType: "report", publication: "Example", abstract: null, url: null,
+    retrievedAt: "2026-12-20T00:00:00Z", reference: null, verification: "unresolved", verifiedAt: null };
+  const check = (n: number): ClaimAssessment => ({
+    id: id(n), source_id: source.id, draft_version: 1, paragraph_no: 0, span_start: 0, span_end: text.length,
+    claim: text, text_id: id(10 + n), passage_no: 1, evidence_access: "excerpt", status: "partial",
+    rationale: "The passage supports part of the claim. Other details need additional evidence.",
+    excerpt: "Excerpt number " + n + " in this fictional study.", model: "test", assessment_version: "claim-support-v1",
+    reviewer_status: null, reviewer_note: null, review_version: 0, created_at: "2026-12-20T00:00:00Z",
+  });
+  const review = (...claims: ClaimAssessment[]) => reviewManuscript(draft, startingProfile("Visits"), "proposal", [source], [], claims);
+  const first = check(2), second = check(3);
+  const saved = review(first).findings[0];
+  const decision = { finding_key: saved.key, state: "acknowledged" as const, note: "Reviewed only the first excerpt",
+    version: 1, updated_at: "2026-12-20T01:00:00Z" };
+  const readiness = (...claims: ClaimAssessment[]) => assessExportReadiness(1,
+    { ...review(...claims), decisions: [decision], version: 1, profileVersion: 1 }, [], true);
+  assert.equal(readiness(first).eligible, true);
+  const result = readiness(second, first);
+  assert.equal(result.eligible, false);
+  assert.deepEqual(result.findings.map(f => f.state).sort(), ["acknowledged", "open"]);
+  const pair = review(first, second);
+  assert.equal(pair.findings.length, 2);
+  assert.deepEqual(review(second, first), pair);
+  assert.deepEqual(review(first, first), review(first));
+  for (const item of [first, second]) {
+    const finding = pair.findings.find(f => f.claim?.id === item.id);
+    assert.equal(finding?.key, review(item).findings[0].key);
+    assert.equal(finding?.claim?.text_id, item.text_id);
+    assert.equal(finding?.claim?.passage_no, 1);
+  }
+  assert.match(result.findings[0].location, /Claim check 1 · Excerpt supplied · Passage 1/);
+  assert.match(result.findings[1].location, /Claim check 2 · Excerpt supplied · Passage 1/);
+  assert.equal(readiness({ ...first, id: id(4) }).eligible, false);
+  const corrected = { ...first, reviewer_status: "partial" as const, reviewer_note: first.rationale, review_version: 1 };
+  assert.equal(readiness(corrected).eligible, false);
+  assert.equal(readiness({ ...first, text_id: null, passage_no: null, evidence_access: "abstract" }).eligible, false);
+  const critical = readiness({ ...corrected, reviewer_status: "unsupported" });
+  assert.equal(critical.findings[0].severity, "Critical");
+  assert.equal(critical.eligible, false);
+});
+
+test("a combined ethics section can explain an inference limit without repeating the heading", () => {
+  const profile = startingProfile("Synthetic class sizes");
+  function review(ethics: string, introduction = "Compare scores in two groups.") {
+    const draft: Draft = { type: "doc", content: [
+      heading("introduction", "Introduction"), paragraph(introduction),
+      heading("methods", "Research design"), paragraph("Compare independent group means using a Welch test."),
+      { type: "sectionHeading", attrs: { id: "ethics", title: "Ethics and limitations", level: 2 } },
+      paragraph(ethics), heading("results", "Results"), { type: "paragraph" },
+    ] };
+    return reviewManuscript(draft, profile, "completed", [], [], []).findings;
+  }
+  const synthetic = "The scores are invented and separate from the published study. No participant data are used. "
+    + "With only four scores per group, an unusual score can strongly influence the comparison. "
+    + "The exercise cannot establish a causal effect.";
+  for (const text of [synthetic, "These observations do not establish causality.",
+    "We cannot infer a causal relationship from this design."]) {
+    assert.deepEqual(review(text).map(f => f.title), ["Results need text"]);
+  }
+  for (const text of ["No participant data are used.", "We assessed whether the study could establish causality.",
+    "The exercise establishes a causal effect."]) {
+    const issues = review(text, "Earlier studies cannot establish a causal effect.");
+    assert.equal(issues.find(f => f.category === "limitations")?.location?.section?.id, "ethics");
+  }
+});
+
+
+test("discussion recognizes explicit limits of the study while retaining missing results", () => {
+  const profile = startingProfile("Class size and assessment scores");
+  function review(discussion: string) {
+    const draft: Draft = { type: "doc", content: [
+      heading("introduction", "Introduction"), paragraph("Compare two groups."),
+      heading("methods", "Methods"), paragraph("Compare independent group means."),
+      heading("results", "Results"), { type: "paragraph" },
+      heading("discussion", "Discussion"), paragraph(discussion),
+    ] };
+    return reviewManuscript(draft, profile, "completed", [], [], []).findings.map(f => f.title);
+  }
+  const saved = "With four observations per group, the estimated difference is sensitive to individual scores. "
+    + "These simulated data cannot establish causality or predict the effect of changing class size in a school.";
+  for (const text of [saved, "Our findings do not establish a causal link.", "This design cannot prove causation."]) {
+    assert.deepEqual(review(text), ["Results need text"]);
+  }
+  for (const text of ["Prior studies cannot establish causality.", "These results suggest earlier studies cannot prove causation.",
+    "Our data establish a causal effect.", "“These data cannot establish causality,” the other authors wrote."]) {
+    assert.ok(review(text).includes("Limitations need a discussion"));
+  }
+});
+
 test("causal overstatements block readiness until the saved wording is corrected", () => {
   const profile = startingProfile("Local parking patterns");
   const report = (version: number, conclusion: string) => {
@@ -82,6 +178,15 @@ test("causal overstatements block readiness until the saved wording is corrected
   assert.deepEqual(quoted.findings, []);
   const laterAssertion = report(2, "The survey does not necessarily prove the change caused the decline. The audit proves the fee change led to shorter queues.");
   assert.equal(laterAssertion.findings[0]?.category, "argument");
+
+  const flagged = (sentence: string) => report(2, sentence).findings.some(({ category }) => category === "argument");
+  for (const sentence of ["This audit proved that the new timetable caused higher attendance.",
+    "The audit proved the fee change led to shorter queues.", "The trial has proven that the lamp works.",
+    "The checklist proved useful, and the audit proved the fee change caused shorter queues."]) assert.equal(flagged(sentence), true, sentence);
+  for (const sentence of ["The checklist proves useful for understanding what caused delays.",
+    "Recruitment proved very difficult when transport costs resulted in absences.", "The form proved to be a burden and caused delays.",
+    "The survey did not prove the change caused the decline.", "Staff improved the form that caused delays.",
+    "A proven method caused few delays."]) assert.equal(flagged(sentence), false, sentence);
 });
 
 test("review decisions are private, version checked and idempotent", async (t) => {

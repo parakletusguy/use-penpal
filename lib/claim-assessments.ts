@@ -2,7 +2,7 @@ import "server-only";
 import { modelBudget } from "@/lib/account-usage";
 import { ModelBudgetExceeded } from "@/lib/model-budget";
 import { assessClaimEvidence } from "@/lib/claim-provider";
-import { claimAssessmentVersion, readClaimSpan, type ClaimAssessment, type ClaimAssessmentInput, type ClaimReviewInput } from "@/lib/claims";
+import { claimAssessmentVersion, metadataOnlyConsent, readClaimSpan, type ClaimAssessment, type ClaimAssessmentInput, type ClaimReviewInput } from "@/lib/claims";
 import { readEvidencePassage } from "@/lib/evidence";
 import { evidenceWritingModel } from "@/lib/openai-structured";
 import { getProject, getSavedSource } from "@/lib/repository";
@@ -29,7 +29,8 @@ async function existingAssessment(session: Session, projectId: string, id: strin
 }
 
 function sameRequest(record: ClaimAssessment, input: ClaimAssessmentInput) {
-  return record.source_id === input.sourceId && record.draft_version === input.draftVersion &&
+  return (input.consent !== metadataOnlyConsent || record.evidence_access === "metadata-only") &&
+    record.source_id === input.sourceId && record.draft_version === input.draftVersion &&
     record.paragraph_no === input.span.paragraph && record.span_start === input.span.from && record.span_end === input.span.to &&
     record.text_id === (input.passage?.text_id ?? null) && record.passage_no === (input.passage?.passage_no ?? null);
 }
@@ -45,6 +46,8 @@ export async function checkClaim(session: Session, projectId: string, input: Cla
   const claim = readClaimSpan(project.draft, input.span);
   if (!claim?.sources.includes(input.sourceId)) return "invalid" as const;
 
+  // A stale editor must never turn a local "not assessed" save into a provider request.
+  if (input.consent === metadataOnlyConsent && (input.passage || source.abstract?.trim())) return "stale" as const;
   let body = source.abstract;
   let access: ClaimAssessment["evidence_access"] = body?.trim() ? "abstract" : "metadata-only";
   if (input.passage) {

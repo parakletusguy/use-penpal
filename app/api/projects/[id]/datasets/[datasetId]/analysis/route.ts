@@ -1,11 +1,11 @@
 import { after, NextResponse } from "next/server";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { analysisManifest, AnalysisArchiveConflict, buildAnalysisArchive, streamExport } from "@/lib/analysis-export";
+import { analysisManifest, AnalysisArchiveConflict, analysisRunnerFile, buildAnalysisArchive, streamExport } from "@/lib/analysis-export";
 import { encodeAnalysisJob, packAnalysisJob } from "@/lib/analysis-job";
 import { analysisRunInput } from "@/lib/analysis-run";
 import { beginAnalysis, executeAnalysis, listAnalysisRuns, readAnalysisRun, type AnalysisScope } from "@/lib/analysis-run-store";
-import { analysisWorkerConfig } from "@/lib/analysis-worker";
+import { analysisWorkerConfig, jamoviWorkerConfig } from "@/lib/analysis-worker";
 import { readBoundedUpload } from "@/lib/bounded-upload";
 import { readDatasetForAnalysis } from "@/lib/datasets";
 import { ownsProject } from "@/lib/repository";
@@ -33,32 +33,39 @@ export async function GET(request: Request, context: Context) {
     if (scope instanceof Response) return scope;
     const query = new URL(request.url).searchParams;
     const id = query.get("run");
+    const download = query.get("download");
+    if (download !== null && (query.getAll("download").length !== 1 || query.getAll("run").length !== 1 ||
+        !["manifest", "selected", "package"].includes(download))) {
+      return reply({ error: "Choose one analysis run and one download type." }, 400);
+    }
     if (id === null) {
       const offset = query.get("offset") ?? "0";
       if (!/^\d{1,6}$/.test(offset)) return reply({ error: "Choose a valid history page." }, 400);
-      return reply({ ...await listAnalysisRuns(scope, Number(offset)), available: Boolean(analysisWorkerConfig()) });
+      return reply({ ...await listAnalysisRuns(scope, Number(offset)), available: Boolean(analysisWorkerConfig()),
+        jamoviAvailable: Boolean(await jamoviWorkerConfig()) });
     }
     if (!projectIdSchema.safeParse(id).success) return missing();
     const run = await readAnalysisRun(scope, id);
     if (!run) return missing();
-    if (query.get("download") === "manifest") {
+    if (download === "manifest") {
       const manifest = analysisManifest(run);
       if (!manifest) return missing();
       return new Response(JSON.stringify(manifest, null, 2) + "\n", { headers: { ...headers, "Content-Type": "application/json",
         "Content-Disposition": `attachment; filename="analysis-${id}-manifest.json"`, "X-Content-Type-Options": "nosniff" } });
     }
-    if (query.get("download") === "package") {
+    if (download === "package" || download === "selected") {
       if (!run.manifest || !run.result) return missing();
-      if (run.manifest.runnerVersion !== "1.0.0") return reply({ error: "The Python script for this runner version is unavailable." }, 409);
+      const runnerFile = analysisRunnerFile(run.manifest.runnerVersion);
       const source = await readDatasetForAnalysis(scope, run.dataset_revision);
       if (!source) return missing();
       const [runner, requirements] = await Promise.all([
-        readFile(join(process.cwd(), "workers", "analysis", "runner.py")),
-        readFile(join(process.cwd(), "workers", "analysis", "requirements.txt")),
+        readFile(join(process.cwd(), "workers", "analysis", runnerFile)),
+        runnerFile === "runner.R" ? new Uint8Array() : readFile(join(process.cwd(), "workers", "analysis", "requirements.txt")),
       ]);
-      const archive = buildAnalysisArchive(run, source, { runner, requirements });
+      const selected = download === "selected";
+      const archive = buildAnalysisArchive(run, source, { runner, requirements }, selected ? "selected" : "all");
       return new Response(streamExport(archive), { headers: { ...headers, "Content-Type": "application/zip",
-        "Content-Disposition": `attachment; filename="analysis-${id}.zip"`, "X-Content-Type-Options": "nosniff" } });
+        "Content-Disposition": `attachment; filename="analysis-${id}${selected ? "-selected" : ""}.zip"`, "X-Content-Type-Options": "nosniff" } });
     }
     return reply({ run });
   } catch (error) {
@@ -74,8 +81,9 @@ export async function POST(request: Request, context: Context) {
   try {
     const scope = await scopeFor(context);
     if (scope instanceof Response) return scope;
-    const worker = analysisWorkerConfig();
-    if (!worker) return unavailable();
+    const python = analysisWorkerConfig();
+    const jamovi = await jamoviWorkerConfig();
+    if (!python && !jamovi) return unavailable();
     const bytes = await readBoundedUpload(request, 24_000);
     if (!bytes) return reply({ error: "The analysis settings are too large." }, 413);
     let raw: unknown;
@@ -83,6 +91,8 @@ export async function POST(request: Request, context: Context) {
     catch { return reply({ error: "Check the analysis settings and try again." }, 400); }
     const input = analysisRunInput.safeParse(raw);
     if (!input.success) return reply({ error: "Choose a supported procedure and valid columns." }, 400);
+    const worker = input.data.parameters.engine === "jamovi" ? jamovi : python;
+    if (!worker) return unavailable();
     const ready = await readDatasetForAnalysis(scope, input.data.revision);
     if (!ready) return missing();
     let job, body;

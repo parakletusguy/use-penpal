@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import type { ModelUsageGuard } from "../lib/model-budget.ts";
 import test from "node:test";
 import { assessClaimEvidence } from "../lib/claim-provider.ts";
-import { claimRequest, readClaimSpan } from "../lib/claims.ts";
+import { claimRequest, indexClaimParagraphs, locateClaim, readClaimSpan } from "../lib/claims.ts";
 import type { Draft } from "../lib/workflow.ts";
+
+const fixtureBudget: ModelUsageGuard = (_model, _estimate, execute) => execute(() => undefined);
 
 const sourceId = "a588bf27-cab7-4d69-8fd9-9b641e12cc55";
 const id = "ce72b3bc-1e95-4908-9742-b430d5c311d5";
@@ -23,7 +26,61 @@ test("the claim span binds to exact draft text and a citation from its paragraph
   const assess = { action: "assess", id, sourceId, draftVersion: 2, span, passage: null };
   assert.equal(claimRequest.safeParse(assess).success, false);
   assert.equal(claimRequest.safeParse({ ...assess, consent: "claim-evidence-v1" }).success, true);
+  const metadataOnly = { ...assess, consent: "claim-metadata-only-v1" };
+  assert.equal(claimRequest.safeParse(metadataOnly).success, true);
+  assert.equal(claimRequest.safeParse({ ...metadataOnly, passage: { text_id: id, passage_no: 1 } }).success, false);
   assert.equal(claimRequest.safeParse({ ...assess, consent: "claim-evidence-v1", span: { ...span, to: 0 } }).success, false);
+});
+
+test("saved checks select only the original trimmed occurrence in the same revision", () => {
+  const prefix = "🧪 Trial. " + claim;
+  const draft: Draft = { type: "doc", content: [
+    { type: "sectionHeading", attrs: { id: "results", level: 1, title: "Results" } },
+    { type: "paragraph" },
+    { type: "paragraph", content: [
+      { type: "text", text: prefix }, { type: "citation", attrs: { sourceId } }, { type: "hardBreak" },
+      { type: "text", text: "  Credit ", marks: [{ type: "bold" }] }, { type: "text", text: claim.slice(7) + " " },
+    ] },
+  ] };
+  const index = indexClaimParagraphs(draft);
+  const from = prefix.length + 4;
+  const check = { claim, source_id: sourceId, draft_version: 2, paragraph_no: 1,
+    span_start: from - 2, span_end: from + claim.length + 1 };
+  const result = locateClaim(index, check, 2);
+  assert.deepEqual(result, { count: 1, cited: true, span: { paragraph: 1, from, to: from + claim.length } });
+  assert.deepEqual(readClaimSpan(draft, result!.span), { text: claim, sources: [sourceId] });
+  assert.equal(locateClaim(index, { ...check, span_start: from + 1 }, 2), null);
+  assert.equal(locateClaim(index, { ...check, paragraph_no: 0 }, 2), null);
+});
+
+test("later revisions identify every exact occurrence and flag changed citations without moving the assessment", () => {
+  const check = { claim, source_id: sourceId, draft_version: 2, paragraph_no: 0, span_start: 0, span_end: claim.length };
+  const draft: Draft = { type: "doc", content: [
+    { type: "paragraph", content: [{ type: "text", text: association }, { type: "citation", attrs: { sourceId } }] },
+    { type: "paragraph", content: [{ type: "text", text: claim + " " + claim }, { type: "citation", attrs: { sourceId: id } }] },
+    { type: "paragraph", content: [{ type: "citation", attrs: { sourceId } }, { type: "text", text: claim }] },
+  ] };
+  const index = indexClaimParagraphs(draft);
+  assert.equal(locateClaim(index, check, 2), null);
+  assert.deepEqual(locateClaim(index, check, 3), { count: 3, cited: false, span: { paragraph: 1, from: 0, to: claim.length } });
+  assert.deepEqual(locateClaim(index, check, 3, 1), { count: 3, cited: false,
+    span: { paragraph: 1, from: claim.length + 1, to: 2 * claim.length + 1 } });
+  assert.deepEqual(locateClaim(index, check, null, 2), { count: 3, cited: true,
+    span: { paragraph: 2, from: 1, to: claim.length + 1 } });
+  assert.equal(locateClaim(index, check, 3, 3), null);
+  assert.equal(check.paragraph_no, 0);
+});
+
+test("wording lookup never stitches across citations or paragraphs or treats paraphrases as exact", () => {
+  const draft: Draft = { type: "doc", content: [
+    { type: "paragraph", content: [{ type: "text", text: claim.slice(0, 7) },
+      { type: "citation", attrs: { sourceId } }, { type: "text", text: claim.slice(7) }] },
+    { type: "paragraph", content: [{ type: "text", text: claim.slice(0, 7) }] },
+    { type: "paragraph", content: [{ type: "text", text: claim.slice(7) }] },
+    { type: "paragraph", content: [{ type: "text", text: association }] },
+  ] };
+  const check = { claim, source_id: sourceId, draft_version: 2, paragraph_no: 0, span_start: 0, span_end: claim.length };
+  assert.equal(locateClaim(indexClaimParagraphs(draft), check, 3), null);
 });
 
 test("claim assessment distinguishes association, contradiction and lack of evidence without accepting ungrounded quotes", async (t) => {
@@ -31,11 +88,13 @@ test("claim assessment distinguishes association, contradiction and lack of evid
     { reason: "association-only", quote: association },
     { reason: "insufficient", quote: null },
     { reason: "contradicts", quote: association },
+    { reason: "insufficient", quote: "A sentence that is absent from the source." },
     { reason: "match", quote: null },
     { reason: "match", quote: "Savings increased by 25 percent." },
   ];
   t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
     const request = JSON.parse(String(init.body));
+    assert.equal(init.redirect, "error");
     assert.equal(request.text.format.name, "claim_support");
     assert.deepEqual(request.tools, []);
     assert.equal(request.store, false);
@@ -43,16 +102,43 @@ test("claim assessment distinguishes association, contradiction and lack of evid
     assert.equal(input.evidence, association);
     assert.equal(input.claim, claim);
     return Response.json({
-      status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(answers.shift()) }] }],
+      status: "completed", output: [{ type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: JSON.stringify(answers.shift()) }] }],
     });
   });
-  const run = () => assessClaimEvidence("fixture-key", claim, association, "excerpt", new AbortController().signal);
+  const run = () => assessClaimEvidence("fixture-key", claim, association, "excerpt", new AbortController().signal, fixtureBudget);
   const partial = await run();
   assert.equal(partial.status, "partial");
   assert.equal(partial.excerpt, association);
   assert.match(partial.rationale, /association/);
-  assert.equal((await run()).status, "unsupported");
-  assert.equal((await run()).status, "unsupported");
+  const insufficient = await run();
+  assert.equal(insufficient.status, "unsupported");
+  assert.equal(insufficient.excerpt, null, "Do not substitute the opening of the source for a missing quote");
+  const contradiction = await run();
+  assert.equal(contradiction.status, "unsupported");
+  assert.equal(contradiction.excerpt, association);
   await assert.rejects(run, /did not return a quote/);
   await assert.rejects(run, /did not return a quote/);
+  await assert.rejects(run, /did not return a quote/);
+});
+
+test("a grounded claim needs one completed assistant answer without tool requests", async (t) => {
+  const answer = {
+    type: "message", role: "assistant", status: "completed",
+    content: [{ type: "output_text", text: JSON.stringify({ reason: "match", quote: association }) }],
+  };
+  const invalid = [
+    [{ type: "function_call", name: "unexpected" }, answer],
+    [answer, { type: "web_search_call" }],
+    [answer, { type: "message", role: "assistant", status: "completed", content: [] }],
+    [{ ...answer, role: "user" }],
+    [{ ...answer, status: "incomplete" }],
+    [{ ...answer, content: [...answer.content, { type: "refusal" }] }],
+    [{ type: "reasoning", status: "incomplete" }, answer],
+  ];
+  let output: unknown = [];
+  t.mock.method(globalThis, "fetch", async () => Response.json({ status: "completed", output }));
+  const run = () => assessClaimEvidence("fixture-key", association, association, "excerpt", new AbortController().signal, fixtureBudget);
+  for (output of invalid) await assert.rejects(run, /Incomplete evidence response/);
+  output = [{ type: "reasoning", summary: [] }, answer];
+  assert.equal((await run()).status, "supported");
 });

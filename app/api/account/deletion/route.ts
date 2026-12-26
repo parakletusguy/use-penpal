@@ -10,8 +10,8 @@ import { getSession, isolatedAuthClient } from "@/lib/supabase";
 
 const receipt = z.string().regex(deletionReceiptPattern);
 const input = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("send-code") }).strict(),
-  z.object({ action: z.literal("confirm"), code: z.string().regex(/^\d{6}$/),
+  z.object({ action: z.literal("send-code"), expectedOwnerId: z.uuid() }).strict(),
+  z.object({ action: z.literal("confirm"), expectedOwnerId: z.uuid(), code: z.string().regex(/^\d{6}$/),
     confirmation: z.literal("DELETE"), receipt }).strict(),
   z.object({ action: z.literal("read"), receipt }).strict(),
   z.object({ action: z.literal("retry"), receipt }).strict(),
@@ -53,6 +53,9 @@ export async function POST(request: Request) {
     if (!accountDeletionEnabled()) return reply({ error: "Account deletion is unavailable here." }, 503);
     const session = await getSession();
     if (!session?.email) return reply({ error: "Sign in again to request account deletion." }, 401);
+    if (action.expectedOwnerId !== session.id) {
+      return reply({ error: "The signed-in account changed. Reload Data and privacy before continuing." }, 409);
+    }
     const auth = isolatedAuthClient().auth;
     if (action.action === "send-code") {
       const origin = process.env.APP_URL;

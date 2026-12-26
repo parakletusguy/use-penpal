@@ -24,10 +24,18 @@ export function storeLocalDraft(key: string, value: LocalDraft | null) {
 }
 
 export function clearLocalDrafts() {
+  clearDraftsWithPrefix(draftStoragePrefix);
+}
+
+export function clearOwnerDrafts(ownerId: string) {
+  clearDraftsWithPrefix(draftStoragePrefix + ownerId + ":");
+}
+
+function clearDraftsWithPrefix(prefix: string) {
   try {
     for (let index = sessionStorage.length - 1; index >= 0; index--) {
       const key = sessionStorage.key(index);
-      if (key?.startsWith(draftStoragePrefix)) sessionStorage.removeItem(key);
+      if (key?.startsWith(prefix)) sessionStorage.removeItem(key);
     }
   } catch {
     // Sign-out still works when browser storage is disabled.

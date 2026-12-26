@@ -19,7 +19,11 @@ export const purposeLabels: Record<GuidePurpose, string> = {
   "programme-guide": "Programme guide", "journal-instructions": "Journal instructions",
 };
 export type ImportState = "ready" | "partial" | "needs-text" | "failed" | "archived";
-export type ImportedSection = { heading: string; paragraphs: string[]; tables?: { afterParagraphs: number; table: ManuscriptTableAttrs }[] };
+export type ImportedSection = {
+  heading: string; paragraphs: string[];
+  lists?: { index: number; kind: "bullet" | "number" }[];
+  tables?: { afterParagraphs: number; table: ManuscriptTableAttrs }[];
+};
 export type ImportExtraction = { state: Exclude<ImportState, "archived">; sections: ImportedSection[]; notices: string[] };
 export type ManuscriptImportSummary = {
   id: string; file_name: string; format: ManuscriptFormat; size_bytes: number; purpose: FilePurpose;
@@ -50,13 +54,13 @@ export function guessImportMapping(heading: string, outline: DraftSection["attrs
   return matched ? { kind: "section", id: matched.id } : { kind: "skip" };
 }
 
-function toParagraph(text: string): Draft["content"][number] {
+function toParagraph(text: string, listKind?: "bullet" | "number"): Draft["content"][number] {
   const content: Array<{ type: "text"; text: string } | { type: "hardBreak" }> = [];
   for (const [index, line] of text.split("\n").entries()) {
     if (index) content.push({ type: "hardBreak" });
     if (line) content.push({ type: "text", text: line });
   }
-  return { type: "paragraph", content };
+  return { type: "paragraph", ...(listKind && { attrs: { listKind } }), content };
 }
 
 export function importedBlocks(section: ImportedSection): Draft["content"] {
@@ -69,7 +73,10 @@ export function importedBlocks(section: ImportedSection): Draft["content"] {
     list.push({ type: "manuscriptTable", attrs: parsed.data });
     after.set(index, list);
   }
-  return [...(after.get(0) ?? []), ...section.paragraphs.flatMap((text, index) => [toParagraph(text), ...(after.get(index + 1) ?? [])])];
+  const kinds = new Map(section.lists?.map(({ index, kind }) => [index, kind]));
+  return [...(after.get(0) ?? []), ...section.paragraphs.flatMap((text, index) => [
+    toParagraph(text, kinds.get(index)), ...(after.get(index + 1) ?? []),
+  ])];
 }
 
 export function appendImportedSections(

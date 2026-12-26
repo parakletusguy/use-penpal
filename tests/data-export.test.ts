@@ -56,7 +56,8 @@ test("privacy exports and project and account deletions preserve isolation, rece
   assert.equal(account.data.scope, "account");
   assert.deepEqual(account.data.projects.map(({ project }) => project.id), [active, trashed]);
   assert.equal(account.files.length, 2);
-  const zip = unzipSync(packageDataExport(account, "researcher@example.test"));
+  const session = { id: owner, email: "researcher@example.test" };
+  const zip = unzipSync(packageDataExport(account, session, null));
   const manifest = JSON.parse(new TextDecoder().decode(zip["penpal-data.json"]));
   assert.equal(manifest.account.email, "researcher@example.test");
   assert.equal(manifest.projects[1].notes[0].body, "Àjọṣepọ̀");
@@ -64,7 +65,7 @@ test("privacy exports and project and account deletions preserve isolation, rece
   assert.equal(Object.keys(zip).some((path) => path.includes("..") || path.includes(otherFile)), false);
   assert.deepEqual(Buffer.from(zip[`projects/${active}/files/datasets/${datasetId}.csv`]), csv);
   assert.deepEqual(Buffer.from(zip[`projects/${trashed}/files/manuscripts/${fileId}.txt`]), text);
-  assert.throws(() => packageDataExport({ ...account, files: [{ ...account.files[0], base64: "" }] }, ""), /file hash/);
+  assert.throws(() => packageDataExport({ ...account, files: [{ ...account.files[0], base64: "" }] }, session, null), /file hash/);
 
   const project = await snapshot(owner, trashed);
   assert.equal(project.status, "ready");
@@ -73,6 +74,39 @@ test("privacy exports and project and account deletions preserve isolation, rece
   assert.equal(project.data.account, null);
   assert.deepEqual(project.data.projects.map(({ project }) => project.id), [trashed]);
   assert.deepEqual(project.files.map(({ id }) => id), [fileId]);
+
+  await t.test("archive scope must match the signed-in owner and requested project", () => {
+    const exported = unzipSync(packageDataExport(project, session, trashed.toUpperCase()));
+    assert.equal(JSON.parse(new TextDecoder().decode(exported["penpal-data.json"])).account, null);
+    assert.throws(() => packageDataExport(account, { ...session, id: other }, null), /scope/);
+    assert.throws(() => packageDataExport(account, session, active), /scope/);
+    assert.throws(() => packageDataExport(project, session, null), /scope/);
+    assert.throws(() => packageDataExport(project, session, active), /export project/);
+    assert.throws(() => packageDataExport(project, { ...session, id: other }, trashed), /export project/);
+    const entry = project.data.projects[0];
+    const pack = (patch: Partial<typeof project.data>) => packageDataExport(
+      { ...project, data: { ...project.data, ...patch } }, session, trashed);
+    assert.throws(() => pack({ account: account.data.account }), /scope/);
+    assert.throws(() => pack({ projects: [entry, entry] }), /scope/);
+    for (const note of [{ owner_id: other }, { project_id: active }]) {
+      assert.throws(() => pack({ projects: [{ ...entry, notes: [note] }] }), /export record/);
+    }
+    const duplicate = { ...account.data, projects: [entry, entry] };
+    assert.throws(() => packageDataExport({ ...account, data: duplicate }, session, null), /export project/);
+  });
+
+  await t.test("each original must match exactly one exported file record", () => {
+    const [dataset, manuscript] = account.files;
+    const pack = (...files: typeof account.files) => packageDataExport({ ...account, files }, session, null);
+    assert.throws(() => pack(dataset), /Missing project export file/);
+    assert.throws(() => pack(dataset, manuscript, dataset), /file metadata/);
+    assert.throws(() => pack({ ...dataset, projectId: trashed }, manuscript), /file metadata/);
+    assert.throws(() => pack({ ...dataset, name: "different.csv" }, manuscript), /file metadata/);
+    assert.throws(() => pack({ ...dataset, sha256: digest(text), base64: text.toString("base64") }, manuscript), /file metadata/);
+    const wrongSize = structuredClone(account);
+    wrongSize.data.projects[0].datasets[0].size_bytes++;
+    assert.throws(() => packageDataExport(wrongSize, session, null), /file size/);
+  });
 
   const deletionId = uuid(10);
   const requestDeletion = async (accountId: string, projectId: string, operationId = deletionId) => (await db.query<{ id: string | null }>(
@@ -109,6 +143,7 @@ test("privacy exports and project and account deletions preserve isolation, rece
     "select public.read_research_privacy_snapshot($1,null) as export", [owner])).rows[0].export;
   if (withPrivacy.status !== "ready") throw new Error("Expected account archive with privacy history");
   const privacy = withPrivacy.data.account?.privacy as { feedback: { message: string }[]; projectDeletionRequests: { id: string }[] };
+  assert.doesNotThrow(() => packageDataExport(withPrivacy, session, null));
   assert.deepEqual(privacy.feedback.map(({ message }) => message), ["My feedback"]);
   assert.deepEqual(privacy.projectDeletionRequests.map(({ id }) => id), [deletionId]);
   await db.exec("set role authenticated");

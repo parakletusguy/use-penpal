@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { draftSchema, draftVersionSchema, projectIdSchema, type Draft } from "./workflow.ts";
 
-export const writingConsent = "selected-writing-v1";
-export const writingSuggestionVersion = "selected-writing-v1";
+export const writingConsent = "selected-writing-v2";
+export const writingSuggestionVersion = "selected-writing-v2";
 export const writingModes = ["clarity", "tone", "paraphrase"] as const;
 export const writingModeLabels = { clarity: "Improve clarity", tone: "Academic tone", paraphrase: "Paraphrase" } as const;
 
@@ -14,12 +14,17 @@ const selectionSpan = z.strictObject({
 const writtenText = (limit: number) => z.string().trim().min(1).max(limit)
   .refine((value) => value.isWellFormed() && !/[\p{Cc}\u2028\u2029\uFFFC]/u.test(value));
 export const suggestedText = writtenText(1200);
-const generateInput = z.strictObject({
-  action: z.literal("generate"), id: z.uuid(), version: draftVersionSchema, span: selectionSpan,
-  mode: z.enum(writingModes), abstractSourceId: projectIdSchema.nullable(), consent: z.literal(writingConsent),
+const previewInput = z.strictObject({
+  action: z.literal("preview"), version: draftVersionSchema, span: selectionSpan, includeContext: z.boolean(),
+  mode: z.enum(writingModes), abstractSourceId: projectIdSchema.nullable(),
 });
+const generateInput = previewInput.extend({
+  action: z.literal("generate"), id: z.uuid(), consent: z.literal(writingConsent),
+  fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+});
+export type PreviewWritingInput = z.infer<typeof previewInput>;
 export const writingRequest = z.discriminatedUnion("action", [
-  generateInput,
+  previewInput, generateInput,
   z.strictObject({ action: z.literal("apply"), id: z.uuid(), replacement: suggestedText.nullable() }),
   z.strictObject({ action: z.literal("reject"), id: z.uuid() }),
 ]);
@@ -110,7 +115,9 @@ export function applyWritingText(document: Draft, span: WritingSpan, original: s
   }
   const inserted: TextNode = selected.marks ? { type: "text", text, marks: selected.marks } : { type: "text", text };
   const content = [...document.content];
-  content[selected.index] = { type: "paragraph", content: joinTextRuns([...before, inserted, ...after]) };
+  const paragraph = content[selected.index];
+  if (paragraph.type !== "paragraph") return null;
+  content[selected.index] = { ...paragraph, content: joinTextRuns([...before, inserted, ...after]) };
   const updated = draftSchema.safeParse({ ...document, content });
   return updated.success ? updated.data : null;
 }

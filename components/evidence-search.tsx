@@ -1,5 +1,7 @@
 "use client";
 
+import { useEttaUsage } from "@/components/etta-usage";
+
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowRight, Search } from "lucide-react";
@@ -18,10 +20,13 @@ const matchLabel: Record<EvidenceHit["match"], string> = {
   keyword: "Keyword match", meaning: "Meaning match", both: "Keyword and meaning match",
 };
 
-export function EvidenceSearch({ projectId, meaningAvailable }: { projectId: string; meaningAvailable: boolean }) {
+export function EvidenceSearch({ projectId, meaningAvailable, synthesisAvailable }: {
+  projectId: string; meaningAvailable: boolean; synthesisAvailable: boolean;
+}) {
   const [query, setQuery] = useState("");
   const [includeMeaning, setIncludeMeaning] = useState(false);
   const [result, setResult] = useState<{ query: string; passages: EvidenceHit[]; coverage: MeaningCoverage } | null>(null);
+  const [usage, recordUsage] = useEttaUsage();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const active = useRef<AbortController | null>(null);
@@ -46,7 +51,7 @@ export function EvidenceSearch({ projectId, meaningAvailable }: { projectId: str
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ query: parsed.data, includeMeaning }),
         signal: controller.signal,
-      });
+      }, recordUsage);
       if (!controller.signal.aborted) setResult({ query: parsed.data, passages: results, coverage: meaningCoverage });
     } catch (failure) {
       if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Could not find passages.");
@@ -74,6 +79,7 @@ export function EvidenceSearch({ projectId, meaningAvailable }: { projectId: str
         <p className="search-permission">This sends your search and newly indexed passages from this project to OpenAI.</p>
       </>}
     </form>
+    {usage}
     {error && <p className="notice warning" role="alert">{error}</p>}
     {pending && <p role="status">Searching attached text…</p>}
     {result && <>
@@ -85,7 +91,7 @@ export function EvidenceSearch({ projectId, meaningAvailable }: { projectId: str
           : "No matching passages"} for <strong>{result.query}</strong>
       </p>
       {!result.passages.length && <p>Try different keywords or attach text to a saved source.</p>}
-      {meaningAvailable && result.passages.length > 0 && <EvidenceSynthesis
+      {synthesisAvailable && result.passages.length > 0 && <EvidenceSynthesis
         key={JSON.stringify([result.query, result.passages.map(({ text_id, passage_no }) => [text_id, passage_no])])}
         projectId={projectId} query={result.query} passages={result.passages} />}
       <ul className="evidence-results">

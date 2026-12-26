@@ -3,10 +3,10 @@ import { auditCitations, toAuditSource, type DoiCheck } from "./citation-audit.t
 import { readClaimSpan, type ClaimAssessment } from "./claims.ts";
 import { checkManuscriptAlignment } from "./manuscript-alignment.ts";
 import type { ResearchProfile } from "./research-profile.ts";
-import type { ReviewFinding, ReviewLocation } from "./review-model.ts";
+import type { ReviewClaim, ReviewFinding, ReviewLocation } from "./review-model.ts";
 import type { Draft, SavedSource, StudyMode } from "./workflow.ts";
 
-type Candidate = Omit<ReviewFinding, "key">;
+type Candidate = Omit<ReviewFinding, "key" | "claim"> & { claim?: ReviewClaim };
 type Section = NonNullable<ReviewLocation["section"]>;
 type Row = { number: number; text: string; section: Section | null; chapter: Section | null; sources: string[] };
 const maxFindings = 100;
@@ -14,7 +14,13 @@ const order = { critical: 0, major: 1, suggestion: 2 };
 const excerpt = (text: string) => text.length > 300 ? text.slice(0, 299).toWellFormed() + "…" : text;
 const location = (row: Row, text = row.text): ReviewLocation => ({ section: row.section, paragraph: row.number, excerpt: excerpt(text.trim()) });
 const norm = (text: string) => text.normalize("NFKC").trim().toLowerCase().replace(/\s+/gu, " ");
-const overstatement = /\b(?:proves?\s+(?:that|beyond|[^.!?;\n]{1,110}?\b(?:cause[sd]?|led to|resulted in))|guarantees?\s+(?:that|a|results?|success)|definitively\s+(?:causes?|establishes?))\b/giu;
+// "Proved useful" or "proves to be difficult" describes how something turned out. It makes no causal claim.
+const turnedOut = "(?:to\\s+be\\b|(?:(?:very|more|most|less|too|quite|\\w+ly)\\s+)?(?:useful|helpful|valuable|beneficial|effective|ineffective|"
+  + "successful|unsuccessful|difficult|hard|harder|challenging|easy|easier|problematic|costly|popular|reliable|unreliable|feasible|"
+  + "practical|impractical|impossible|possible|important|essential|necessary|unnecessary|crucial|decisive|influential|insufficient|"
+  + "inadequate|better|worse|correct|incorrect|wrong|true|false)\\b)";
+const overstatement = new RegExp("\\b(?:(?:prove[sd]?|(?:has|have|had|is|was|been)\\s+proven)\\s+(?:that|beyond|(?!" + turnedOut
+  + ")[^.!?;\\n]{1,110}?\\b(?:cause[sd]?|led to|resulted in))|guarantees?\\s+(?:that|a|results?|success)|definitively\\s+(?:causes?|establishes?))\\b", "giu");
 const qualifiedClaim = /\b(?:not(?:\s+(?:necessarily|by itself))?|never|cannot(?:\s+reliably)?|(?:can|doesn|didn|couldn)['’]t|no evidence to)\s+$/iu;
 const externalEmpiricalClaim = /\b(?:stud(?:y|ies)|research|survey|trial)\b.{0,110}\b(?:found|reported|showed|demonstrated)\b.{0,110}\d/u;
 
@@ -50,6 +56,23 @@ function manuscriptRows(document: Draft) {
   return { rows, sections, sectionsWithTables };
 }
 
+const causalLimit = /\b(?:cannot|can['’]t|(?:can|could|do|does|did)\s+not)\s+(?:establish|infer|demonstrate|identify|prove)\s+(?:causality|causation|(?:an?\s+|the\s+)?causal\s+(?:effects?|relationships?|links?))\b/iu;
+
+function discussesLimitations(row: Row) {
+  if (/\b(?:limitations?|study constraints?|limits? (?:the|our) (?:scope|findings|interpretation|generalizability))\b/iu.test(row.text)) return true;
+  const title = row.section?.title ?? "";
+  if (row.section?.id === "discussion" || /^discussion$/iu.test(title.trim())) {
+    // A reference to earlier research alone does not qualify the current study.
+    for (const sentence of row.text.trim().split(/(?<=[.!?])\s+/u)) {
+      const subject = /^(?:(?:these|our)\s+(?:(?:simulated|synthetic|observational)\s+)?(?:data|results|observations|findings)|(?:this|our)\s+(?:study|design|analysis))\s+/iu.exec(sentence);
+      if (subject && causalLimit.exec(sentence.slice(subject[0].length))?.index === 0) return true;
+    }
+  }
+  if (!/\blimitations?\b/iu.test(title)) return false;
+  // A combined ethics section can contain consent details alone. Require an explicit limit on inference there.
+  return /\bethics\b/iu.test(title) ? causalLimit.test(row.text) : /[\p{L}\p{N}]/u.test(row.text);
+}
+
 function structure(rows: Row[], sections: Section[], sectionsWithTables: Set<string>, mode: StudyMode): Candidate[] {
   const intro = sections.find(({ id, title }) => id === "introduction" || /\bintroduction\b/iu.test(title));
   const methods = sections.find(({ id, title }) => id === "methods" || /^(?:research design|methodology|methods)$/iu.test(title));
@@ -70,8 +93,7 @@ function structure(rows: Row[], sections: Section[], sectionsWithTables: Set<str
       location: { paragraph: null, section: target ?? null } });
   }
   const limits = sections.find(({ id, title }) => id === "ethics" || /\blimitations?\b/iu.test(title));
-  if (mode === "completed" && !rows.some((row) => /\b(?:limitations?|study constraints?|limits? (?:the|our) (?:scope|findings|interpretation|generalizability))\b/iu.test(row.text)
-      || (row.section?.id === limits?.id && Boolean(limits && !/ethics/iu.test(limits.title)) && /[\p{L}\p{N}]/u.test(row.text)))) {
+  if (mode === "completed" && !rows.some(discussesLimitations)) {
     findings.push({ category: "limitations", severity: "major", title: "Limitations need a discussion",
       rationale: "The saved revision has no clearly identified discussion of study limitations.",
       fix: "Explain the limits of the design, data, and interpretation in the context of this study.",
@@ -80,24 +102,33 @@ function structure(rows: Row[], sections: Section[], sectionsWithTables: Set<str
   return findings;
 }
 
-const factLine = /^\s*(objective(?:\s+\d{1,3})?|(?:total\s+)?sample size|research design|study design|data collection (?:period|start date|end date)|finding(?:\s+\d{1,3})?|(?:key\s+)?term|variable)\s*:\s*(\S.*?)\s*$/iu;
+const factLine = /^\s*(objective(?:\s+\d{1,3})?|research design|study design|data collection (?:period|start date|end date)|finding(?:\s+\d{1,3})?|(?:key\s+)?term|variable)\s*[:–—]\s*(\S.*?)\s*$/iu;
+// Compare explicit records only. A standalone “N − 1” may be arithmetic, not a sample count.
+const studyLine = /^\s*((?:(?:planned|analysed|analyzed)\s+)?(?:(?:total\s+)?sample size|n(?=\s*[:=])|(?:(?:research|analysis|statistical)\s+)?method|method of analysis))\s*[:=–—]\s*(\S.*?)\s*$/iu;
 const namedDefinition = /^(.{1,100}?)\s+(?:[–—=-])\s+(.+)$/u;
 function crossChapter(rows: Row[]): Candidate[] {
-  const recorded = new Map<string, { value: string; row: Row; line: string }>();
+  type Entry = { value: string; row: Row; line: string };
+  // A single chapter can give two different figures for the same label.
+  // Keep two distinct examples so a later match cannot hide the other one.
+  const recorded = new Map<string, Entry[]>();
   const findings: Candidate[] = [];
   for (const row of rows) {
     if (!row.chapter || ["references", "appendices"].includes(row.chapter.id)) continue;
     for (const line of row.text.split("\n")) {
-      const match = factLine.exec(line);
+      const match = studyLine.exec(line) ?? factLine.exec(line);
       if (!match) continue;
-      let label = norm(match[1]);
+      // Keep planned and analysed records separate, including when only one label is qualified.
+      let label = norm(match[1]).replace(/^analyzed /u, "analysed ");
       const raw = match[2];
       let value = norm(raw);
-      if (label.endsWith("sample size")) {
-        const count = /^([\d,]+)(?:\s+(?:participants|respondents|observations|records|cases))?\.?$/iu.exec(raw);
+      if (/\b(?:n|sample size)$/u.test(label)) {
+        const count = /^(\d{1,3}(?:,\d{3})+|\d+)(?:\s+(?:participants|respondents|observations|records|cases))?\.?$/iu.exec(raw);
         if (!count) continue;
-        label = "sample size";
+        label = label.replace(/\b(?:n|total sample size)$/u, "sample size");
         value = count[1].replace(/,/g, "");
+      } else if (/\bmethod(?: of analysis)?$/u.test(label)) {
+        label = label.replace(/\b(?:statistical method|method of analysis)$/u, "analysis method");
+        value = value.replace(/\.$/u, "");
       } else if (label === "study design") label = "research design";
       else if (label === "term" || label === "key term" || label === "variable") {
         const definition = namedDefinition.exec(raw);
@@ -105,9 +136,14 @@ function crossChapter(rows: Row[]): Candidate[] {
         label = (label === "variable" ? "variable " : "term ") + norm(definition[1]);
         value = norm(definition[2]);
       }
-      const previous = recorded.get(label);
-      if (!previous) recorded.set(label, { value, row, line });
-      else if (previous.row.chapter?.id !== row.chapter.id && previous.value !== value) {
+      const examples = recorded.get(label) ?? [];
+      const chapter = row.chapter.id;
+      const previous = examples.find(entry => entry.row.chapter?.id !== chapter && entry.value !== value);
+      if (examples.length < 2 && !examples.some(entry => entry.value === value)) {
+        examples.push({ value, row, line });
+        recorded.set(label, examples);
+      }
+      if (previous) {
         const name = label[0].toUpperCase() + label.slice(1);
         findings.push({ category: "consistency", severity: "major", title: name + " differs across chapters",
           rationale: "These chapters record different values or wording under the same label.",
@@ -151,9 +187,10 @@ function internalOverlap(rows: Row[]) {
 }
 
 export function reviewManuscript(document: Draft, profile: ResearchProfile, mode: StudyMode,
-  sources: SavedSource[], doiChecks: DoiCheck[], claims: ClaimAssessment[]) {
+  sources: SavedSource[], doiChecks: DoiCheck[], claims: ClaimAssessment[], results: Candidate[] = []) {
   const { rows, sections, sectionsWithTables } = manuscriptRows(document);
   const findings: Candidate[] = structure(rows, sections, sectionsWithTables, mode);
+  findings.push(...results);
   const alignment = checkManuscriptAlignment(document, profile, mode);
   for (const finding of alignment.findings) findings.push({ category: finding.kind === "tense" ? "methods" : "consistency", severity: "major",
     title: finding.title, rationale: finding.message + (finding.profileText ? " Recorded wording: " + finding.profileText : ""),
@@ -188,20 +225,27 @@ export function reviewManuscript(document: Draft, profile: ResearchProfile, mode
     if (!row || !span || span.text !== claim.claim || !span.sources.includes(claim.source_id)) continue;
     const status = claim.reviewer_status ?? claim.status;
     if (status !== "unsupported" && status !== "partial") continue;
-    const source = byId.get(claim.source_id);
+    // Different evidence can yield identical messages. Bind a decision to this exact assessment and review.
+    const { id, review_version, source_id, span_start, span_end, text_id, passage_no, evidence_access } = claim;
+    const source = byId.get(source_id);
     findings.push({ category: "evidence", severity: claim.reviewer_status === "unsupported" ? "critical" : "major",
       title: status === "unsupported" ? "Claim needs supporting evidence" : "Evidence supports part of the claim",
       rationale: claim.reviewer_note ?? claim.rationale, fix: "Revise the claim to the scope of the evidence or choose a source that supports it.",
+      claim: { id, review_version, source_id, span_start, span_end, text_id, passage_no, evidence_access },
       location: location(row, claim.claim), ...(source ? { source: { id: source.id, title: source.title } } : {}) });
   }
   const overlap = internalOverlap(rows);
   findings.push(...overlap.findings);
-  const unique = new Map<string, ReviewFinding>();
+  const unique = new Map<string, Candidate & { key: string }>();
   for (const finding of findings) {
     const key = createHash("sha256").update(JSON.stringify(finding)).digest("hex");
     unique.set(key, { ...finding, key });
   }
   const ordered = [...unique.values()].sort((a, b) => order[a.severity] - order[b.severity]
     || (a.location?.paragraph ?? 0) - (b.location?.paragraph ?? 0) || a.key.localeCompare(b.key));
-  return { findings: ordered.slice(0, maxFindings), limited: ordered.length > maxFindings || overlap.limited || alignment.limited };
+  // Number checks after hashing so a reordered list cannot invalidate a saved decision.
+  let ordinal = 0;
+  const visible: ReviewFinding[] = ordered.slice(0, maxFindings).map(({ claim, ...finding }) =>
+    claim ? { ...finding, claim: { ...claim, ordinal: ++ordinal } } : finding);
+  return { findings: visible, limited: ordered.length > maxFindings || overlap.limited || alignment.limited };
 }

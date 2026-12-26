@@ -20,8 +20,11 @@ const actionNotes: Record<ProjectAction, string> = {
   trash: "You can restore this project from Trash. Restore it before opening it again.",
   restore: "This project will return to Active.",
 };
-const emptyText: Record<ProjectFolder, { title: string; text: string }> = {
-  active: { title: "No active projects", text: "Create a project to start your research, or restore an existing project." },
+const updated = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
+const emptyText: Record<ProjectFolder, { title: string; text: React.ReactNode }> = {
+  active: { title: "No active projects", text: <>Create a project to get started. Looking for an existing project?
+    Check <Link className="inline-link" href={projectFolderPath("archived")}>Archived</Link> or <Link className="inline-link" href={projectFolderPath("trashed")}>Trash</Link>,
+    or confirm your email in <Link className="inline-link" href="/app/settings" prefetch={false}>account settings</Link>.</> },
   archived: { title: "No archived projects", text: "Projects you archive will appear here." },
   trashed: { title: "Trash is empty", text: "Projects you move to Trash can be restored here." },
 };
@@ -95,9 +98,10 @@ export function ProjectCards({ projects, folder }: { projects: ProjectSummary[];
       {projects.map((project) => <li className="panel project-card" key={project.id}>
         <span className="tile-icon"><FolderIcon size={22} aria-hidden="true" /></span>
         <h2>{project.title}</h2>
-        <p>{pathways.find(({ id }) => id === project.pathway)?.label}</p>
+        <p>{pathways.find(({ id }) => id === project.pathway)?.label} · {project.mode === "proposal" ? "Research proposal" : "Completed study"}</p>
+        <p>Updated <time dateTime={project.updated_at}>{updated.format(new Date(project.updated_at))} UTC</time></p>
         {folder !== "trashed" && <Link className="inline-link" href={projectPath(project.id)}>
-          Open project <ArrowRight size={16} aria-hidden="true" />
+          Open project<span className="sr-only"> {project.title}</span> <ArrowRight size={16} aria-hidden="true" />
         </Link>}
         <details className="project-controls">
           <summary>Manage project<span className="sr-only"> {project.title}</span></summary>

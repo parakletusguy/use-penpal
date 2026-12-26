@@ -4,9 +4,11 @@ import Link from "next/link";
 import { useEffect, useId, useState } from "react";
 import { EttaAvatar, Modal } from "@/components/primitives";
 import { requestJson } from "@/lib/api-client";
-import { reviewCategories, reviewSeverity, reviewWritingPath, type ReviewDecision, type ReviewFinding,
+import { reviewCategories, reviewClaimLabel, reviewSeverity, reviewWritingPath, type ReviewDecision, type ReviewFinding,
   type ReviewLocation, type ReviewReport, type ReviewState } from "@/lib/review-model";
-import { projectPath, sourcePath } from "@/lib/workflow";
+import { reviewQueue } from "@/lib/review-queue";
+import { downloadSheet } from "@/lib/spreadsheet-csv";
+import { passagePath, projectPath, sourcePath } from "@/lib/workflow";
 
 const states = { open: "Open", acknowledged: "Acknowledged", resolved: "Resolved" } as const;
 const message = (error: unknown) => error instanceof Error ? error.message : "The manuscript review could not be opened.";
@@ -48,6 +50,7 @@ function DecisionDialog({ projectId, reportVersion, finding, prior, onClose, onS
   }
   return <Modal title="Record review decision" onClose={onClose} dismissible={!busy}>
     <p>{finding.title}</p>
+    {finding.claim && <p>{reviewClaimLabel(finding.claim)}</p>}
     {finding.severity === "critical" && <p className="notice warning">Correct this issue in the manuscript or source record and refresh the review. Acknowledging it keeps it in the critical queue.</p>}
     {error && <p className="notice warning" role="alert">{error}</p>}
     <form className="form-stack" onSubmit={(event) => { event.preventDefault(); if (!busy) void save(); }}>
@@ -70,13 +73,19 @@ function DecisionDialog({ projectId, reportVersion, finding, prior, onClose, onS
   </Modal>;
 }
 
-const filters = { all: "All findings", critical: "Critical", major: "Needs review", suggestion: "Suggestions", resolved: "Resolved" } as const;
+const filters = { all: "All severities", blocking: "Blocks verified export", critical: "Critical", major: "Major", suggestion: "Suggestions" } as const;
 
-export function ManuscriptReview({ projectId }: { projectId: string }) {
+export function ManuscriptReview({ projectId, projectTitle }: { projectId: string; projectTitle: string }) {
   const path = `/api/projects/${projectId}/review`;
   const filterId = useId();
   const [report, setReport] = useState<ReviewReport>();
   const [filter, setFilter] = useState<keyof typeof filters>("all");
+  const [decisionFilter, setDecisionFilter] = useState("");
+  const [category, setCategory] = useState("");
+  const [section, setSection] = useState("");
+  function showFindings(value: keyof typeof filters) {
+    setFilter(value); setDecisionFilter(""); setCategory(""); setSection("");
+  }
   const [selected, select] = useState<ReviewFinding>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -92,11 +101,8 @@ export function ManuscriptReview({ projectId }: { projectId: string }) {
     return () => controller.abort();
   }, [path, refresh]);
 
-  const decisions = new Map(report?.decisions.map((decision) => [decision.finding_key, decision]));
-  const visible = report?.findings.filter((finding) => filter === "all" || finding.severity === filter
-    || (filter === "resolved" && decisions.get(finding.key)?.state === "resolved")) ?? [];
-  const critical = report?.findings.filter(({ severity }) => severity === "critical").length ?? 0;
-  const resolved = report?.findings.filter(({ key, severity }) => severity !== "critical" && decisions.get(key)?.state === "resolved").length ?? 0;
+  const { decisions, findings, sections, categories, visible, blocking, hidden, critical, resolved, pendingCount, correctionList } =
+    reviewQueue(report, { filter, decisionFilter, category, section });
 
   return <section className="form-stack manuscript-review">
     <header className="page-heading heading-actions">
@@ -104,7 +110,7 @@ export function ManuscriptReview({ projectId }: { projectId: string }) {
       <div className="project-action-buttons">
         <Link className="button secondary" href={projectPath(projectId, "write")}>Open manuscript</Link>
         <button className="button secondary" type="button" disabled={loading} onClick={() => {
-          setLoading(true); setError(""); setNotice(""); setRefresh((value) => value + 1);
+          showFindings("all"); setLoading(true); setError(""); setNotice(""); setRefresh((value) => value + 1);
         }}>Refresh review</button>
       </div>
     </header>
@@ -115,33 +121,92 @@ export function ManuscriptReview({ projectId }: { projectId: string }) {
       <section className="panel detail-panel form-stack" aria-label="Review summary">
         <h2 className="review-summary-heading"><EttaAvatar />Review summary</h2>
         <p role="status">{critical} critical · {report.findings.length - critical - resolved} to review · {resolved} resolved</p>
-        <p>Checks cover the saved text, recorded claim assessments, citations, and earlier passages in this manuscript.</p>
+        <p>Checks cover saved text, linked analysis results, claim assessments, citations and earlier passages. Check unlinked numbers separately.</p>
         <p className="profile-field-note">Internal overlap compares text within this manuscript. External similarity screening requires a separate service.</p>
-        {report.limited && <p className="notice warning">The review reached a processing limit or recovered unsupported text. Inspect the affected sections before completing review.</p>}
+        {report.limited && <p className="notice warning">Some checks were incomplete. Check for unavailable results, more than 24 distinct linked runs, other review limits or unsupported text. Refresh the review before confirming readiness.</p>}
       </section>
       {report.findings.length === 0 ? <p>These checks found no issues in the saved revision.</p>
-        : <div className="field">
-          <label htmlFor={filterId}>Finding filter</label><select id={filterId} value={filter} onChange={(event) => {
-            const value = (Object.keys(filters) as (keyof typeof filters)[]).find((item) => item === event.target.value);
-            if (value) setFilter(value);
-          }}>{Object.entries(filters).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select>
-        </div>}
+        : <section aria-label="Filter manuscript findings" className="panel detail-panel form-stack">
+          <div className="heading-actions">
+            <h2>Issue queue</h2>
+            <button type="button" className="text-button inline-link" onClick={() => showFindings("all")}>Clear filters</button>
+          </div>
+          <div className="workspace-filters">
+            <label className="field">Severity
+              <select id={filterId} value={filter} onChange={e => setFilter(e.target.value as keyof typeof filters)}>
+                {Object.entries(filters).map(([key, label]) => <option value={key} key={key}>{label}</option>)}
+              </select>
+            </label>
+            <label className="field">Decision
+              <select value={decisionFilter} onChange={e => setDecisionFilter(e.target.value)}>
+                <option value="">All decisions</option>
+                {Object.entries(states).map(([key, label]) => <option value={key} key={key}>{label}</option>)}
+              </select>
+            </label>
+            <label className="field">Category
+              <select value={category} onChange={e => setCategory(e.target.value)}>
+                <option value="">All categories</option>
+                {Array.from(categories).map(key => <option key={key} value={key}>{reviewCategories[key]}</option>)}
+              </select>
+            </label>
+            <label className="field">Section
+              <select value={section} onChange={e => setSection(e.target.value)}>
+                <option value="">All sections</option>
+                {Array.from(sections).map(([id, title]) => <option value={id} key={id}>{title}</option>)}
+              </select>
+            </label>
+          </div>
+          <div className="heading-actions">
+            <p role="status">{visible.length} of {findings.length} findings{hidden > 0 && " · " + hidden + " blocking verified export hidden by filters"}</p>
+            {blocking > 0 && <button className="button secondary" type="button" onClick={() => showFindings("blocking")}>
+              Show blocking issues ({blocking})</button>}
+          </div>
+          {pendingCount > 0 && <div className="form-stack">
+            <div><button type="button" className="button secondary" disabled={loading || Boolean(error)}
+              style={{ maxWidth: "100%", whiteSpace: "normal" }} aria-describedby={filterId + "-corrections"} onClick={() => {
+                try {
+                  downloadSheet("penpal-corrections-revision-" + (report.version + 1) + ".csv", correctionList(projectTitle));
+                  setNotice("Correction list prepared for revision " + (report.version + 1) + ".");
+                } catch { setNotice("The download couldn’t start. Check browser downloads and try again."); }
+              }}>Download correction list (.csv)</button></div>
+            <p id={filterId + "-corrections"} className="profile-field-note">
+              Includes {pendingCount} unresolved {pendingCount === 1 ? "finding" : "findings"} in this view, with locations and suggested fixes.
+              Excerpts and review notes stay in PenPal.
+            </p>
+          </div>}
+          {critical > 0 && <p className="profile-field-note">Acknowledged critical issues still block verified export. You can download a draft at any time.</p>}
+        </section>}
       {report.findings.length > 0 && visible.length === 0 && <p>No findings match this filter.</p>}
-      {visible.map((finding) => {
+      {visible.map((finding, index) => {
         const decision = decisions.get(finding.key);
+        const { claim, source } = finding;
         return <article className="panel detail-panel form-stack" key={finding.key}>
           <div className="project-action-buttons">
             <span className={"badge " + (finding.severity === "critical" ? "warning" : "neutral")}>{reviewSeverity[finding.severity]}</span>
             <span>{reviewCategories[finding.category]}</span>
             {decision && decision.state !== "open" && <span className="badge neutral">{states[decision.state]}</span>}
           </div>
-          <h2>{finding.title}</h2><p>{finding.rationale}</p><p><strong>Suggested fix</strong> · {finding.fix}</p>
+          <h2 id={filterId + "-finding-" + index} tabIndex={-1}>{finding.title}</h2><p>{finding.rationale}</p><p><strong>Suggested fix</strong> · {finding.fix}</p>
           {finding.location && <FindingLocation projectId={projectId} version={report.version} location={finding.location} />}
           {finding.earlier && <FindingLocation projectId={projectId} version={report.version} location={finding.earlier} earlier />}
-          {finding.source && <Link className="inline-link" href={sourcePath(projectId, finding.source.id)}>Open source · {finding.source.title}</Link>}
+          {finding.reportedResult && <Link className="inline-link" prefetch={false}
+            href={projectPath(projectId, "review") + "&tab=results&resultPage=" + finding.reportedResult.page + "#reported-result-" + finding.reportedResult.ordinal}>
+            Compare reported result {finding.reportedResult.ordinal}
+          </Link>}
+          {claim && <p>{reviewClaimLabel(claim)}</p>}
+          {claim?.text_id && claim.passage_no ? <Link className="inline-link" href={passagePath(projectId, {
+            source_id: claim.source_id, text_id: claim.text_id, passage_no: claim.passage_no,
+          })}>Open passage {claim.passage_no} for claim check {claim.ordinal}{source && " · " + source.title}</Link>
+            : source && <Link className="inline-link" href={sourcePath(projectId, source.id)}>
+              Open source{claim && " for claim check " + claim.ordinal} · {source.title}
+            </Link>}
           {decision?.note && <p className="preparation-text">{decision.note}</p>}
-          <div><button className="button secondary" type="button" onClick={() => select(finding)} disabled={loading || Boolean(error)}>
-            {decision ? "Change review decision" : "Record review decision"}</button></div>
+          <div className="project-action-buttons"><button className="button secondary" type="button" onClick={() => select(finding)} disabled={loading || Boolean(error)}>
+            {decision ? "Change review decision" : "Record review decision"}
+            {claim && <span className="sr-only"> for claim check {claim.ordinal}</span>}</button>
+            {index + 1 < visible.length && <button type="button" className="text-button inline-link"
+              onClick={() => document.getElementById(filterId + "-finding-" + (index + 1))?.focus()}>Next finding</button>}
+          </div>
         </article>;
       })}
     </>}
@@ -149,6 +214,12 @@ export function ManuscriptReview({ projectId }: { projectId: string }) {
       prior={decisions.get(selected.key)} onClose={() => select(undefined)} onSave={(decision) => {
         setReport((previous) => previous && { ...previous, decisions: [...previous.decisions.filter(({ finding_key }) => finding_key !== decision.finding_key), decision] });
         setNotice("Review decision saved."); select(undefined);
+        const index = visible.findIndex(item => item.key === selected.key);
+        window.requestAnimationFrame(() => {
+          if (document.activeElement !== document.body) return;
+          const next = document.getElementById(filterId + "-finding-" + index);
+          (next ?? document.getElementById(filterId))?.focus();
+        });
       }} />}
   </section>;
 }

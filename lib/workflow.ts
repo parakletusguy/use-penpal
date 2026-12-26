@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { projectDetails, projectTopic } from "./project-details.ts";
 import { manuscriptTableBlock } from "./manuscript-table.ts";
 import { openAlexCountries } from "./openalex-countries.ts";
 import { outlineTemplates, templatesFor } from "./outline.ts";
@@ -26,6 +27,7 @@ export const citationStyleLabels: Record<CitationStyle, string> = {
 };
 
 export const projectInput = z.object({
+  ...projectDetails.shape, topic: projectTopic,
   id: projectIdSchema,
   title: z.string().trim().min(3).max(140),
   pathway: z.enum(pathwayIds),
@@ -88,6 +90,7 @@ export const manualSourceInput = z.strictObject({
 export type ManualSourceInput = z.infer<typeof manualSourceInput>;
 
 export const sourceTextLimit = 100_000;
+export const sourceTextFileByteLimit = sourceTextLimit * 4 + 3;
 export const sourceTextRights = {
   owner: "I own the rights",
   licence: "Open licence",
@@ -150,6 +153,7 @@ const inlineNode = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("citation"), attrs: z.strictObject({ sourceId: z.uuid() }) }),
 ]);
 const paragraph = z.strictObject({
+  attrs: z.strictObject({ listKind: z.enum(["bullet", "number"]).nullable() }).optional(),
   type: z.literal("paragraph"), content: z.array(inlineNode).min(1).max(500).optional(),
 });
 const draftSection = z.strictObject({
@@ -172,6 +176,12 @@ export const draftSchema = z.strictObject({
     hasChapter = true;
   }
   return paragraphs <= 300 && ids.size <= 75;
+}).transform(document => {
+  // Tiptap emits defaults for ordinary paragraphs. Keep their saved shape unchanged.
+  for (const block of document.content) {
+    if (block.type === "paragraph" && block.attrs?.listKind === null) delete block.attrs;
+  }
+  return document;
 });
 export const draftVersionSchema = z.number().int().nonnegative().max(2_000_000_000);
 export const draftInput = z.object({
@@ -229,6 +239,7 @@ type BibliographicMetadata = {
 export type DiscoveryRecord = BibliographicMetadata & {
   workId: string | null;
   incompleteAuthors?: boolean;
+  openAlexPages?: { doi: string; volume: string; issue: string; first: string; last: string };
   provider?: "crossref" | "manual";
   manualType?: ManualSourceInput["manualType"];
   doi: string | null;

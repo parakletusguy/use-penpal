@@ -3,7 +3,7 @@ import { createHash, createHmac, randomUUID } from "node:crypto";
 import { createServer, request as sendRequest } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
-import { unzipSync } from "fflate";
+import { unzipSync, zipSync } from "fflate";
 import { extractText, getDocumentProxy } from "unpdf";
 import { startEmailCodeSite } from "./support/email-code-site.mjs";
 import { verifyPrivacyLifecycle } from "./support/privacy-lifecycle.mjs";
@@ -15,6 +15,8 @@ const authOrigin = process.env.PENPAL_TEST_AUTH_ORIGIN;
 const databaseOrigin = process.env.PENPAL_TEST_DATABASE_ORIGIN;
 const productionOrigin = "https://production.penpal.example.test";
 const doi = "10.1234/penpal-ci-citation";
+const fallbackQuery = "household flood protection during provider interruption";
+const publishedDoi = "10.1234/penpal-ci-published-copy";
 const sourceTitle = "Household flood protection and recovery";
 const workId = "W40001";
 const disputedId = "W40002";
@@ -37,6 +39,9 @@ function useProviderFixtures(t) {
   const originalFetch = globalThis.fetch;
   const searches = [];
   const claimRequests = [];
+  const writingRequests = [];
+  let doiLookups = 0;
+  let copyVersion = "submittedVersion";
   const work = {
     id: `https://openalex.org/${workId}`, display_name: sourceTitle,
     doi: `https://doi.org/${doi}`, publication_year: 2024,
@@ -55,9 +60,20 @@ function useProviderFixtures(t) {
       if (url.pathname === "/works") {
         searches.push({ provider: "openalex", filter: url.searchParams.get("filter") });
         await delay(fixtureProviderDelayMs);
+        if (url.searchParams.get("search") === fallbackQuery) return new Response(null, { status: 429 });
         return Response.json({ results: [work] });
       }
       if (url.pathname === `/works/${workId}`) return Response.json(work);
+      if (url.pathname === "/works/doi:" + doi) {
+        return ++doiLookups === 1 ? new Response(null, { status: 503 }) : Response.json(work);
+      }
+      if (url.pathname === `/works/doi:${publishedDoi}`) {
+        const venue = { id: "https://openalex.org/S40001" };
+        return Response.json({ ...work, locations: [
+          { doi: work.doi, version: "publishedVersion", source: venue },
+          { doi: publishedDoi, version: copyVersion, source: venue },
+        ] });
+      }
       if (url.pathname === `/works/${partner.id}`) return Response.json({
         ...work, id: `https://openalex.org/${partner.id}`, doi: partner.doi, display_name: partner.title,
       });
@@ -72,6 +88,7 @@ function useProviderFixtures(t) {
         return Response.json({ message: { items: [reference] } });
       }
       if (url.pathname === `/works/${doi}`) return Response.json({ message: reference });
+      if (url.pathname === `/works/${publishedDoi}`) return Response.json({ message: { ...reference, DOI: publishedDoi } });
       if (url.pathname === `/works/${partner.doi}`) return Response.json({ message: {
         ...reference, DOI: partner.doi, title: [partner.title], "article-number": "e01833",
       } });
@@ -82,8 +99,19 @@ function useProviderFixtures(t) {
     }
     if (url.hostname === "api.openai.com") {
       assert.equal(url.pathname, "/v1/responses");
+      assert.equal(options.redirect, "error");
       assert.equal(options.method, "POST");
       const payload = JSON.parse(options.body);
+      if (payload.text.format.name === "writing_suggestion") {
+        writingRequests.push(JSON.parse(payload.input));
+        assert.equal(payload.store, false);
+        assert.deepEqual(payload.tools, []);
+        return Response.json({ status: "completed", usage: { total_tokens: 12,
+          input_tokens: 10, output_tokens: 2, input_tokens_details: { cached_tokens: 0 } },
+          output: [{ type: "message", role: "assistant", status: "completed",
+            content: [{ type: "output_text", text: JSON.stringify({ replacement: "The study described protective measures",
+              explanation: "Simplified the wording.", evidenceQuote: null }) }] }] });
+      }
       claimRequests.push(payload);
       assert.equal(payload.text.format.name, "claim_support");
       assert.equal(payload.store, false);
@@ -91,13 +119,15 @@ function useProviderFixtures(t) {
       const { claim, access, evidence } = JSON.parse(payload.input);
       assert.deepEqual({ claim, access, evidence }, { claim: claimText, access: "excerpt", evidence: evidenceQuote });
       const quote = claimRequests.length === 1 ? "A quotation that the supplied passage does not contain." : evidenceQuote;
-      return Response.json({ status: "completed", usage: { total_tokens: 25 },
-        output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({ reason: "match", quote }) }] }] });
+      const answer = { type: "message", role: "assistant", status: "completed",
+        content: [{ type: "output_text", text: JSON.stringify({ reason: "match", quote }) }] };
+      const output = claimRequests.length === 2 ? [{ type: "function_call", name: "unexpected" }, answer] : [answer];
+      return Response.json({ status: "completed", usage: { total_tokens: 25 }, output });
     }
     return originalFetch(input, options);
   };
   t.after(() => { globalThis.fetch = originalFetch; });
-  return { searches, claimRequests };
+  return { searches, claimRequests, writingRequests, markCopyPublished: () => { copyVersion = "publishedVersion"; } };
 }
 
 function createSupabaseGateway(captureUser, deletion, renewal) {
@@ -166,23 +196,23 @@ async function readMessage(email, seen) {
   assert.fail("Supabase Auth email did not arrive in the fixture inbox");
 }
 
-async function createResearchProject(client, title, { pathway = "undergraduate", mode = "proposal" } = {}) {
+async function createResearchProject(client, title, { pathway = "undergraduate", mode = "proposal", details = {} } = {}) {
   const newProject = await client.request("/app/new");
   const id = newProject.html.match(/<input\b(?=[^>]*\bname="id")(?=[^>]*\bvalue="([a-f0-9-]{36})")[^>]*>/)?.[1];
   assert.ok(id, "Project form generated a project ID");
-  const created = await client.submit(newProject, { id, title, pathway, mode, consent: "on" },
+  const created = await client.submit(newProject, { ...details, id, title, pathway, mode, consent: "on" },
     { path: "/app/new", field: "id" });
   assert.equal(created.status, 303);
   assert.equal(created.location, `/app/projects/${id}`);
   return id;
 }
 
-async function verifyAnalysisRun({ request }, projectApi, dataset, csv) {
+async function verifyAnalysisRun({ request }, projectApi, dataset, csv, { parameters, columns, rows, verifyMetrics }) {
   const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
   assert.equal(dataset.sha256, sha256(csv));
 
   const analysisPath = `${projectApi}/datasets/${dataset.id}/analysis`;
-  const settings = { id: randomUUID(), revision: 0, parameters: { procedure: "descriptive", variables: [1] } };
+  const settings = { id: randomUUID(), revision: 0, parameters };
   const started = await request(analysisPath, settings);
   assert.equal(started.status, 202, started.html);
   assert.equal(JSON.parse(started.html).id, settings.id);
@@ -199,19 +229,21 @@ async function verifyAnalysisRun({ request }, projectApi, dataset, csv) {
   } while (Date.now() < deadline);
   assert.equal(run.status, "completed", "Expected a saved worker result: " + JSON.stringify(run));
   assert.deepEqual(run.result.counts, {
-    totalRows: 3, usedRows: 3, missingRows: 0, invalidRows: 0, otherGroupRows: 0,
+    totalRows: rows.length, usedRows: rows.length, missingRows: 0, invalidRows: 0, otherGroupRows: 0,
   });
-  assert.equal(run.result.metrics.mean, 2);
+  verifyMetrics(run.result.metrics);
   assert.deepEqual(run.manifest.dataset, { id: dataset.id, revision: 0, sha256: dataset.sha256, parserVersion: dataset.parser_version });
   assert.equal(run.manifest.runnerSha256, process.env.PENPAL_ANALYSIS_RUNNER_SHA256);
+  assert.equal(run.manifest.runnerVersion, "1.0.1");
 
   const packageResponse = await request(runPath + "&download=package");
   assert.equal(packageResponse.status, 200);
   const files = unzipSync(packageResponse.bytes);
   const job = JSON.parse(Buffer.from(files["job.json"]));
   const manifest = JSON.parse(Buffer.from(files["manifest.json"]));
-  assert.deepEqual(job.columns, [{ id: 1, name: "Measurement", type: "number" }]);
-  assert.deepEqual(job.rows, [[1], [2], [3]]);
+  assert.deepEqual(job.parameters, parameters);
+  assert.deepEqual(job.columns, columns);
+  assert.deepEqual(job.rows, rows);
   assert.equal(sha256(files["job.json"]), run.manifest.inputSha256);
   assert.equal(sha256(files["runner.py"]), run.manifest.runnerSha256);
   assert.deepEqual(JSON.parse(Buffer.from(files["results.json"])), run.result);
@@ -240,15 +272,20 @@ test("preview email codes open the workspace and authenticate citation and datas
   const marker = process.env.PENPAL_TEST_SCAN_MARKER;
   assert.ok(marker && process.env.PENPAL_UPLOAD_SCANNER_URL && process.env.PENPAL_UPLOAD_SCANNER_TOKEN,
     "Start the packaged scanner with workers/upload-scan/test-compose.sh");
-  const { searches: providerSearches, claimRequests } = useProviderFixtures(t);
+  const { searches: providerSearches, claimRequests, writingRequests, markCopyPublished } = useProviderFixtures(t);
   for (const url of [authOrigin, inboxOrigin, databaseOrigin]) {
     assert.match(url, /^http:\/\/127\.0\.0\.1:\d+$/, "Use only the disposable loopback services for the privacy tests");
   }
   assert.equal(previewOrigin, "https://preview.penpal.example.test");
   process.env.PENPAL_ACCOUNT_DELETION_ENABLED = "1";
+  process.env.PENPAL_ETTA_ALERTS = JSON.stringify({ errorsPer15Minutes: 1, dailyUsd: 0.00003 });
+  process.env.PENPAL_ETTA_RATES_USD_PER_MILLION = JSON.stringify({ "gpt-6.1-terra": { input: 2, cachedInput: 1, output: 5 } });
+  process.env.PENPAL_ETTA_PROVIDER_BUDGET = JSON.stringify({ project: "ci-model", monthlyUsd: 100,
+    alertUsd: [0.000001], tasks: ["claim-check", "writing-suggestion"] });
   // Start with the benchmark's sign-in configuration. Only project writes
   // and later workflows should depend on a server-only Supabase key.
   delete process.env.SUPABASE_SECRET_KEY;
+  delete process.env.PENPAL_REGISTRATION_MODE;
   process.env.OPENAI_API_KEY = "ci-claim-response-fixture";
   let userAuthorization;
   const deletion = { ownerId: null, attempts: 0 };
@@ -320,7 +357,12 @@ test("preview email codes open the workspace and authenticate citation and datas
     const otherBrowser = site.newClient();
     assert.equal(renewal.requests, 0);
     renewal.expireNext = true;
-    await enterCode(email, "Your PenPal sign-in code", site, otherBrowser);
+    process.env.PENPAL_REGISTRATION_MODE = "existing-only";
+    try {
+      await enterCode(email, "Your PenPal sign-in code", site, otherBrowser);
+    } finally {
+      delete process.env.PENPAL_REGISTRATION_MODE;
+    }
     assert.equal(renewal.expireNext, false);
     assert.equal(renewal.requests, 1, "Reload reused the refreshed session without repeating the exchange");
     assert.equal(await confirmedIdentity(), account);
@@ -328,6 +370,29 @@ test("preview email codes open the workspace and authenticate citation and datas
     assert.equal((await otherBrowser.request("/app")).location, "/login", "Only the browser that entered the code signs in");
   });
   await delay(1100);
+
+  await t.test("the closed login form leaves an unknown address out of disposable Auth", async () => {
+    const unknown = "unknown-pilot@penpal.example.test";
+    const client = site.newClient();
+    process.env.PENPAL_REGISTRATION_MODE = "existing-only";
+    try {
+      const form = await client.request("/login");
+      const step = await client.submit(form, { email: unknown });
+      assert.ok(step.html.includes("If this address has a PenPal account"));
+      assert.ok(step.html.includes("one-time-code"));
+      assert.equal((await client.request("/app")).location, "/login");
+    } finally {
+      delete process.env.PENPAL_REGISTRATION_MODE;
+    }
+    // This check is confined to the disposable loopback Auth service established above.
+    const users = await fetch(authOrigin + "/admin/users", {
+      headers: { Authorization: "Bearer " + fixtureRoleKey("service_role") },
+    });
+    assert.equal(users.status, 200);
+    const accounts = (await users.json()).users;
+    assert.ok(accounts.some(account => account.email === email));
+    assert.ok(!accounts.some(account => account.email === unknown));
+  });
 
   for (const [recipient, heading] of [[email, "Existing sign-in link"],
     ["new-researcher@penpal.example.test", "Existing confirmation link"]]) {
@@ -349,18 +414,47 @@ test("preview email codes open the workspace and authenticate citation and datas
 
   const projectTitle = "Household flood protection capstone";
   process.env.SUPABASE_SECRET_KEY = fixtureRoleKey("service_role");
-  const id = await createResearchProject(site, projectTitle);
+  await t.test("concurrent retries of one synthetic scanner alert count once", async () => {
+    const body = JSON.stringify({ p_event_key: randomUUID(), p_service: "scanner", p_failed: true,
+      p_estimated_usd: null, p_unpriced: false, p_daily_usd: null, p_error_count: 1 });
+    const send = async () => {
+      const response = await fetch(databaseOrigin + "/rpc/record_research_service_signal", {
+        method: "POST", body, headers: { Authorization: "Bearer " + process.env.SUPABASE_SECRET_KEY,
+          "Content-Type": "application/json" },
+      });
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const results = await Promise.all([send(), send()]);
+    assert.deepEqual(results.flat().map(alert => alert.metric), ["errors"]);
+  });
+  const details = { topic: "Household flood protection", degree: "BSc", discipline: "Geography",
+    institution: "Synthetic College", language: "English", targetDate: "2027-02-28" };
+  const id = await createResearchProject(site, projectTitle, { details });
   const projectPath = `/app/projects/${id}`;
   assert.ok((await request(projectPath)).html.includes(projectTitle));
 
   const jobId = randomUUID();
   const projectApi = `/api/projects/${id}`;
+  await t.test("project details reopen and can be edited without replacing the starting profile", async () => {
+    const path = projectApi + "/profile";
+    const { revision } = JSON.parse((await request(path)).html);
+    assert.equal(revision.version, 0);
+    for (const [key, value] of Object.entries(details)) assert.equal(revision.profile[key], value);
+    const update = { action: "save", version: 0, operationId: randomUUID(),
+      profile: { ...revision.profile, institution: "", targetDate: "2027-03-15" } };
+    const changed = await request(path, update, "PATCH");
+    assert.equal(changed.status, 200, changed.html);
+    assert.equal((await request(path, { ...update, operationId: randomUUID() }, "PATCH")).status, 409);
+    assert.deepEqual(JSON.parse((await request(path)).html).revision.profile, update.profile);
+    assert.deepEqual(JSON.parse((await request(path + "?version=0")).html).revision.profile, revision.profile);
+  });
   const search = {
     action: "search", query: "household flood protection", year: "all", access: "all", publication: "all", includeCrossref: true,
   };
   const jobApi = `/api/jobs/${jobId}`;
-  async function discover(id, input) {
-    const started = await request(`${projectApi}/discovery`, { id, search: input });
+  async function discover(id, input, api = projectApi) {
+    const started = await request(api + "/discovery", { id, search: input });
     assert.equal(started.status, 202, started.html);
     let job = JSON.parse(started.html).job;
     for (let attempt = 0; attempt < 30 && ["queued", "running"].includes(job.status); attempt++) {
@@ -442,27 +536,69 @@ test("preview email codes open the workspace and authenticate citation and datas
       passage: { text_id: evidenceId, passage_no: passages[0].passage_no },
     };
     assert.equal((await request(claimsApi, { ...input, consent: "not-granted" })).status, 400);
+    assert.equal((await request(claimsApi, { ...input, consent: "claim-metadata-only-v1" })).status, 400);
+    // The saved OpenAlex record has an abstract. A stale metadata-only editor cannot consent to sending it.
+    const staleEditor = await request(claimsApi, { ...input, consent: "claim-metadata-only-v1", passage: null });
+    assert.equal(staleEditor.status, 409, staleEditor.html);
+    assert.equal(staleEditor.headers.get("x-penpal-etta"), null);
+    // Even a direct request with otherwise valid consent must stop before the provider
+    // when the operation is not approved or its reservation exceeds the shared budget.
+    const approved = process.env.PENPAL_ETTA_PROVIDER_BUDGET;
+    try {
+      for (const change of [{ tasks: ["writing-suggestion"] }, { monthlyUsd: 0.000002 }]) {
+        process.env.PENPAL_ETTA_PROVIDER_BUDGET = JSON.stringify({ ...JSON.parse(approved), ...change });
+        const stopped = await request(claimsApi, input);
+        assert.equal(stopped.status, 503, stopped.html);
+        const receipt = JSON.parse(stopped.headers.get("x-penpal-etta"));
+        assert.equal(receipt.state, "not-sent");
+        assert.equal(receipt.tokens, null);
+        assert.equal(claimRequests.length, 0);
+      }
+    } finally {
+      process.env.PENPAL_ETTA_PROVIDER_BUDGET = approved;
+    }
     assert.equal(claimRequests.length, 0);
     const rejected = await request(claimsApi, input);
     assert.equal(rejected.status, 503, rejected.html);
+    const rejectedReceipt = JSON.parse(rejected.headers.get("x-penpal-etta"));
+    assert.equal(rejectedReceipt.state, "reported");
+    assert.equal(rejectedReceipt.tokens, 25);
     assert.equal(claimRequests.length, 1);
     const empty = await request(claimsApi);
     assert.equal(empty.status, 200);
     assert.deepEqual(JSON.parse(empty.html).assessments, []);
 
     // Etta applies a per-account cooldown to model calls, including failed assessments.
-    assert.equal((await request(claimsApi, input)).status, 429);
+    const throttled = await request(claimsApi, input);
+    assert.equal(throttled.status, 429);
+    assert.equal(JSON.parse(throttled.headers.get("x-penpal-etta")).state, "limited");
     assert.equal(claimRequests.length, 1);
+    // Even a verbatim quote cannot legitimize a response containing a tool request.
+    await delay(10_000);
+    const unexpected = await request(claimsApi, input);
+    assert.equal(unexpected.status, 503, unexpected.html);
+    assert.equal(claimRequests.length, 2);
+    assert.deepEqual(JSON.parse((await request(claimsApi)).html).assessments, []);
+    const unchanged = await select("research_projects", `id=eq.${id}&select=draft,draft_version`);
+    assert.deepEqual(await unchanged.json(), [{ draft, draft_version: version + 1 }]);
+
     await delay(10_000);
     const acceptedClaim = await request(claimsApi, input);
     assert.equal(acceptedClaim.status, 200, acceptedClaim.html);
+    const receipt = JSON.parse(acceptedClaim.headers.get("x-penpal-etta"));
+    assert.match(receipt.traceId, /^[\da-f-]{36}$/);
+    assert.notEqual(receipt.traceId, rejectedReceipt.traceId);
+    assert.deepEqual(receipt, { traceId: receipt.traceId, task: "claim-check", version: "claim-support-v1",
+      state: "reported", tokens: 25, estimatedUsd: null });
     savedClaim = JSON.parse(acceptedClaim.html).assessment;
     assert.equal(savedClaim.status, "supported");
     assert.equal(savedClaim.excerpt, evidenceQuote);
     assert.equal(savedClaim.text_id, evidenceId);
     assert.equal(savedClaim.passage_no, passages[0].passage_no);
-    assert.deepEqual(JSON.parse((await request(claimsApi, input)).html).assessment, savedClaim);
-    assert.equal(claimRequests.length, 2);
+    const replayClaim = await request(claimsApi, input);
+    assert.equal(replayClaim.headers.get("x-penpal-etta"), null);
+    assert.deepEqual(JSON.parse(replayClaim.html).assessment, savedClaim);
+    assert.equal(claimRequests.length, 3);
     const ownerId = JSON.parse(Buffer.from(userAuthorization.split(".")[1], "base64url")).sub;
     const usage = await fetch(databaseOrigin + "/rpc/read_research_account_usage", {
       method: "POST", headers: { Authorization: `Bearer ${process.env.SUPABASE_SECRET_KEY}`, "Content-Type": "application/json" },
@@ -470,14 +606,152 @@ test("preview email codes open the workspace and authenticate citation and datas
     });
     assert.equal(usage.status, 200);
     const totals = await usage.json();
-    assert.equal(totals.evidenceAttempts, 2);
-    assert.equal(totals.month.reported, 50);
+    assert.equal(totals.evidenceAttempts, 3);
+    assert.equal(totals.month.reported, 75);
     assert.equal(totals.month.reserved, 0);
     assert.equal(totals.month.unconfirmed, 0);
     assert.equal((await site.newClient().request(claimsApi)).status, 401);
   });
 
+  const writingApi = projectApi + "/suggestions";
+  const writingPreview = { action: "preview", version: version + 1, mode: "clarity", includeContext: false,
+    span: { paragraph: paragraphIndex, from: 0, to: claimText.length }, abstractSourceId: null };
+  await t.test("only confirmed writing text leaves PenPal and a changed preview cannot spend a model call", async () => {
+    assert.equal((await site.newClient().request(writingApi, writingPreview)).status, 401);
+    const preview = await request(writingApi, writingPreview);
+    assert.equal(preview.status, 200, preview.html);
+    assert.match(preview.headers.get("cache-control"), /private, no-store/);
+    assert.equal(preview.headers.get("x-penpal-etta"), null);
+    const { disclosure, quote } = JSON.parse(preview.html);
+    assert.ok(quote.estimate > 850);
+    assert.deepEqual(quote.allowance, { day: 300000 - 75, month: 2000000 - 75, attempts: 57, warning: null, blocked: null });
+    assert.deepEqual(disclosure.input, { selection: claimText, context: null, sourceTitles: [], abstract: null });
+    const extra = await request(writingApi, { ...writingPreview, includeContext: true });
+    assert.equal(extra.status, 200, extra.html);
+    assert.deepEqual(JSON.parse(extra.html).disclosure.input.sourceTitles, [sourceTitle]);
+    assert.ok(JSON.parse(extra.html).quote.estimate > quote.estimate);
+    const input = { ...writingPreview, action: "generate", id: randomUUID(), fingerprint: disclosure.fingerprint };
+    assert.equal((await request(writingApi, input)).status, 400);
+    const approved = { ...input, consent: "selected-writing-v2" };
+    for (const changed of [{ includeContext: true }, { mode: "tone" }, { fingerprint: "a".repeat(64) }]) {
+      const conflict = await request(writingApi, { ...approved, ...changed });
+      assert.equal(conflict.status, 409, conflict.html);
+      assert.equal(conflict.headers.get("x-penpal-etta"), null);
+    }
+    assert.equal(writingRequests.length, 0);
+    await delay(10_000); // Respect the existing cooldown after the last consented claim.
+    const staged = await request(writingApi, approved);
+    assert.equal(staged.status, 200, staged.html);
+    assert.equal(JSON.parse(staged.html).suggestion.status, "staged");
+    assert.equal(JSON.parse(staged.headers.get("x-penpal-etta")).version, "selected-writing-v2");
+    const replay = await request(writingApi, approved);
+    assert.equal(replay.status, 200);
+    assert.equal(replay.headers.get("x-penpal-etta"), null);
+    assert.deepEqual(writingRequests, [disclosure.input]);
+    const ledger = await select("research_model_reservations", "task=eq.writing-suggestion&select=estimated_units",
+      "Bearer " + process.env.SUPABASE_SECRET_KEY);
+    assert.deepEqual(await ledger.json(), [{ estimated_units: quote.estimate }]);
+    assert.equal((await request(writingApi, { action: "reject", id: input.id })).status, 200);
+    const unchanged = await select("research_projects", `id=eq.${id}&select=draft,draft_version`);
+    assert.deepEqual(await unchanged.json(), [{ draft, draft_version: version + 1 }]);
+  });
+
+  await t.test("two confirmed writing requests compete for the final shared model attempt", async () => {
+    // Only the disposable loopback database is permitted by this suite.
+    const owner = JSON.parse(Buffer.from(userAuthorization.split(".")[1], "base64url")).sub;
+    const authorization = "Bearer " + process.env.SUPABASE_SECRET_KEY;
+    const url = databaseOrigin + "/research_evidence_model_usage?owner_id=eq." + owner
+      + "&usage_day=eq." + new Date().toISOString().slice(0, 10);
+    const seeded = await fetch(url, { method: "PATCH", headers: { Authorization: authorization,
+      "Content-Type": "application/json", Prefer: "return=representation" },
+      body: JSON.stringify({ attempts: 59, last_started_at: new Date(Date.now() - 15_000).toISOString() }) });
+    assert.equal(seeded.status, 200);
+    assert.equal((await seeded.json()).length, 1);
+    const quote = await request(writingApi, writingPreview);
+    assert.equal(quote.status, 200, quote.html);
+    const { disclosure, quote: before } = JSON.parse(quote.html);
+    assert.equal(before.allowance.attempts, 1);
+    assert.equal(before.allowance.warning, "attempts");
+    assert.equal(before.allowance.blocked, null);
+    const sent = writingRequests.length;
+    const submit = () => request(writingApi, { ...writingPreview, action: "generate", id: randomUUID(),
+      fingerprint: disclosure.fingerprint, consent: "selected-writing-v2" });
+    const responses = await Promise.all([submit(), submit()]);
+    assert.deepEqual(responses.map(r => r.status).sort(), [200, 429]);
+    const winner = JSON.parse(responses.find(r => r.status === 200).html).suggestion;
+    const refused = responses.find(r => r.status === 429);
+    assert.equal(JSON.parse(refused.headers.get("x-penpal-etta")).limit, "attempts");
+    assert.equal(writingRequests.length, sent + 1);
+    const after = JSON.parse((await request(writingApi, writingPreview)).html).quote;
+    assert.equal(after.allowance.attempts, 0);
+    assert.equal(after.allowance.blocked, "attempts");
+    assert.equal(after.allowance.day, before.allowance.day - 12);
+    const settings = await request("/app/settings");
+    assert.equal(settings.status, 200, settings.html);
+    assert.match(settings.html, /Etta request limit reached/);
+    assert.equal((await request(writingApi, { action: "reject", id: winner.id })).status, 200);
+  });
+
   const protectedDownloads = [];
+  await t.test("ClamAV checks source files before they become searchable evidence", async (scan) => {
+    const path = projectApi + "/sources/" + source.id + "/text";
+    const file = {
+      id: randomUUID(), kind: "excerpt", locator: "Appendix A",
+      origin: { kind: "text-file", fileName: "field-notes.txt" }, originUrl: null,
+      rightsBasis: "owner", rightsNote: null, attestation: "source-text-v1",
+    };
+    const detail = path + "?text=" + file.id;
+    const list = await request(path);
+    assert.equal(list.status, 200);
+    assert.equal(JSON.parse(list.html).uploadsConfigured, true);
+    const blocked = await request(path, { ...file, body: "Quarantined sample " + marker });
+    assert.equal(blocked.status, 422, blocked.html);
+    assert.match(blocked.html, /blocked by PenPal/);
+    assert.equal((await request(detail)).status, 404);
+    const find = () => request(claimsApi, { action: "find-passage", sourceId: source.id, query: "stratification" });
+    const clean = { ...file, body: "\uFEFFSample stratification\r\nby district.\r\n" };
+    for (const attempt of [1, 2]) {
+      const response = await request(path, clean);
+      assert.equal(response.status, 201, "Clean attachment attempt " + attempt + " should be idempotent.");
+      const { entry } = JSON.parse(response.html);
+      assert.equal(entry.id, file.id);
+      assert.equal(entry.origin, "text-file");
+      assert.equal(entry.file_name, file.origin.fileName);
+    }
+    const saved = JSON.parse((await request(detail)).html).entry;
+    assert.equal(saved.body, "Sample stratification\nby district.");
+    const matching = JSON.parse((await find()).html).passages;
+    assert.equal(matching.filter(item => item.text_id === file.id).length, 1);
+    assert.equal((await site.newClient().request(detail)).status, 401);
+    protectedDownloads.push(detail);
+
+    await scan.test("matrix fields retain the right section when two attachments both start at passage 1", async () => {
+      const matrix = projectApi + "/matrix";
+      const inputs = [
+        ["methods", file.id, file.locator, "Sampling by district"],
+        ["findings", evidenceId, "Synthetic field report, paragraph 1", "Barriers were used"],
+      ];
+      for (const [field, text_id, locator, detail] of inputs) {
+        const saved = await request(matrix, {
+          action: "save-field", sourceId: source.id, field, status: "recorded", detail,
+          passage: { text_id, passage_no: 1 }, version: 0,
+        });
+        assert.equal(saved.status, 200, saved.html);
+        assert.equal(JSON.parse(saved.html).field.locator, locator);
+      }
+      const refreshed = await request(matrix);
+      assert.equal(refreshed.status, 200, refreshed.html);
+      const { fields } = JSON.parse(refreshed.html);
+      for (const [field, text_id, locator, detail] of inputs) {
+        const entry = fields.find(item => item.source_id === source.id && item.field === field);
+        assert.deepEqual(entry, {
+          field, text_id, locator, detail, version: 1, passage_no: 1, status: "recorded", source_id: source.id,
+        });
+      }
+      assert.equal((await site.newClient().request(matrix)).status, 401);
+      protectedDownloads.push(matrix);
+    });
+  });
   const datasetCsv = "Measurement,Notes\n1,red\n2,green\n3,blue\n";
   let scannedDataset;
   await t.test("signed-in uploads pass through the packaged ClamAV scanner before storage", async () => {
@@ -494,7 +768,12 @@ test("preview email codes open the workspace and authenticate citation and datas
       const readArchive = async () => {
         const response = await request(listing);
         assert.equal(response.status, 200, response.html);
-        return JSON.parse(response.html)[file.purpose ? "imports" : "datasets"];
+        const records = JSON.parse(response.html);
+        if (file.kind === "dataset") {
+          assert.deepEqual(records.configured, { imports: true, analysis: true });
+          assert.match(response.headers.get("cache-control"), /private, no-store/);
+        }
+        return records[file.purpose ? "imports" : "datasets"];
       };
       const upload = (value) => request(path, Buffer.from(value), "POST", {
         "Content-Type": "application/octet-stream",
@@ -567,10 +846,23 @@ test("preview email codes open the workspace and authenticate citation and datas
       return JSON.parse(response.html);
     }
 
+    const emptyPlan = await request(methodsPath, {
+      version: 0, profileVersion: baseline.version, operationId: randomUUID(), confirm: false,
+      plan: { design: "quantitative", rationale: "Summarise the observations.", rows: [] },
+    });
+    assert.equal(emptyPlan.status, 201, emptyPlan.html);
+    const beforeProfile = await request(projectPath + "?view=methods");
+    assert.equal(beforeProfile.status, 200);
+    assert.match(beforeProfile.html, /Add objectives in the research profile/);
+
     const { revision: firstProfile } = await saveProfile(baseline, [outcome]);
+    const afterProfile = await request(projectPath + "?view=methods");
+    assert.equal(afterProfile.status, 200);
+    assert.match(afterProfile.html, /Choose Match current objectives/);
+    assert.doesNotMatch(afterProfile.html, /Add objectives in the research profile/);
     const plan = { design: "quantitative", rationale: "The question asks for a numeric summary of recorded observations.", rows: [outcome] };
     const initial = await request(methodsPath, {
-      version: 0, profileVersion: firstProfile.version, operationId: randomUUID(), confirm: true, plan,
+      version: JSON.parse(emptyPlan.html).revision.version, profileVersion: firstProfile.version, operationId: randomUUID(), confirm: true, plan,
     });
     assert.equal(initial.status, 201, initial.html);
     const { revision: firstPlan } = JSON.parse(initial.html);
@@ -601,8 +893,51 @@ test("preview email codes open the workspace and authenticate citation and datas
 
   assert.ok(scannedDataset, "The scanner integration saved the dataset for analysis");
   assert.ok(confirmedPlan, "Confirm the current methods plan before running the synthetic analysis");
-  const analysis = await verifyAnalysisRun(site, projectApi, scannedDataset, Buffer.from(datasetCsv));
+  const analysis = await verifyAnalysisRun(site, projectApi, scannedDataset, Buffer.from(datasetCsv), {
+    parameters: { procedure: "descriptive", variables: [1] },
+    columns: [{ id: 1, name: "Measurement", type: "number" }],
+    rows: [[1], [2], [3]],
+    verifyMetrics: (metrics) => assert.equal(metrics.mean, 2),
+  });
   assert.equal((await site.newClient().request(analysis.runPath + "&download=package")).status, 401);
+
+  await t.test("Welch inference survives CSV import, small units, storage and exact job replay", async () => {
+    const csv = Buffer.from("Signal,Group,Notes\n2e-90,A,red\n4e-90,A,green\n6e-90,A,blue\n1e-90,B,red\n2e-90,B,green\n3e-90,B,blue\n");
+    const upload = await request(projectApi + "/datasets", csv, "POST", {
+      "Content-Type": "application/octet-stream", "x-penpal-file-name": "signal.csv",
+    });
+    assert.equal(upload.status, 201, upload.html);
+    const { dataset } = JSON.parse(upload.html);
+    const comparison = await verifyAnalysisRun(site, projectApi, dataset, csv, {
+      parameters: { procedure: "welch", variables: [1, 2], groups: ["A", "B"] },
+      columns: [{ id: 1, name: "Signal", type: "number" }, { id: 2, name: "Group", type: "text" }],
+      rows: [[2e-90, "A"], [4e-90, "A"], [6e-90, "A"], [1e-90, "B"], [2e-90, "B"], [3e-90, "B"]],
+      verifyMetrics(metrics) {
+        assert.ok(Math.abs(metrics.t - 2 / Math.sqrt(5 / 3)) < 1e-12);
+        assert.ok(Math.abs(metrics.degreesOfFreedom - 50 / 17) < 1e-12);
+        assert.ok(Math.abs(metrics.pValue - 0.220880840494096) < 1e-12);
+        assert.ok(Math.abs(metrics.meanDifference / 1e-90 - 2) < 1e-12);
+      },
+    });
+    const path = comparison.runPath + "&download=package";
+    assert.equal((await site.newClient().request(path)).status, 401);
+    const selected = comparison.runPath + "&download=selected";
+    assert.equal((await site.newClient().request(selected)).status, 401);
+    assert.equal((await request(selected + "&download=package")).status, 400);
+    const slim = await request(selected);
+    assert.equal(slim.status, 200);
+    const slimFiles = unzipSync(slim.bytes);
+    const fullFiles = unzipSync((await request(path)).bytes);
+    assert.deepEqual(slimFiles["job.json"], fullFiles["job.json"]);
+    assert.match(Buffer.from(fullFiles["cleaned-data.csv"]).toString(), /Notes/);
+    for (const name of ["cleaned-data.csv", "column-dictionary.csv"]) {
+      const content = Buffer.from(slimFiles[name]).toString();
+      assert.match(content, /Signal/);
+      assert.match(content, /Group/);
+      assert.doesNotMatch(content, /Notes|red|green|blue/);
+    }
+    protectedDownloads.push(path, selected);
+  });
 
   await t.test("both verified-ready exports preserve the corrected revision and distinguish same-year references", async () => {
     const manuscriptId = await createResearchProject(site, "Household protection and recovery study", { pathway: "paper", mode: "completed" });
@@ -707,6 +1042,102 @@ test("preview email codes open the workspace and authenticate citation and datas
     assert.equal((await preview(initial)).readiness.eligible, false);
   });
 
+  await t.test("mapped Word imports preserve citations and history across every pathway and study mode", async (pathways) => {
+    const mappedText = "The imported notes describe local interview procedures.";
+    const skippedText = "Unselected note for an unrelated manuscript.";
+    const draftText = "The saved reference informs the existing chapter";
+    const original = Buffer.from(zipSync({ "word/document.xml": Buffer.from(`
+      <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Interview notes</w:t></w:r></w:p>
+        <w:p><w:r><w:t>${mappedText}</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Unrelated notes</w:t></w:r></w:p>
+        <w:p><w:r><w:t>${skippedText}</w:t></w:r></w:p>
+      </w:body></w:document>`) }));
+    const templates = [
+      { pathway: "undergraduate", heading: "Research question" },
+      { pathway: "masters", heading: "Conceptual framework" },
+      { pathway: "doctoral", heading: "Research problem and contribution" },
+      { pathway: "paper", heading: "Background" },
+    ];
+    for (const { pathway, heading } of templates) {
+      for (const mode of ["proposal", "completed"]) {
+        await pathways.test(`${pathway} ${mode}`, async () => {
+          const projectId = await createResearchProject(site, `Mapped manuscript ${pathway} ${mode}`, { pathway, mode });
+          const api = `/api/projects/${projectId}`;
+          const history = `${api}/revisions`;
+          const initial = await request(`${history}?version=0`);
+          assert.equal(initial.status, 200, initial.html);
+          const { document, version } = JSON.parse(initial.html).revision;
+          const headings = document.content.filter(({ type }) => type === "sectionHeading");
+          assert.ok(headings.some(({ attrs }) => attrs.title === heading));
+          assert.ok(headings.some(({ attrs }) => attrs.id === (mode === "proposal" ? "analysis-plan" : "results")));
+          const literature = document.content.findIndex(({ type, attrs }) => type === "sectionHeading" && attrs.id === "literature");
+          assert.ok(literature >= 0 && document.content[literature + 1].type === "paragraph");
+          const savedSource = await request(api, save);
+          assert.equal(savedSource.status, 200, savedSource.html);
+          const { source: cited } = JSON.parse(savedSource.html);
+          assert.equal(cited.verification, "verified");
+          document.content[literature + 1].content = [{ type: "text", text: draftText + " " },
+            { type: "citation", attrs: { sourceId: cited.id } }];
+          const saved = await request(api, { document, version, operationId: randomUUID(), origin: "autosave" }, "PATCH");
+          assert.equal(saved.status, 200, saved.html);
+          const citedVersion = JSON.parse(saved.html).version;
+
+          const archive = await request(`${api}/imports`, original, "POST", {
+            "Content-Type": "application/octet-stream", "x-penpal-file-name": "interview-notes.docx",
+          });
+          assert.equal(archive.status, 201, archive.html);
+          const { manuscript } = JSON.parse(archive.html);
+          assert.equal(manuscript.state, "ready");
+          assert.deepEqual(manuscript.sections.map(({ heading }) => heading), ["Interview notes", "Unrelated notes"]);
+          const importPath = `${api}/imports/${manuscript.id}`;
+          const originalPath = `${importPath}?download=1`;
+          protectedDownloads.push(originalPath);
+          const mapping = { version: citedVersion, operationId: randomUUID(),
+            mapping: [{ kind: "section", id: "literature" }, { kind: "skip" }] };
+          const applied = await request(importPath, mapping);
+          assert.equal(applied.status, 200, applied.html);
+          const { revision: imported } = JSON.parse(applied.html);
+          assert.equal(imported.import_id, manuscript.id);
+          assert.equal(imported.version, citedVersion + 1);
+          assert.deepEqual(imported.document.content[literature + 1].content, document.content[literature + 1].content);
+          assert.equal(imported.document.content[literature + 2].content[0].text, mappedText);
+          assert.doesNotMatch(JSON.stringify(imported.document), /Unselected note/);
+
+          const retry = await request(importPath, mapping);
+          assert.equal(retry.status, 200, retry.html);
+          assert.equal(JSON.parse(retry.html).revision.version, imported.version);
+          const stale = await request(importPath, { ...mapping, operationId: randomUUID() });
+          assert.equal(stale.status, 409, stale.html);
+
+          const restored = await request(history, { version: imported.version, restoreVersion: citedVersion, operationId: randomUUID() });
+          assert.equal(restored.status, 200, restored.html);
+          assert.doesNotMatch(JSON.stringify(JSON.parse(restored.html).revision.document), /imported notes/);
+          const prior = await request(`${history}?version=${imported.version}`);
+          assert.equal(prior.status, 200, prior.html);
+          assert.deepEqual(JSON.parse(prior.html).revision, imported);
+          const retained = await request(originalPath);
+          assert.equal(retained.status, 200, retained.html);
+          assert.deepEqual(retained.bytes, original);
+
+          const previewPath = `${api}/export?version=${imported.version}`;
+          const preview = await request(previewPath);
+          assert.equal(preview.status, 200, preview.html);
+          const { fingerprint, referenceCount } = JSON.parse(preview.html);
+          assert.equal(referenceCount, 1);
+          const exported = await request(`${previewPath}&format=docx&preview=${fingerprint}`);
+          assert.equal(exported.status, 200);
+          assert.equal(exported.headers.get("x-penpal-revision"), String(imported.version + 1));
+          const xml = Buffer.from(unzipSync(exported.bytes)["word/document.xml"]).toString("utf8");
+          for (const expected of [draftText, mappedText, "(Example, 2024)", doi, 'w:anchor="PenPalRef1"']) {
+            assert.ok(xml.includes(expected), `Word export includes ${expected}`);
+          }
+          assert.ok(!xml.includes(skippedText));
+        });
+      }
+    }
+  });
+
   const ownedTables = [
     ["research_projects", `id=eq.${id}`], ["research_sources", `id=eq.${source.id}`],
     ["research_project_revisions", `project_id=eq.${id}&version=eq.${version + 1}`],
@@ -737,6 +1168,123 @@ test("preview email codes open the workspace and authenticate citation and datas
   assert.equal((await request(analysis.analysisPath, analysis.settings)).status, 404);
   assert.equal((await request(`${methodsPath}?version=${confirmedPlan.version}`)).status, 404);
   assert.equal((await request(claimsApi)).status, 404);
+  assert.equal((await request(writingApi, writingPreview)).status, 404);
+  assert.equal((await request(writingApi)).status, 404);
+
+  const otherId = await createResearchProject(site, "Independent survivor project");
+  const otherApi = "/api/projects/" + otherId;
+  const otherDownloads = [];
+  await t.test("the second researcher can recover a Crossref result, cite it, analyse data and export the reviewed draft", async () => {
+    const fallback = await discover(randomUUID(), { ...search, query: fallbackQuery }, otherApi);
+    assert.deepEqual(fallback.coverage, { openalex: "unavailable", crossref: "searched" });
+    const [result] = fallback.results;
+    assert.equal(result.provider, "crossref");
+    assert.equal(result.doi, doi);
+    const lookup = { action: "save-doi", doi: result.doi };
+    const pending = await request(otherApi, lookup);
+    assert.equal(pending.status, 200, pending.html);
+    const { source: partial } = JSON.parse(pending.html);
+    assert.equal(partial.verification, "unavailable");
+    assert.equal(partial.reference, null);
+    assert.notEqual(partial.id, source.id, "The same DOI has a separate library entry per project");
+
+    const initial = await request(otherApi + "/revisions?version=0");
+    assert.equal(initial.status, 200, initial.html);
+    const { document, version } = JSON.parse(initial.html).revision;
+    const note = "Independent flood study notes";
+    const item = document.content.find(({ type }) => type === "paragraph");
+    item.attrs = { listKind: "number" };
+    item.content = [
+      { type: "text", text: note + " " }, { type: "citation", attrs: { sourceId: partial.id } },
+    ];
+    const write = () => request(otherApi, { document, version, operationId: randomUUID(), origin: "autosave" }, "PATCH");
+    const blocked = await write();
+    assert.equal(blocked.status, 422, blocked.html);
+    assert.match(blocked.html, /verified or user-supplied source/);
+    const verified = await request(otherApi, lookup);
+    assert.equal(verified.status, 200, verified.html);
+    const { source: recovered } = JSON.parse(verified.html);
+    assert.equal(recovered.verification, "verified");
+    assert.equal(recovered.id, partial.id);
+    assert.equal(recovered.reference.DOI, doi);
+    assert.equal(JSON.parse((await request(otherApi, save)).html).source.id, partial.id);
+    const written = await write();
+    assert.equal(written.status, 200, written.html);
+    const revision = JSON.parse(written.html).version;
+    const savedDraft = await request(otherApi + "/revisions?version=" + revision);
+    assert.equal(savedDraft.status, 200);
+    assert.deepEqual(JSON.parse(savedDraft.html).revision.document, document);
+
+    const csv = Buffer.from("Measurement,Notes\n4,red\n6,green\n8,blue\n");
+    const settings = await request(otherApi + "/datasets");
+    assert.equal(settings.status, 200);
+    assert.deepEqual(JSON.parse(settings.html).configured, { imports: true, analysis: true });
+    const upload = await request(otherApi + "/datasets", csv, "POST", {
+      "Content-Type": "application/octet-stream", "x-penpal-file-name": "measurements.csv",
+    });
+    assert.equal(upload.status, 201, upload.html);
+    const { dataset } = JSON.parse(upload.html);
+    const run = await verifyAnalysisRun(site, otherApi, dataset, csv, {
+      parameters: { procedure: "descriptive", variables: [1] },
+      columns: [{ id: 1, name: "Measurement", type: "number" }],
+      rows: [[4], [6], [8]],
+      verifyMetrics: (metrics) => assert.equal(metrics.mean, 6),
+    });
+    otherDownloads.push(run.runPath + "&download=package");
+    const review = await request(otherApi + "/review");
+    assert.equal(review.status, 200, review.html);
+    assert.equal(JSON.parse(review.html).report.version, revision);
+    const path = otherApi + "/export?version=" + revision;
+    const preview = await request(path);
+    assert.equal(preview.status, 200, preview.html);
+    const { referenceCount, fingerprint } = JSON.parse(preview.html);
+    assert.equal(referenceCount, 1);
+    for (const format of ["docx", "pdf"]) {
+      const download = path + "&format=" + format + "&preview=" + fingerprint;
+      const response = await request(download);
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("x-penpal-revision"), String(revision + 1));
+      const contents = format === "docx"
+        ? Buffer.from(unzipSync(response.bytes)["word/document.xml"]).toString()
+        : (await extractText(new Uint8Array(response.bytes), { mergePages: true })).text.replace(/\s+/g, " ");
+      if (format === "docx") assert.match(contents, /<w:numPr>/);
+      else assert.match(contents, /1\.\s*Independent flood study notes/);
+      for (const phrase of [note, doi, "(Example, 2024)"]) assert.ok(contents.includes(phrase), format + " includes " + phrase);
+      otherDownloads.push(download);
+    }
+    const resumed = await request("/app/projects/" + otherId + "?view=write");
+    assert.equal(resumed.status, 200);
+    assert.ok(resumed.html.includes(note) && resumed.html.includes(doi));
+    assert.ok(!resumed.html.includes(claimText));
+
+    // The researcher can compare a linked table, but a reference to the first
+    // researcher's run must behave exactly like an unavailable run.
+    const amended = structuredClone(document);
+    amended.content.push(
+      { type: "manuscriptTable", attrs: { firstRowHeader: true, caption: "Descriptive statistics · Run " + run.runId,
+        rows: [["Statistic", "Value"], ["Mean", "999"]] } },
+      { type: "paragraph", content: [{ type: "text", text: "Analysis run " + run.runId + " · Descriptive statistics · Original dataset settings" }] },
+      { type: "paragraph", content: [{ type: "text", text: "Analysis run " + analysis.runId + " · Descriptive statistics · Original dataset settings" }] },
+    );
+    const change = await request(otherApi, { document: amended, version: revision, operationId: randomUUID(), origin: "autosave" }, "PATCH");
+    assert.equal(change.status, 200, change.html);
+    const check = await request(otherApi + "/review");
+    assert.equal(check.status, 200, check.html);
+    const results = JSON.parse(check.html).report.findings.filter(item => item.reportedResult && item.severity === "critical");
+    assert.deepEqual(results.map(item => [item.reportedResult.ordinal, item.title]), [
+      [1, "Reported table differs from the saved run"], [2, "Reported result cannot be verified"],
+    ]);
+    const changedPath = otherApi + "/export?version=" + JSON.parse(change.html).version;
+    const updated = JSON.parse((await request(changedPath)).html);
+    assert.equal(updated.readiness.eligible, false);
+    const reportPath = changedPath + "&format=readiness&preview=" + updated.fingerprint;
+    assert.equal((await request(reportPath + "&ready=1")).status, 422);
+    const draftReport = await request(reportPath);
+    assert.equal(draftReport.status, 200);
+    assert.match(draftReport.html, /Reported table differs from the saved run/);
+    assert.match(draftReport.html, /Reported result cannot be verified/);
+    otherDownloads.push(run.runPath + "&download=selected", reportPath);
+  });
 
   await t.test("25 concurrent accounts can read and finish literature searches", async (perf) => {
     await measureResearchPerformance(perf, async (number) => {
@@ -748,6 +1296,9 @@ test("preview email codes open the workspace and authenticate citation and datas
 
   await t.test("the original researcher can resume the cited manuscript, methods and saved analysis", async () => {
     await signIn(email, "Your PenPal sign-in code");
+    for (const path of [otherApi + "/review", otherApi + "/discovery", ...otherDownloads]) {
+      assert.equal((await request(path)).status, 404, "The first researcher cannot access the second project");
+    }
     const reopened = await request(`${projectPath}?view=write`);
     assert.equal(reopened.status, 200);
     assert.ok(reopened.html.includes("Cited references") && reopened.html.includes("Example, A."));
@@ -768,10 +1319,45 @@ test("preview email codes open the workspace and authenticate citation and datas
     assert.deepEqual(JSON.parse(Buffer.from(unzipSync(packageResponse.bytes)["job.json"])).rows, [[1], [2], [3]]);
   });
 
+  await t.test("a published DOI upgrades the existing source and keeps its DOI in the saved bibliography", async () => {
+    const aliasProject = await createResearchProject(site, "Published DOI project");
+    const path = `/api/projects/${aliasProject}`;
+    const input = { action: "save-doi", doi: publishedDoi };
+    const initial = await request(path, input);
+    assert.equal(initial.status, 200, initial.html);
+    const initialSource = JSON.parse(initial.html).source;
+    assert.equal(initialSource.verification, "conflict");
+    assert.equal(initialSource.workId, null);
+
+    markCopyPublished();
+    const response = await request(path, input);
+    assert.equal(response.status, 200, response.html);
+    const published = JSON.parse(response.html).source;
+    assert.equal(published.id, initialSource.id);
+    assert.equal(published.verification, "verified");
+    assert.equal(published.reference.DOI, publishedDoi);
+    assert.equal(published.workId, workId);
+    const repeated = await request(path, input);
+    assert.equal(JSON.parse(repeated.html).source.id, published.id);
+
+    const alternate = await request(projectApi, input);
+    assert.equal(alternate.status, 409, alternate.html);
+    const stored = await select("research_projects", `id=eq.${aliasProject}&select=draft,draft_version`);
+    const [{ draft: document, draft_version: version }] = await stored.json();
+    document.content.find(({ type }) => type === "paragraph").content = [
+      { type: "citation", attrs: { sourceId: published.id } },
+    ];
+    const committed = await request(path, { document, version, operationId: randomUUID(), origin: "autosave" }, "PATCH");
+    assert.equal(committed.status, 200, committed.html);
+    const reopened = await request(`/app/projects/${aliasProject}?view=write`);
+    assert.equal(reopened.status, 200, reopened.html);
+    assert.ok(reopened.html.includes(publishedDoi), "The bibliography retains the DOI that the researcher entered");
+  });
+
   await t.test("private exports and deletion receipts remain scoped through an interrupted account removal", async () => {
     const other = site.newClient();
     await signIn("another-researcher@penpal.example.test", "Your PenPal sign-in code", other);
-    const otherId = await createResearchProject(other, "Independent survivor project");
+    assert.equal((await other.request(otherApi + "/review")).status, 200);
     const secondSession = site.newClient();
     await delay(1100);
     await signIn(email, "Your PenPal sign-in code", secondSession);

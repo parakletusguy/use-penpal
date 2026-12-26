@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Download, Upload } from "lucide-react";
 import { ManuscriptTableContent } from "@/components/manuscript-table";
 import { Modal } from "@/components/primitives";
+import { listCounter } from "@/lib/list-marker";
 import { requestJson } from "@/lib/api-client";
 import { guessImportMapping, importedBlocks, manuscriptMaxBytes,
   type ImportTarget, type ManuscriptImport, type ManuscriptImportSummary } from "@/lib/manuscript-import";
@@ -138,14 +139,19 @@ export function ManuscriptImportDialog({ projectId, version, outline, canApply, 
         <ol className="import-sections">{manuscript.sections.map((section, index) => {
           const target = mapping[index];
           const tables = section.tables?.length ?? 0;
+          const marker = listCounter();
           return <li key={index} className="panel import-section">
             <div>
               <h4>{section.heading}</h4>
               <details><summary>{section.paragraphs.length} {section.paragraphs.length === 1 ? "paragraph" : "paragraphs"}
                 {tables ? ` · ${tables} ${tables === 1 ? "table" : "tables"}` : ""}</summary>
-                {importedBlocks(section).map((block, position) => block.type === "manuscriptTable"
-                  ? <ManuscriptTableContent table={block.attrs} key={position} />
-                  : block.type === "paragraph" && <p key={position}>{block.content?.map((node) => node.type === "text" ? node.text : "\n").join("")}</p>)}
+                {importedBlocks(section).map((block, position) => {
+                  const item = marker(block.type === "paragraph" ? block.attrs?.listKind : undefined);
+                  if (block.type === "manuscriptTable") return <ManuscriptTableContent table={block.attrs} key={position} />;
+                  return block.type === "paragraph" && <p key={position}>
+                    {item && item.label + " "}{block.content?.map(node => node.type === "text" ? node.text : "\n").join("")}
+                  </p>;
+                })}
               </details>
             </div>
             <div className="form-stack">

@@ -1,0 +1,113 @@
+import Link from "next/link";
+import { AnalysisDownloads } from "@/components/analysis-downloads";
+import { readManuscriptRuns, type AnalysisScope } from "@/lib/analysis-run-store";
+import { prepareResults, type ResultsPreview } from "@/lib/analysis-writing";
+import { compareResults, manuscriptRuns, resultsPage, type ResultsLocation } from "@/lib/results-trace";
+import { projectPath, type Draft } from "@/lib/workflow";
+
+function Comparison({ place, preview, projectId }: {
+  place: ResultsLocation; preview: ResultsPreview; projectId: string;
+}) {
+  const comparison = compareResults(place, preview);
+  if (!comparison) return <p className="notice warning">This run does not match the selected reference.</p>;
+  const { changes, warnings } = comparison;
+  const download = "/api/projects/" + projectId + "/datasets/" + preview.datasetId + "/analysis?run=" + preview.id + "&download=";
+  return <>
+    {!!warnings.length && <ul className="notice warning">
+      {warnings.map(warning => <li key={warning}>{warning}</li>)}
+    </ul>}
+    {comparison.labels && <table>
+      <caption>Changed labels in the summary</caption>
+      <thead><tr><th scope="col">Position in text</th><th scope="col">Draft</th><th scope="col">Saved run</th></tr></thead>
+      <tbody>{comparison.labels.map(({ position, draft, saved }) => <tr key={position}>
+        <th scope="row">Label {position}</th>
+        <td>{draft}</td><td>{saved}</td>
+      </tr>)}</tbody>
+    </table>}
+    {comparison.numbers && <table>
+      <caption>Changed numbers in the summary</caption>
+      <thead><tr><th scope="col">Position in text</th><th scope="col">Draft</th><th scope="col">Saved run</th></tr></thead>
+      <tbody>{comparison.numbers.map(({ position, draft, saved }) => <tr key={position}>
+        <th scope="row">Number {position}</th>
+        <td>{draft}</td><td>{saved}</td>
+      </tr>)}</tbody>
+    </table>}
+    {changes.length > 0 ? <>
+      <p className="notice warning">{changes.length} {changes.length === 1 ? "cell differs" : "cells differ"} from the recorded table.</p>
+      <table><caption>Changed cells</caption>
+        <thead><tr><th scope="col">Location</th><th scope="col">Draft</th><th scope="col">Saved run</th></tr></thead>
+        <tbody>{changes.map(({ row, column, draft, saved }) => <tr key={row + "-" + column}>
+          <th scope="row">Row {row}, column {column}</th>
+          {[draft, saved].map((value, i) => <td key={i}>{value === undefined ? <em>Missing</em> : value || <em>Blank</em>}</td>)}
+        </tr>)}</tbody>
+      </table>
+    </> : place.table && preview.table && <p>All linked table cells match the saved run.</p>}
+    {!warnings.length && <p>The summary and run reference match the saved output.</p>}
+    <div className="trace-pair">
+      <div><strong>Preceding text</strong><p>{place.preceding || "No adjacent paragraph"}</p></div>
+      <div><strong>Saved summary</strong><p>{preview.summary}</p></div>
+    </div>
+    {preview.warnings.map((warning, index) => <p className="notice warning" key={index}>{warning}</p>)}
+    <details>
+      <summary>Run details and downloads</summary>
+      <p>{preview.source}</p>
+      {preview.assumptions.map((line, index) => <p key={index}>{line}</p>)}
+      {preview.table && <table><caption>Saved statistics</caption>
+        <thead><tr>{preview.table.rows[0].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
+        <tbody>{preview.table.rows.slice(1).map(([label, value], index) =>
+          <tr key={index}><th scope="row">{label}</th><td>{value}</td></tr>)}</tbody>
+      </table>}
+      <a className="inline-link" href={download + "manifest"}>Download manifest</a>
+      <AnalysisDownloads base={download} compact />
+    </details>
+  </>;
+}
+
+export async function ResultsReview({ document, projectId, version, session, requestedPage }: {
+  document: Draft; projectId: string; version: number; session: AnalysisScope["session"]; requestedPage?: string;
+}) {
+  const places = manuscriptRuns(document);
+  const { items, ids, start, pages, page } = resultsPage(places, requestedPage);
+  const runs = await readManuscriptRuns({ session, projectId }, ids).catch(() => null);
+  const saved = new Map<string, ResultsPreview>();
+  for (const run of runs ?? []) {
+    const preview = prepareResults(run, run.dataset_id);
+    if (preview) saved.set(run.id, preview);
+  }
+  const url = projectPath(projectId, "review") + "&tab=results&resultPage=";
+  return <>
+    <header className="page-heading">
+      <h1>Check reported results</h1>
+      <p>Revision {version + 1} · {places.length} linked {places.length === 1 ? "result" : "results"}</p>
+      <p>Compare saved run references, nearby text and linked tables. Check any unlinked numbers and your interpretation separately.</p>
+    </header>
+    {!places.length && <section className="panel detail-panel result-trace">
+      <h2>No run references found</h2>
+      <p>Open a completed analysis in Data. Choose Review for manuscript, or copy the run reference into its own paragraph after your results. Save your draft and return here.</p>
+      <div className="trace-actions"><Link className="button primary" href={projectPath(projectId, "data")}>Open Data</Link></div>
+    </section>}
+    {!runs && <p role="alert" className="notice warning">The saved runs could not be loaded. <a href={url + page}>Try again</a></p>}
+    {items.map((place, index) => {
+      const preview = saved.get(place.reference.id);
+      const target = projectPath(projectId, "write") + (place.paragraph
+        ? "&paragraph=" + place.paragraph + "&reviewVersion=" + version : "&section=" + place.section);
+      return <section className="panel detail-panel result-trace" id={"reported-result-" + (start + index + 1)} key={start + index}>
+        <h2>{start + index + 1}. {place.title} · {place.paragraph ? "Paragraph " + place.paragraph : "Table"}</h2>
+        <p>{place.reference.text}</p>
+        {preview ? <Comparison place={place} preview={preview} projectId={projectId} />
+          : runs && <p className="notice warning">No matching completed run is available in this project. Check the original reference in Data.</p>}
+        <div className="trace-actions">
+          <Link className="inline-link" prefetch={false} href={target}>
+            {place.paragraph ? "Open paragraph " + place.paragraph : "Open section"}
+          </Link>
+          {!preview && <Link className="inline-link" href={projectPath(projectId, "data")}>Open Data</Link>}
+        </div>
+      </section>;
+    })}
+    {pages > 1 && <nav className="review-nav" aria-label="Reported results pages">
+      {page > 1 && <Link className="button secondary" href={url + (page - 1)}>Previous</Link>}
+      <span>Page {page} of {pages}</span>
+      {page < pages && <Link className="button secondary" href={url + (page + 1)}>Next</Link>}
+    </nav>}
+  </>;
+}

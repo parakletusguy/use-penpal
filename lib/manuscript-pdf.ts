@@ -145,7 +145,7 @@ export async function renderManuscriptPdf(manuscript: ManuscriptExport) {
     for (const [name, { bytes }] of fonts()) doc.registerFont(name, bytes);
     for (const block of manuscript.blocks) {
       doc.x = pageMargin;
-      const width = doc.page.width - 2 * pageMargin;
+      let width = doc.page.width - 2 * pageMargin;
       if (block.kind === "table") {
         renderTable(doc, block);
         continue;
@@ -158,11 +158,26 @@ export async function renderManuscriptPdf(manuscript: ManuscriptExport) {
         const lines = doc.heightOfString(runs.map((run) => pdfText(run.text, "Bold")).join(""), { width, lineGap: 3 });
         if (doc.y > pageMargin && doc.y + lines + 30 > doc.page.height - pageMargin) doc.addPage();
       }
+      if (block.list) {
+        const indent = 36;
+        doc.font("Regular").fontSize(size).fillColor("#202824");
+        if (doc.y + doc.currentLineHeight(true) + 4 > doc.page.height - pageMargin) doc.addPage();
+        const top = doc.y;
+        const marker = pdfText(block.list.label, "Regular");
+        doc.text(marker, pageMargin + indent - 7 - doc.widthOfString(marker), top, { lineBreak: false });
+        doc.x = pageMargin + indent;
+        doc.y = top + (runs.length ? 0 : doc.currentLineHeight(true));
+        width -= indent;
+      }
       if (block.bookmark) doc.addNamedDestination(block.bookmark);
       runs.forEach((run, index) => {
         const name = fontFor(run, heading);
         doc.font(name).fontSize(size).fillColor(run.reference ? "#184C48" : "#202824");
-        doc.text(pdfText(run.text, name), { width, lineGap: 3, goTo: run.reference ?? "", continued: index < runs.length - 1 });
+        // PDFKit inherits an undefined target across continued runs and treats "" as a link.
+        // Its runtime accepts null to clear the previous citation, but the typings omit it.
+        doc.text(pdfText(run.text, name), {
+          width, lineGap: 3, goTo: run.reference ?? null, continued: index < runs.length - 1,
+        } as PDFKit.Mixins.TextOptions);
       });
       doc.y += heading ? 9 : 6;
     }

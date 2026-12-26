@@ -15,10 +15,11 @@ test("provider usage is captured before result validation and rejected requests 
     estimates.push(estimate);
     return execute((usage) => settled.push(usage));
   };
-  const task = { name: "fixture", instructions: ["Return JSON"], input: { text: "Àjọṣepọ̀" }, schema: {}, maxTokens: 10 };
+  const task = { skill: "claim-check" as const, instructions: ["Return JSON"],
+    input: { claim: "Àjọṣepọ̀", evidence: "Sample", access: "excerpt", reasonLabels: {} }, schema: {} };
   const invoke = () => requestStructuredEvidence("test-key", new AbortController().signal, task, guard);
   t.mock.method(globalThis, "fetch", async (_url: Parameters<typeof fetch>[0], init?: RequestInit) => {
-    assert.equal(estimates.at(-1), modelEstimate(init?.body as string, 10));
+    assert.equal(estimates.at(-1), modelEstimate(init?.body as string, 400));
     return Response.json({ status: "incomplete", usage: { total_tokens: 72 } });
   });
   await assert.rejects(invoke, /Incomplete evidence/);
@@ -32,13 +33,13 @@ test("provider usage is captured before result validation and rejected requests 
   await assert.rejects(invoke, /unavailable/);
   assert.deepEqual(settled.at(-1), { outcome: "rejected", units: 0 });
   assert.deepEqual(warning.mock.calls[0].arguments, [{
-    event: "etta.model.provider_rejected", task: "fixture", model: "gpt-6.1-terra",
+    event: "etta.model.provider_rejected", task: "claim_support", model: "gpt-6.1-terra",
     httpStatus: 429, code: "insufficient_quota",
   }]);
   rejection = { error: { code: "unrecognized private text", message: "private provider message" } };
   await assert.rejects(invoke, /unavailable/);
   assert.deepEqual(warning.mock.calls[1].arguments, [{
-    event: "etta.model.provider_rejected", task: "fixture", model: "gpt-6.1-terra",
+    event: "etta.model.provider_rejected", task: "claim_support", model: "gpt-6.1-terra",
     httpStatus: 503, code: null,
   }]);
   assert.equal(settled.length, 2);

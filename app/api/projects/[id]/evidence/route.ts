@@ -1,3 +1,4 @@
+import { withEttaRequest } from "@/lib/etta-run";
 import { NextResponse } from "next/server";
 import { findEvidence, searchEvidenceByMeaning } from "@/lib/evidence";
 import { synthesiseEvidence } from "@/lib/evidence-synthesis";
@@ -12,7 +13,9 @@ export const maxDuration = 25;
 const headers = { "Cache-Control": "private, no-store" };
 const fail = (error: string, status: number) => NextResponse.json({ error }, { status, headers });
 
-export async function POST(request: Request, context: Context) {
+export const POST = withEttaRequest(["synthesis", "evidence-search"], handlePost);
+
+async function handlePost(request: Request, context: Context) {
   if (request.headers.get("sec-fetch-site") === "cross-site") return fail("This request must come from PenPal.", 403);
   if (request.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() !== "application/json") {
     return fail("Send this request as JSON.", 415);

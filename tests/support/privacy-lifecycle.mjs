@@ -62,6 +62,8 @@ export async function verifyPrivacyLifecycle({
   assert.ok(record.claimAssessments.some((item) => item.status === "supported"));
   assert.ok(record.analysisRuns.some((run) => run.id === analysis.runId && run.result.metrics.mean === 2));
   assert.ok(record.methodsRevisions.length && record.draftRevisions.length);
+  assert.equal(record.profileRevisions.find(row => row.version === 0).profile.institution, "Synthetic College");
+  assert.equal(record.profileRevisions.find(row => row.version === 1).profile.targetDate, "2027-03-15");
   const csv = data.originalFiles.find((entry) => entry.id === analysis.datasetId);
   assert.deepEqual(Buffer.from(files[csv.path]), Buffer.from(datasetCsv));
   const feedback = { action: "feedback", operationId: randomUUID(), message: "Disposable privacy test" };
@@ -97,7 +99,8 @@ export async function verifyPrivacyLifecycle({
   assert.deepEqual(after.account.privacy.feedback.map(({ message }) => message), [feedback.message]);
   assert.deepEqual(after.account.privacy.projectDeletionRequests.map((item) => item.project_id), [id]);
 
-  const send = { action: "send-code" };
+  const send = { action: "send-code", expectedOwnerId: before.account.id };
+  assert.equal((await other.request(remove, send)).status, 409);
   assert.equal((await anonymous.request(remove, send)).status, 401);
   await delay(1100);
   const sent = await request(remove, send);
@@ -107,7 +110,9 @@ export async function verifyPrivacyLifecycle({
   const code = message.match(/>(\d{6})<\/span>/)?.[1];
   assert.ok(code, "The disposable inbox received a fresh confirmation code");
   const receipt = randomBytes(32).toString("hex");
-  const confirm = { action: "confirm", code, receipt, confirmation: "DELETE" };
+  const confirm = { action: "confirm", code, receipt, confirmation: "DELETE", expectedOwnerId: before.account.id };
+  assert.equal((await other.request(remove, confirm)).status, 409);
+  assert.equal((await request(remove, { ...confirm, expectedOwnerId: undefined })).status, 400);
   const wrongCode = code === "999999" ? "111111" : "999999";
   assert.equal((await request(remove, { ...confirm, confirmation: "" })).status, 400);
   assert.equal((await request(remove, { ...confirm, code: wrongCode })).status, 400);

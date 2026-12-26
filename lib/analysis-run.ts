@@ -3,7 +3,7 @@ import { analysisParameters, type AnalysisParameters } from "./analysis-job.ts";
 
 export const procedureLabels: Record<AnalysisParameters["procedure"], string> = {
   descriptive: "Descriptive statistics", frequency: "Frequencies", "chi-square": "Chi-square test of independence",
-  welch: "Welch t-test", "paired-t": "Paired t-test", "one-sample-t": "One-sample t-test",
+  anova: "One-way Welch ANOVA", welch: "Welch t-test", "paired-t": "Paired t-test", "one-sample-t": "One-sample t-test",
   pearson: "Pearson correlation", "linear-regression": "Simple linear regression",
 };
 export const analysisRunInput = z.strictObject({ id: z.uuid(), revision: z.number().int().nonnegative().max(2_000_000_000), parameters: analysisParameters });
@@ -35,12 +35,16 @@ const statistics = z.strictObject({
   }
 });
 
+const runtimeVersion = z.string().max(32).regex(/^\d+(?:[.\-]\d+)*$/);
 export const analysisWorkerResponse = z.strictObject({
   manifest: z.strictObject({ schemaVersion: z.literal(1), runnerVersion: z.string().max(32),
     dataset: z.strictObject({ id: z.uuid(), revision: z.number().int().nonnegative(), sha256: certificate, parserVersion: z.number().int().positive() }),
     parameters: z.record(z.string(), z.unknown()), columns: z.array(z.strictObject({ id: z.number().int().positive(), name: label,
       type: z.enum(["text", "number", "boolean", "date"]) })).min(1).max(2),
-    packages: z.strictObject({ python: z.string().max(32), numpy: z.string().max(32), scipy: z.string().max(32) }),
+    packages: z.union([
+      z.strictObject({ python: z.string().max(32), numpy: z.string().max(32), scipy: z.string().max(32) }),
+      z.strictObject({ r: runtimeVersion, jmv: runtimeVersion, jmvcore: runtimeVersion, digest: runtimeVersion, jsonlite: runtimeVersion }),
+    ]),
     seed: z.null(), inputSha256: certificate, runnerSha256: certificate, resultSha256: certificate }),
   result: statistics,
 });

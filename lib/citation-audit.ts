@@ -38,35 +38,21 @@ export function citationCounts(document: Draft) {
 const words = (value: string) => value.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase()
   .replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
-export function auditCitations(draft: Draft, sources: AuditSource[], checked: DoiCheck[] = []): AuditIssue[] {
-  const byId = new Map(sources.map((source) => [source.id, source]));
-  const checkedById = new Map(checked.map((check) => [check.source_id, check]));
-  const used = new Set<string>();
-  const issues: AuditIssue[] = [];
-  for (const [paragraph, block] of draftParagraphs(draft).entries()) {
+function* citationOccurrences(draft: Draft) {
+  let section: string | null = null;
+  let paragraph = -1;
+  for (const block of draft.content) {
+    if (block.type === "sectionHeading") section = block.attrs.title;
+    if (block.type !== "paragraph") continue;
+    paragraph++;
     let offset = 0;
     let ordinal = 0;
     let previousCitation: string | null = null;
     for (const node of block.content ?? []) {
       if (node.type === "citation") {
         const sourceId = node.attrs.sourceId;
-        const source = byId.get(sourceId);
         const location = { paragraph, offset, ordinal: ++ordinal };
-        const key = paragraph + ":" + offset;
-        used.add(sourceId);
-        if (!source) issues.push({
-          key, kind: "orphan", title: "Source missing", detail: "This citation no longer points to a source saved in this project.",
-          fix: "Remove the citation or replace it with a saved reference.", severity: "needs-source", source: null, location,
-        });
-        else if (!canCiteSource(source.verification, source.provider) || (source.verification === "verified" && !source.reference)) {
-          issues.push({
-            key, kind: "unverified", title: "Reference needs verification", detail: "The saved source can’t currently format this citation.",
-            fix: "Review the source or replace the citation.", severity: "needs-source", source, location,
-          });
-        } else if (sourceId === previousCitation) issues.push({
-          key, kind: "duplicate-citation", title: "Repeated citation", detail: "The same source is cited twice together.",
-          fix: "Keep the citation that belongs with the claim and remove the repeat.", severity: "review", source, location,
-        });
+        yield { sourceId, section, location, repeated: sourceId === previousCitation };
         previousCitation = sourceId;
         offset++;
       } else {
@@ -74,6 +60,61 @@ export function auditCitations(draft: Draft, sources: AuditSource[], checked: Do
         offset += node.type === "text" ? node.text.length : 1;
       }
     }
+  }
+}
+
+type CitationUse = {
+  source: AuditSource | null;
+  locations: { section: string | null; location: CitationLocation }[];
+};
+
+export function citationUseIndex(draft: Draft, sources: AuditSource[]) {
+  const byId = new Map(sources.map((source) => [source.id, source]));
+  const index = new Map<string, CitationUse>();
+  for (const { sourceId, section, location } of citationOccurrences(draft)) {
+    const entry: CitationUse = index.get(sourceId) ?? { source: byId.get(sourceId) ?? null, locations: [] };
+    entry.locations.push({ section, location });
+    index.set(sourceId, entry);
+  }
+  return index;
+}
+
+export function matchesCitedSource(source: AuditSource | null, query: string) {
+  if (!query.trim()) return true;
+  if (!source) return false;
+  const search = query.trim().replace(/^https?:\/\/(?:dx\.)?doi\.org\/|^doi:\s*/i, "").toLowerCase();
+  const reference = source.reference;
+  const identifiers = [source.doi, reference?.DOI];
+  if (search && identifiers.some((doi) => doi?.toLowerCase().includes(search))) return true;
+  if (search.startsWith("10.")) return false;
+  const authors = reference?.author?.flatMap(({ given, family, literal }) => [given, family, literal]) ?? [];
+  const fields = [source.title, ...source.authors, source.year, reference?.title, ...authors];
+  const terms = words(search);
+  return Boolean(terms) && words(fields.join(" ")).includes(terms);
+}
+
+export function auditCitations(draft: Draft, sources: AuditSource[], checked: DoiCheck[] = []): AuditIssue[] {
+  const byId = new Map(sources.map((source) => [source.id, source]));
+  const checkedById = new Map(checked.map((check) => [check.source_id, check]));
+  const used = new Set<string>();
+  const issues: AuditIssue[] = [];
+  for (const { sourceId, location, repeated } of citationOccurrences(draft)) {
+    const source = byId.get(sourceId);
+    const key = location.paragraph + ":" + location.offset;
+    used.add(sourceId);
+    if (!source) issues.push({
+      key, kind: "orphan", title: "Source missing", detail: "This citation no longer points to a source saved in this project.",
+      fix: "Remove the citation or replace it with a saved reference.", severity: "needs-source", source: null, location,
+    });
+    else if (!canCiteSource(source.verification, source.provider) || (source.verification === "verified" && !source.reference)) {
+      issues.push({
+        key, kind: "unverified", title: "Reference needs verification", detail: "The saved source can’t currently format this citation.",
+        fix: "Review the source or replace the citation.", severity: "needs-source", source, location,
+      });
+    } else if (repeated) issues.push({
+      key, kind: "duplicate-citation", title: "Repeated citation", detail: "The same source is cited twice together.",
+      fix: "Keep the citation that belongs with the claim and remove the repeat.", severity: "review", source, location,
+    });
   }
 
   const duplicates = new Map<string, AuditSource>();

@@ -32,6 +32,17 @@ test("legacy paragraphs and citation positions survive adding an outline", () =>
   assert.strictEqual(withPathwayOutline(document, "undergraduate", "proposal"), document);
 });
 
+test("an outline edit cannot retarget a missing section or turn a subsection into a chapter", () => {
+  const doc = startManuscript("masters", "completed");
+  const subsection = outlineOf(doc).find(h => h.level === 2);
+  assert.ok(subsection);
+  assert.strictEqual(reviseOutline(doc, { action: "rename", id: "removed", title: "Another heading" }), doc);
+  for (const parent of ["removed", subsection.id]) {
+    assert.strictEqual(reviseOutline(doc, { action: "add", id: "additional", parent, title: "Sampling" }), doc);
+  }
+  assert.notStrictEqual(reviseOutline(doc, { action: "add", id: "additional", title: "Sampling" }), doc);
+});
+
 test("moving and renaming a chapter preserves its draft blocks, citation IDs, and subsections", () => {
   const document = withPathwayOutline(legacy, "masters", "proposal");
   const moved = reviseOutline(document, { action: "move", id: "literature", direction: 1 });

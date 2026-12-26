@@ -1,8 +1,9 @@
+import { withEttaRequest } from "@/lib/etta-run";
 import { NextResponse } from "next/server";
 import { checkClaim, correctClaimReview, listClaimAssessments } from "@/lib/claim-assessments";
 import { claimRequest } from "@/lib/claims";
 import { findEvidence } from "@/lib/evidence";
-import { ownsProject } from "@/lib/repository";
+import { getSavedSource, ownsProject } from "@/lib/repository";
 import { ownsSource } from "@/lib/source-texts";
 import { getSession } from "@/lib/supabase";
 import { projectIdSchema } from "@/lib/workflow";
@@ -21,7 +22,13 @@ async function handle(request: Request, context: Context) {
     const session = await getSession();
     if (!session) return fail("Sign in again to continue.", 401);
     if (!await ownsProject(session, id)) return fail("Project not found.", 404);
-    if (request.method === "GET") return json({ assessments: await listClaimAssessments(session, id) });
+    if (request.method === "GET") {
+      const source = new URL(request.url).searchParams.get("abstract");
+      if (source === null) return json({ assessments: await listClaimAssessments(session, id) });
+      if (!projectIdSchema.safeParse(source).success) return fail("Source not found.", 404);
+      const record = await getSavedSource(session, id, source);
+      return record?.abstract?.trim() ? json({ abstract: record.abstract }) : fail("No saved abstract for this source.", 404);
+    }
     if (request.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() !== "application/json") return fail("Send this request as JSON.", 415);
     const body = await request.text();
     if (body.length > 4000) return fail("The claim request is too long.", 413);
@@ -36,7 +43,7 @@ async function handle(request: Request, context: Context) {
     }
     const result = action.action === "assess" ? await checkClaim(session, id, action, request.signal) : await correctClaimReview(session, id, action);
     if (result === "missing") return fail("The source or claim check could not be found.", 404);
-    if (result === "stale") return fail("A saved version changed. Reopen this claim check and try again.", 409);
+    if (result === "stale") return fail("A saved version changed. Save any edits, refresh the project, then select the claim again.", 409);
     if (result === "invalid") return fail("Select claim text from a saved paragraph that cites this source.", 422);
     if (result === "invalid-evidence") return fail("Choose available text from the cited source.", 422);
     if (result === "limited") return fail("Etta has reached the current request limit. Try again later.", 429);
@@ -48,4 +55,4 @@ async function handle(request: Request, context: Context) {
 }
 
 export const GET = handle;
-export const POST = handle;
+export const POST = withEttaRequest(["claim-check"], handle);

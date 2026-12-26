@@ -1,6 +1,7 @@
 import { recordHttpRejection, reportedModelTokens, withEstimatedUsage, type ModelUsageGuard } from "./model-budget.ts";
 
-export const embeddingModel = "text-embedding-3-small";
+import { embeddingModel, ettaPlans } from "./etta-policy.ts";
+export { embeddingModel };
 export const embeddingDimensions = 1536;
 
 function isVector(value: unknown): value is number[] {
@@ -9,12 +10,16 @@ function isVector(value: unknown): value is number[] {
     value.some((part) => Math.abs(part) >= 1e-20);
 }
 
-export async function requestEmbeddings(key: string, inputs: string[], signal: AbortSignal, guard?: ModelUsageGuard) {
+export async function requestEmbeddings(key: string, inputs: string[], signal: AbortSignal, guard: ModelUsageGuard) {
+  const plan = ettaPlans["evidence-search"];
+  if (!inputs.length || inputs.length > plan.maxInputs || inputs.some(text => !text.trim())) {
+    throw new Error("Invalid embedding inputs.");
+  }
   const body = JSON.stringify({ model: embeddingModel, input: inputs, dimensions: embeddingDimensions, encoding_format: "float" });
-  return withEstimatedUsage(guard, embeddingModel, body, 0, async (report) => {
+  return withEstimatedUsage(guard, "evidence-search", embeddingModel, body, plan.maxTokens, async (report) => {
     const response = await fetch("https://api.openai.com/v1/embeddings", {
       method: "POST", headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" }, body,
-      cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
+      cache: "no-store", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(plan.timeoutMs)]),
     });
     if (!response.ok) {
       recordHttpRejection(response.status, report);
@@ -22,7 +27,7 @@ export async function requestEmbeddings(key: string, inputs: string[], signal: A
     }
     const result: { model?: unknown; data?: unknown; usage?: { total_tokens?: unknown } } = await response.json();
     const tokens = reportedModelTokens(result.usage?.total_tokens);
-    if (tokens !== null) report({ outcome: "reported", units: tokens });
+    if (tokens !== null) report({ outcome: "reported", units: tokens }, result.usage);
     if (result.model !== embeddingModel || !Array.isArray(result.data) || result.data.length !== inputs.length) {
       throw new Error("Invalid embedding response.");
     }

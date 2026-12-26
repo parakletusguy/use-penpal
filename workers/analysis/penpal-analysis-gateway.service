@@ -1,0 +1,19 @@
+[Unit]
+Description=PenPal analysis gateway
+After=docker.service
+
+[Service]
+Type=simple
+User=penpal-analysis
+WorkingDirectory=/opt/penpal/current
+EnvironmentFile=/etc/penpal/analysis-gateway.env
+ExecStartPre=/usr/bin/docker image inspect --format={{.Id}} ${PENPAL_ANALYSIS_IMAGE}
+ExecStart=/usr/bin/python3 /opt/penpal/current/workers/analysis/gateway.py
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=10s
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

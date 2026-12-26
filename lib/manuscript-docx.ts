@@ -70,13 +70,28 @@ function tableXml(table: ExportTable, width: number) {
     + '<w:tblGrid>' + columns.map((column) => `<w:gridCol w:w="${column}"/>`).join("") + '</w:tblGrid>' + rows + '</w:tbl>';
 }
 
+function numberingXml(groups: Array<"bullet" | "number">) {
+  const definitions = ["bullet", "decimal"].map((format, id) =>
+    `<w:abstractNum w:abstractNumId="${id}"><w:multiLevelType w:val="singleLevel"/><w:lvl w:ilvl="0">`
+    + `<w:start w:val="1"/><w:numFmt w:val="${format}"/><w:lvlText w:val="${id ? "%1." : "•"}"/>`
+    + '<w:lvlJc w:val="left"/><w:pPr><w:tabs><w:tab w:val="num" w:pos="720"/></w:tabs>'
+    + '<w:ind w:left="720" w:hanging="540"/></w:pPr></w:lvl></w:abstractNum>').join("");
+  const instances = groups.map((kind, index) =>
+    `<w:num w:numId="${index + 1}"><w:abstractNumId w:val="${kind === "bullet" ? 0 : 1}"/>`
+    + '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride></w:num>').join("");
+  return declaration + `<w:numbering xmlns:w="${main}">${definitions}${instances}</w:numbering>`;
+}
+
 export function renderManuscriptDocx(manuscript: ManuscriptExport) {
+  const groups: Array<"bullet" | "number"> = [];
   const page = exportPageSizes[manuscript.pageSize];
   const body = manuscript.blocks.map((block, index) => {
     if (block.kind === "table") return tableXml(block, page.width - 2880);
+    if (block.list?.position === 1) groups.push(block.list.kind);
+    const list = block.list ? `<w:numPr><w:ilvl w:val="0"/><w:numId w:val="${groups.length}"/></w:numPr>` : "";
     const content = block.runs.map(runXml).join("");
     const marked = block.bookmark ? `<w:bookmarkStart w:id="${index + 1}" w:name="${escapeXml(block.bookmark)}"/>${content}<w:bookmarkEnd w:id="${index + 1}"/>` : content;
-    return `<w:p><w:pPr><w:pStyle w:val="${paragraphStyles[block.kind]}"/></w:pPr>${marked}</w:p>`;
+    return `<w:p><w:pPr><w:pStyle w:val="${paragraphStyles[block.kind]}"/>${list}</w:pPr>${marked}</w:p>`;
   }).join("");
   const document = declaration + `<w:document xmlns:w="${main}" xmlns:r="${relType}">
     <w:body>${body}<w:sectPr><w:footerReference w:type="default" r:id="rIdFooter"/>
@@ -89,6 +104,7 @@ export function renderManuscriptDocx(manuscript: ManuscriptExport) {
     <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
     <Default Extension="xml" ContentType="application/xml"/>
     <Override PartName="/word/document.xml" ContentType="${docxContentType}.main+xml"/>
+    ${groups.length ? `<Override PartName="/word/numbering.xml" ContentType="${contentType}.numbering+xml"/>` : ""}
     <Override PartName="/word/styles.xml" ContentType="${contentType}.styles+xml"/>
     <Override PartName="/word/footer1.xml" ContentType="${contentType}.footer+xml"/>
     <Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>
@@ -98,6 +114,7 @@ export function renderManuscriptDocx(manuscript: ManuscriptExport) {
     <Relationship Id="rIdProperties" Type="${rel}/metadata/core-properties" Target="docProps/core.xml"/>
   </Relationships>`;
   const documentRelations = declaration + `<Relationships xmlns="${rel}">
+    ${groups.length ? `<Relationship Id="rIdNumbering" Type="${relType}/numbering" Target="numbering.xml"/>` : ""}
     <Relationship Id="rIdStyles" Type="${relType}/styles" Target="styles.xml"/>
     <Relationship Id="rIdFooter" Type="${relType}/footer" Target="footer1.xml"/>
   </Relationships>`;
@@ -113,6 +130,7 @@ export function renderManuscriptDocx(manuscript: ManuscriptExport) {
     "word/document.xml": strToU8(document),
     "word/_rels/document.xml.rels": strToU8(documentRelations),
     "word/styles.xml": strToU8(styles),
+    ...(groups.length ? { "word/numbering.xml": strToU8(numberingXml(groups)) } : {}),
     "word/footer1.xml": strToU8(footer),
     "docProps/core.xml": strToU8(properties),
   }, { level: 6, mtime: new Date(1980, 0, 1) });

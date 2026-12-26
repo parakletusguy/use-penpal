@@ -10,7 +10,15 @@ import type { EvidencePassage } from "@/lib/workflow";
 
 type Session = NonNullable<Awaited<ReturnType<typeof getSession>>>;
 const table = "research_matrix_fields";
-const columns = "source_id,field,status,detail,text_id,passage_no,version";
+// The composite foreign keys tie both joins to the same source, project and owner.
+const columns = "source_id,field,status,detail,text_id,passage_no,version,passage:research_evidence_passages(attachment:research_source_texts(locator))";
+type MatrixRow = Omit<MatrixEntry, "locator"> & {
+  passage: { attachment: { locator: string } | null } | null;
+};
+
+function matrixEntry({ passage, ...entry }: MatrixRow): MatrixEntry {
+  return { ...entry, locator: passage?.attachment?.locator ?? null };
+}
 
 export async function readMatrix(session: Session, projectId: string) {
   const entries: MatrixEntry[] = [];
@@ -18,9 +26,10 @@ export async function readMatrix(session: Session, projectId: string) {
   for (let offset = 0; ; offset += pageSize) {
     const { data, error } = await session.client.from(table).select(columns)
       .eq("owner_id", session.id).eq("project_id", projectId)
-      .order("source_id").order("field").range(offset, offset + pageSize - 1);
+      .order("source_id").order("field").range(offset, offset + pageSize - 1)
+      .overrideTypes<MatrixRow[], { merge: false }>();
     if (error) throw error;
-    entries.push(...data as MatrixEntry[]);
+    entries.push(...data.map(matrixEntry));
     if (data.length < pageSize) return entries;
   }
 }
@@ -33,11 +42,11 @@ export async function saveMatrixField(session: Session, projectId: string, input
   const mutation = version === 0
     ? target.insert({ ...columnsForOwner, ...record })
     : target.update(record).match({ ...columnsForOwner, version });
-  const { data, error } = await mutation.select(columns).maybeSingle<MatrixEntry>();
+  const { data, error } = await mutation.select(columns).maybeSingle<MatrixRow>();
   if (error?.code === "23505") return "changed" as const;
   if (error?.code === "23503") return "invalid-evidence" as const;
   if (error) throw error;
-  return data ?? "changed";
+  return data ? matrixEntry(data) : "changed";
 }
 
 const fieldTerms: Record<MatrixField, string> = {
