@@ -558,6 +558,10 @@ export function Writing({ id, ownerId, title, document, version, initialCitation
       return false;
     }
     const next = reviseOutline(current.data, change);
+    if (next === current.data) {
+      setMessage("The outline changed. Choose a section again.");
+      return false;
+    }
     if (!draftSchema.safeParse(next).success) {
       setMessage("The outline can contain up to 75 sections. Use a title of 1–120 characters.");
       return false;

@@ -59,6 +59,38 @@ export function manuscriptRuns(document: Draft, onDamaged?: (place: Place) => vo
   return places;
 }
 
+// Only align numbers in the same generated sentence structure. A rewritten
+// paragraph, an unrelated caption or an unlinked number still needs a reader.
+function summaryChanges(draft: string, saved: string) {
+  const values = (text: string) => {
+    const tokens: string[] = [];
+    const skeleton = text.replace(/[^\S\n]+/gu, " ").replace(
+      /[+−-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)(?:[eE][+−-]?\d+)?/gu,
+      token => { tokens.push(token); return "\u0000"; });
+    return { tokens, skeleton };
+  };
+  const current = values(draft), original = values(saved);
+  if (current.skeleton !== original.skeleton || current.tokens.length !== original.tokens.length) return [];
+  // Keep decimal precision when matching equivalent spellings, including
+  // exponent notation. Rounding both values to a JS number could hide an edit.
+  const decimal = (token: string) => {
+    const [value, exponent = "0"] = token.replaceAll(",", "").replaceAll("−", "-").toLowerCase().split("e");
+    const [whole, fraction = ""] = value.replace(/^[+-]/u, "").split(".");
+    const digits = (whole + fraction).replace(/^0+/u, "");
+    if (!digits) return "0";
+    const scale = Number(exponent);
+    if (!Number.isSafeInteger(scale) || Math.abs(scale) > 10000) return token;
+    let end = digits.length;
+    while (digits[end - 1] === "0") end--;
+    return (value.startsWith("-") ? "-" : "") + digits.slice(0, end) + "e" +
+      (scale - fraction.length + digits.length - end);
+  };
+  return original.tokens.flatMap((value, index) => {
+    const entered = current.tokens[index];
+    return decimal(entered) === decimal(value) ? [] : [{ position: index + 1, draft: entered, saved: value }];
+  });
+}
+
 export function compareResults(place: ResultsLocation, preview: ResultsPreview) {
   if (place.reference.id !== preview.id) return null;
   const captionOnly = place.reference.kind === "caption";
@@ -66,7 +98,10 @@ export function compareResults(place: ResultsLocation, preview: ResultsPreview) 
   if (captionOnly) warnings.push("Only the table links to this run. Add the run reference to the text for readers.");
   else if (!matchesAnalysisReference(place.reference, preview)) warnings.push("The run label or dataset revision differs.");
   if (place.table && !matchesAnalysisReference(place.table.reference, preview)) warnings.push("The table caption differs.");
-  if (place.preceding !== preview.summary) warnings.push("The original summary is absent or edited. Check the values in your wording.");
+  const edited = place.preceding !== preview.summary;
+  const numbers = edited && !captionOnly ? summaryChanges(place.preceding, preview.summary) : [];
+  if (numbers.length) warnings.push("The numbers in this summary differ from the saved run.");
+  else if (edited) warnings.push("The original summary is absent or edited. Check the values in your wording.");
   if (!captionOnly && (place.cautions.length !== preview.warnings.length ||
       place.cautions.some((value, index) => value !== preview.warnings[index]))) {
     warnings.push("The cautions beside the reference differ from the saved run.");
@@ -86,7 +121,7 @@ export function compareResults(place: ResultsLocation, preview: ResultsPreview) 
       }
     }
   }
-  return { changes, warnings };
+  return { changes, warnings, ...(numbers.length ? { numbers } : {}) };
 }
 
 export const resultsPageSize = 6;

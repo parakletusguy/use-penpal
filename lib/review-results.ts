@@ -60,7 +60,11 @@ export async function reviewReportedResults(document: Draft, load: LoadRuns) {
         fix: "Compare result " + (index + 1) + (first ? " starting at row " + first.row + ", column " + first.column : "") +
           ". Correct the table or its reference in Write and save the manuscript." });
     }
-    if (warnings.length && !absentTable) {
+    if (comparison.numbers?.length) {
+      findings.push({ ...details, severity: "critical", title: "Reported numbers differ from the saved run",
+        rationale: warnings.join(" "),
+        fix: "Compare result " + (index + 1) + " with the saved summary. Correct the changed numbers or link the right run, then save the draft." });
+    } else if (warnings.length && !absentTable) {
       findings.push({ ...details, severity: "major", title: "Check the wording and source of a reported result",
         rationale: warnings.join(" "),
         fix: "Compare result " + (index + 1) + " with the saved summary, method, dataset revision and cautions. Correct any inaccuracies or record your review." });

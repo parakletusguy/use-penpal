@@ -1,6 +1,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import { BookOpen, ClipboardList, LayoutDashboard, LockKeyhole, PenLine, Search, Table2 } from "lucide-react";
+import { benchmarkId } from "@/lib/benchmark-deployment";
 import { projectPath } from "@/lib/workflow";
 import { SignOutForm } from "@/components/sign-out-form";
 
@@ -16,6 +17,7 @@ function Brand() {
 }
 
 export function AppHeader({ email, title, section }: { email?: string; title?: string; section?: string }) {
+  const benchmark = benchmarkId(process.env.VERCEL_URL);
   return (
     <>
       <a className="skip-link" href="#main-content">Skip to main content</a>
@@ -27,6 +29,7 @@ export function AppHeader({ email, title, section }: { email?: string; title?: s
         </nav>
         {email !== undefined && <SignOutForm email={email} />}
       </header>
+      {benchmark && <p className="benchmark-label">Benchmark <strong>{benchmark}</strong></p>}
     </>
   );
 }

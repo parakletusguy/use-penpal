@@ -16,6 +16,14 @@ function Comparison({ place, preview, projectId }: {
     {!!warnings.length && <ul className="notice warning">
       {warnings.map(warning => <li key={warning}>{warning}</li>)}
     </ul>}
+    {comparison.numbers && <table>
+      <caption>Changed numbers in the summary</caption>
+      <thead><tr><th scope="col">Position in text</th><th scope="col">Draft</th><th scope="col">Saved run</th></tr></thead>
+      <tbody>{comparison.numbers.map(({ position, draft, saved }) => <tr key={position}>
+        <th scope="row">Number {position}</th>
+        <td>{draft}</td><td>{saved}</td>
+      </tr>)}</tbody>
+    </table>}
     {changes.length > 0 ? <>
       <p className="notice warning">{changes.length} {changes.length === 1 ? "cell differs" : "cells differ"} from the recorded table.</p>
       <table><caption>Changed cells</caption>

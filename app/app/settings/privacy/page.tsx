@@ -55,6 +55,13 @@ export default async function PrivacySettings() {
           <p>Use keyword search or edit manually to work without OpenAI. These features request answers or indexing.
             They do not ask for permission to train models on your work.</p>
         </details>
+        <details><summary>Paystack test checkout</summary>
+          <p>Only the designated test account can open checkout. The pilot is free. PenPal sends Paystack a generated
+            test email address, checkout reference, plan, amount in kobo, NGN currency code, card payment option and a link back to Billing.
+            The checkout request excludes your sign-in email and research.</p>
+          <p>Use test cards only on Paystack’s page. PenPal links the reference to the test account and uses signed
+            payment updates to show subscription access, payment records and refunds.</p>
+        </details>
         <details><summary>File scanning and statistical analysis</summary>
           <p>PenPal sends uploads to its file scanner. A statistical run sends the selected columns and values, test settings,
             dataset ID, revision and file checksum to a separate analysis worker. Remove participant identifiers before uploading.</p>

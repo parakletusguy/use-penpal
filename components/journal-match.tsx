@@ -7,7 +7,9 @@ import { EttaAvatar } from "@/components/primitives";
 import { ProjectRequestError, requestJson } from "@/lib/api-client";
 import { journalProviderNames, journalProviders, manuscriptTypes,
   type JournalEvidence, type JournalMatch, type JournalResponse, type JournalSearchInput } from "@/lib/journal-match";
-import { projectPath } from "@/lib/workflow";
+import { exportFailure } from "@/lib/export-settings";
+import type { ManuscriptExportPreview } from "@/lib/manuscript-export";
+import { citationStyleLabels, projectPath } from "@/lib/workflow";
 
 const date = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
 const statuses = { searched: "Searched", partial: "Partial coverage", unavailable: "Unavailable" };
@@ -31,14 +33,70 @@ function feeLabel(fee: NonNullable<JournalMatch["fees"]>["value"]) {
   return `${apc} · ${other}`;
 }
 
-function JournalComparison({ matches, remove, clear }: {
+function PreparationCheck({ projectId, version, hasAbstract, stale }: {
+  projectId: string; version: number; hasAbstract: boolean; stale: boolean;
+}) {
+  const [preview, setPreview] = useState<ManuscriptExportPreview>();
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+
+  // Use one on-demand PenPal preview across the shortlist. The publisher receives no draft or review data.
+  async function check() {
+    if (pending || stale) return;
+    setPending(true);
+    setPreview(undefined);
+    setError("");
+    const deadline = AbortSignal.timeout(15_000);
+    try {
+      const data = await requestJson<ManuscriptExportPreview>(
+        "/api/projects/" + projectId + "/export?version=" + version + "&format=preview",
+        { cache: "no-store", redirect: "error", signal: deadline });
+      deadline.throwIfAborted();
+      if (data.version !== version) throw new Error("This preview belongs to a different revision. Refresh the manuscript.");
+      setPreview(data);
+    } catch (failure) {
+      setError(exportFailure(failure, "preview", deadline.aborted));
+    } finally { setPending(false); }
+  }
+
+  if (stale) return <p className="notice warning">Refresh the manuscript before comparing its revision with journal instructions.</p>;
+  const attention = preview?.readiness.checks.filter(check => !check.passed) ?? [];
+  return <div className="form-stack">
+    <div><h4>Manuscript revision {version + 1}</h4>
+      <p>{hasAbstract ? "Abstract text found." : "No text found under an Abstract or Summary heading."} Check whether the journal specifies an abstract format or word limit.</p></div>
+    <div><button type="button" className="button secondary" aria-disabled={pending}
+      onClick={() => void check()}>{pending ? "Checking revision…" : preview ? "Refresh draft checks" : "Check saved revision"}</button></div>
+    <p role="status">{pending ? "Reading the saved outline, references and review in PenPal…" : preview
+      ? preview.readiness.eligible ? "PenPal’s default export checks passed." : "Some PenPal checks need attention."
+      : "Compare your outline, references and review with the journal’s instructions. This check stays in PenPal."}</p>
+    {error && <p role="alert" className="notice warning">{error}</p>}
+    {preview && <>
+      <dl className="journal-facts">
+        <div><dt>References in the export</dt><dd>{preview.referenceCount} · {citationStyleLabels[preview.style]}</dd></div>
+        <div><dt>PenPal checks needing attention</dt><dd>{attention.length
+          ? <ul>{attention.map(item => <li key={item.label}>{item.label} · {item.detail}</li>)}</ul> : "None reported"}</dd></div>
+      </dl>
+      <details className="journal-details"><summary>Export headings ({preview.outline.length})</summary>
+        {preview.outline.length ? <ol>{preview.outline.map(item =>
+          <li key={item.id}>{item.level === 2 && "Subsection · "}{item.title}</li>)}</ol> : <p>No headings found.</p>}
+      </details>
+      <p><Link className="inline-link" href={projectPath(projectId, "write")}>Edit the manuscript</Link>
+        {" · "}<Link className="inline-link" href={projectPath(projectId, "review")}>Inspect review findings</Link></p>
+    </>}
+    <p><strong>Publisher requirements remain unconfirmed.</strong> Check the current instructions for article type, length, section order, reference style and any required declarations.</p>
+  </div>;
+}
+
+function JournalComparison({ matches, remove, clear, projectId, criteria, hasAbstract, stale }: {
   matches: JournalMatch[]; remove: (id: string) => void; clear: () => void;
+  projectId: string; criteria: JournalSearchInput; hasAbstract: boolean; stale: boolean;
 }) {
   return <section className="panel detail-panel form-stack journal-card" aria-label="Compare journals">
     <div className="heading-actions"><h3>Compare journals</h3>
       <button type="button" className="text-button inline-link" onClick={clear}>Clear comparison</button></div>
     <p role="status">{matches.length} of 3 selected. {matches.length === 1 ? "Choose another journal below." : "Shown in the original ranking order."}</p>
-    {matches.length > 1 && <div className="dataset-grid-scroll" role="region" tabIndex={0} aria-label="Selected journals">
+    <PreparationCheck projectId={projectId} version={criteria.version} hasAbstract={hasAbstract} stale={stale} />
+    <div className="dataset-grid-scroll" role="region" tabIndex={0} aria-label="Selected journals">
       <table className="journal-compare">
         <thead><tr><th scope="col">Criteria</th>{matches.map(m => <th key={m.id} scope="col">
           <ExternalLink href={m.identity.url}>{m.title}</ExternalLink>
@@ -61,8 +119,15 @@ function JournalComparison({ matches, remove, clear }: {
             {m.indexing.length ? m.indexing.map(({ value, evidence }) =>
               <div key={value}><ExternalLink href={evidence.url}>{value} listing</ExternalLink></div>) : unknown}
           </td>)}</tr>
+          <tr><th scope="row">{manuscriptTypes[criteria.articleType]}</th>{matches.map(m => <td key={m.id}>
+            {m.score.typeExample ? <ExternalLink href={m.score.typeExample.evidence.url}>Possible example ({m.score.typeExample.year})</ExternalLink>
+              : "No example identified."} Acceptance of this article type is unconfirmed.
+          </td>)}</tr>
           <tr><th scope="row">Author instructions</th>{matches.map(m => <td key={m.id}>
-            {m.instructions ? <ExternalLink href={m.instructions.value}>Read requirements</ExternalLink> : unknown}
+            {m.instructions ? <><ExternalLink href={m.instructions.value}>Read requirements</ExternalLink>
+              <span className="journal-evidence-links">Link retrieved from <ExternalLink href={m.instructions.evidence.url}>{journalProviderNames[m.instructions.evidence.provider]}</ExternalLink>
+                {" · "}<time dateTime={m.instructions.evidence.retrievedAt}>{date.format(new Date(m.instructions.evidence.retrievedAt))} UTC</time></span></>
+              : <>Unavailable in these records. {m.website ? <ExternalLink href={m.website}>Check the journal website</ExternalLink> : "Ask the publisher for its current instructions."}</>}
           </td>)}</tr>
           <tr><th scope="row">Relationship</th>{matches.map(m => <td key={m.id}>
             {m.relationship === "ijsds" ? "IJSDS · Affiliated and editorially independent" : "No PenPal affiliation recorded"}
@@ -72,7 +137,7 @@ function JournalComparison({ matches, remove, clear }: {
           </td>)}</tr>
         </tbody>
       </table>
-    </div>}
+    </div>
   </section>;
 }
 
@@ -115,6 +180,8 @@ function JournalCard({ match, projectId, articleType, selected, full, toggle, ta
     <details className="journal-details">
       <summary>Submission checklist</summary>
       <ul>
+        <li>{selected ? <a className="inline-link" href={"#" + target}>Compare your saved revision with this journal</a>
+          : "Select Compare to inspect your saved revision alongside the journal record."}</li>
         <li>Confirm the journal currently accepts {manuscriptTypes[articleType].toLowerCase()}.</li>
         <li>{match.instructions ? <ExternalLink href={match.instructions.value}>Check formatting, length, and required declarations in the author instructions</ExternalLink>
           : "Author instructions were unavailable in the retrieved records. Check the publisher for current requirements."}</li>
@@ -200,6 +267,7 @@ export function JournalMatching({ projectId, title, version, keywords, hasAbstra
           <p className="profile-field-note">{journalProviders.map((provider) => `${journalProviderNames[provider]} · ${statuses[result.report.coverage[provider]]}`).join(" | ")}</p>
           {chosen.length > 0 && <div tabIndex={-1} id={formId + "-comparison"}>
             <JournalComparison matches={result.report.matches.filter(m => chosen.includes(m.id))}
+              projectId={projectId} criteria={result.criteria} hasAbstract={hasAbstract} stale={stale}
               remove={toggleJournal} clear={() => setChosen([])} />
           </div>}
           {result.report.matches.map((match) => <JournalCard key={match.id} match={match} projectId={projectId}

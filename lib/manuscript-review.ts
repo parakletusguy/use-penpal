@@ -102,7 +102,9 @@ function structure(rows: Row[], sections: Section[], sectionsWithTables: Set<str
   return findings;
 }
 
-const factLine = /^\s*(objective(?:\s+\d{1,3})?|(?:total\s+)?sample size|research design|study design|data collection (?:period|start date|end date)|finding(?:\s+\d{1,3})?|(?:key\s+)?term|variable)\s*:\s*(\S.*?)\s*$/iu;
+const factLine = /^\s*(objective(?:\s+\d{1,3})?|research design|study design|data collection (?:period|start date|end date)|finding(?:\s+\d{1,3})?|(?:key\s+)?term|variable)\s*[:–—]\s*(\S.*?)\s*$/iu;
+// Compare explicit records only. A standalone “N − 1” may be arithmetic, not a sample count.
+const studyLine = /^\s*((?:(?:planned|analysed|analyzed)\s+)?(?:(?:total\s+)?sample size|n(?=\s*[:=])|(?:(?:research|analysis|statistical)\s+)?method|method of analysis))\s*[:=–—]\s*(\S.*?)\s*$/iu;
 const namedDefinition = /^(.{1,100}?)\s+(?:[–—=-])\s+(.+)$/u;
 function crossChapter(rows: Row[]): Candidate[] {
   const recorded = new Map<string, { value: string; row: Row; line: string }>();
@@ -110,16 +112,20 @@ function crossChapter(rows: Row[]): Candidate[] {
   for (const row of rows) {
     if (!row.chapter || ["references", "appendices"].includes(row.chapter.id)) continue;
     for (const line of row.text.split("\n")) {
-      const match = factLine.exec(line);
+      const match = studyLine.exec(line) ?? factLine.exec(line);
       if (!match) continue;
-      let label = norm(match[1]);
+      // Keep planned and analysed records separate, including when only one label is qualified.
+      let label = norm(match[1]).replace(/^analyzed /u, "analysed ");
       const raw = match[2];
       let value = norm(raw);
-      if (label.endsWith("sample size")) {
-        const count = /^([\d,]+)(?:\s+(?:participants|respondents|observations|records|cases))?\.?$/iu.exec(raw);
+      if (/\b(?:n|sample size)$/u.test(label)) {
+        const count = /^(\d{1,3}(?:,\d{3})+|\d+)(?:\s+(?:participants|respondents|observations|records|cases))?\.?$/iu.exec(raw);
         if (!count) continue;
-        label = "sample size";
+        label = label.replace(/\b(?:n|total sample size)$/u, "sample size");
         value = count[1].replace(/,/g, "");
+      } else if (/\bmethod(?: of analysis)?$/u.test(label)) {
+        label = label.replace(/\b(?:statistical method|method of analysis)$/u, "analysis method");
+        value = value.replace(/\.$/u, "");
       } else if (label === "study design") label = "research design";
       else if (label === "term" || label === "key term" || label === "variable") {
         const definition = namedDefinition.exec(raw);

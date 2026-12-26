@@ -36,7 +36,9 @@ function ContextPreview({ input }: { input: WritingDisclosure["input"] }) {
   </section>;
 }
 
-function TextDifference({ original, proposal }: { original: string; proposal: string }) {
+function TextDifference({ original, proposal, label = "Etta’s suggestion" }: {
+  original: string; proposal: string; label?: string;
+}) {
   const before = original.trim().split(/(\s+)/);
   const after = proposal.split(/(\s+)/);
   const { removed, added } = compareRevisionLines(before, after);
@@ -44,10 +46,51 @@ function TextDifference({ original, proposal }: { original: string; proposal: st
     <article className="panel detail-panel"><h3>Original</h3>
       <p>{before.map((word, index) => removed.has(index) ? <del key={index}>{word}</del> : word)}</p>
     </article>
-    <article className="panel detail-panel"><h3>Etta’s suggestion</h3>
+    <article className="panel detail-panel"><h3>{label}</h3>
       <p>{after.map((word, index) => added.has(index) ? <ins key={index}>{word}</ins> : word)}</p>
     </article>
   </div>;
+}
+
+function SuggestionSources({ projectId, suggestion }: { projectId: string; suggestion: WritingSuggestion }) {
+  if (!suggestion.sources.length) return null;
+  return <section className="writing-source-links" aria-label="Cited sources">
+    <h3>Cited sources</h3>
+    <ul>{suggestion.sources.map((source) => <li key={source.id}>
+      <Link className="inline-link" target="_blank" rel="noreferrer"
+        href={sourcePath(projectId, source.id)}>{source.title}<span className="sr-only"> (opens in a new tab)</span></Link>
+      {suggestion.evidence?.sourceId === source.id && <blockquote className="notice writing-selection">
+        <strong>Saved abstract excerpt</strong><p>{suggestion.evidence.quote}</p>
+      </blockquote>}
+    </li>)}</ul>
+  </section>;
+}
+
+function SuggestionDecision({ projectId, suggestion }: { projectId: string; suggestion: WritingSuggestion }) {
+  const [open, setOpen] = useState(false);
+  const applied = suggestion.status === "applied";
+  const revision = suggestion.applied_version === null ? null : suggestion.applied_version + 1;
+  if (applied && (suggestion.applied_text === null || revision === null)) {
+    return <p>Applied · Saved wording or revision unavailable.</p>;
+  }
+  const edited = applied && suggestion.applied_text !== suggestion.proposal;
+  const label = applied ? "Applied text" : "Rejected suggestion";
+  const wording = applied ? suggestion.applied_text : suggestion.proposal;
+  return <>
+    <p className="profile-field-note">{applied
+      ? <>{edited ? "Applied with edits" : "Applied as suggested"} in revision {revision}</>
+      : "Rejected · No change to the manuscript"}</p>
+    <p className="writing-selection">{wording}</p>
+    <details className="provider-details" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>Compare wording<span className="sr-only"> for {suggestion.section}, revision {suggestion.draft_version + 1}</span></summary>
+      {open && <>
+        {wording && <TextDifference original={suggestion.original} proposal={wording} label={label} />}
+        {edited && <><h3>Etta’s original suggestion</h3><p className="writing-selection">{suggestion.proposal}</p></>}
+        <p><strong>Etta’s explanation</strong> {suggestion.explanation}</p>
+        <SuggestionSources projectId={projectId} suggestion={suggestion} />
+      </>}
+    </details>
+  </>;
 }
 
 export function WritingSuggestionsList({ projectId, version, onClose, onReview }: {
@@ -72,13 +115,13 @@ export function WritingSuggestionsList({ projectId, version, onClose, onReview }
     {suggestions && suggestions.length > 0 && <ul className="project-result-list">
       {suggestions.map((suggestion) => <li className="panel detail-panel" key={suggestion.id}>
         <h3>{suggestion.section}</h3>
-        <p className="profile-field-note">{writingModeLabels[suggestion.mode]} · Revision {suggestion.draft_version + 1} · {
-          suggestion.status === "staged" ? suggestion.draft_version === version ? "Awaiting review" : "Earlier revision"
-            : suggestion.status === "applied" ? "Applied" : "Rejected"
-        }</p>
-        <p>{suggestion.proposal}</p>
-        {suggestion.status === "staged" && <button className="button secondary" type="button"
-          onClick={() => onReview(suggestion)}>Review suggestion</button>}
+        <p className="profile-field-note">{writingModeLabels[suggestion.mode]} · Revision {suggestion.draft_version + 1}
+          {suggestion.status === "staged" && (suggestion.draft_version === version ? " · Awaiting review" : " · Earlier revision")}
+        </p>
+        {suggestion.status === "staged" ? <>
+          <p>{suggestion.proposal}</p>
+          <button className="button secondary" type="button" onClick={() => onReview(suggestion)}>Review suggestion</button>
+        </> : <SuggestionDecision projectId={projectId} suggestion={suggestion} />}
       </li>)}
     </ul>}
   </Modal>;
@@ -241,16 +284,7 @@ export function WritingSuggestionDialog({ projectId, selected, canApply, initial
     </form> : <>
       <TextDifference original={suggestion.original} proposal={suggestion.proposal} />
       <p>{suggestion.explanation}</p>
-      {suggestion.sources.length > 0 && <section className="writing-source-links" aria-label="Cited sources">
-        <h3>Cited sources</h3>
-        <ul>{suggestion.sources.map((source) => <li key={source.id}>
-          <Link className="inline-link" target="_blank" rel="noreferrer"
-            href={sourcePath(projectId, source.id)}>{source.title}<span className="sr-only"> (opens in a new tab)</span></Link>
-          {suggestion.evidence?.sourceId === source.id && <blockquote className="notice writing-selection">
-            <strong>Saved abstract excerpt</strong><p>{suggestion.evidence.quote}</p>
-          </blockquote>}
-        </li>)}</ul>
-      </section>}
+      <SuggestionSources projectId={projectId} suggestion={suggestion} />
       {!canApply && <p className="notice warning" role="status">This selection belongs to an earlier saved revision.</p>}
       {edited !== null && <form className="form-stack" onSubmit={apply}>
         <div className="field">

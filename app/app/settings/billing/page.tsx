@@ -47,16 +47,26 @@ export default async function BillingSettings({ searchParams }: {
             </form>
           </details>}
         </>}
-        {pending && <p role="status">A test checkout is awaiting confirmation. Refresh Billing before starting another.</p>}
+        {pending && <div className="notice form-stack">
+          <p role="status">A test checkout is awaiting confirmation. PenPal has paused new checkouts to prevent duplicates.</p>
+          <p>If you already submitted the payment, check its status here. If you haven’t submitted it and the original
+            Paystack page is still open, you can continue there.</p>
+          <form method="get" action="/app/settings/billing">
+            <button className="button secondary" type="submit">Refresh billing status</button>
+          </form>
+          <p>If you closed checkout or the status stays pending, <Link href="/app/settings/privacy#private-feedback-title" prefetch={false}>report a pending test checkout</Link>. Include the approximate time and time zone. Leave out card details, codes and checkout links.</p>
+        </div>}
         {eligible && pending === false && billing !== undefined && trial !== undefined && (!trial || !sameAttempt) && <>
           <p>{trial ? "Next available test plan" : "Monthly test plan"} · {formatBillingAmount(sandbox.amount, "NGN")} per month for Researcher access.</p>
           {billing?.accessUntil ? <p>Switch after renewal has stopped and the current period has ended.</p> :
             <form method="post" action="/api/account/billing/checkout">
+              <p id="test-payment-data">PenPal sends Paystack a generated test email, checkout reference, plan, amount,
+                currency and a link back to Billing. This request excludes your sign-in email and research.</p>
               <input type="hidden" name="offer" value={checkoutOffer(sandbox, trial?.id)} />
-              <button className="button primary" type="submit">{trial ? "Check eligibility and switch test plan" : "Open test checkout"}</button>
+              <button className="button primary" type="submit" aria-describedby="test-payment-data">{trial ? "Check eligibility and switch test plan" : "Open test checkout"}</button>
             </form>}
         </>}
-        <p>Return here after checkout. Refresh to see the latest payment confirmation.</p>
+        {pending === false && <p>Return here after checkout. Refresh to see the latest payment confirmation.</p>}
       </section>}
       {billing ? <>
         <section className="panel detail-panel form-stack" aria-labelledby="billing-access">

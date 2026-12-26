@@ -103,6 +103,7 @@ export function reviseOutline(document: Draft, change: OutlineChange): Draft {
   const content = [...document.content];
   if (change.action === "add") {
     const parent = ranges.find(({ id, level }) => id === change.parent && level === 1);
+    if (change.parent !== undefined && !parent) return document;
     content.splice(parent?.end ?? content.length, 0, section(change.id, change.title, parent ? 2 : 1));
   } else if (selected && change.action === "rename") {
     content[selected.start] = section(change.id, change.title, selected.level);
