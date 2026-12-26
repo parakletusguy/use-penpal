@@ -411,6 +411,21 @@ p.search-permission { color: var(--muted); font-size: .9rem; }
 .manuscript-input p[data-list-kind="bullet"] + p[data-list-kind="bullet"],
 .manuscript-input p[data-list-kind="number"] + p[data-list-kind="number"] { margin-top: .25rem; }
 .inline-citation { color: var(--action); font-weight: 400; border-radius: .18rem; }
+.manuscript-input button.inline-footnote {
+  vertical-align: super;
+  min-width: 1.5rem;
+  min-height: 1.5rem;
+  border: 0;
+  border-radius: .3rem;
+  margin-inline: .08rem;
+  padding: 0 .2rem;
+  color: var(--action);
+  background: var(--selected);
+  font: 600 .78rem/1.1 var(--app-font);
+  font-variant-numeric: tabular-nums;
+}
+.manuscript-input button.inline-footnote:focus-visible { outline: 2px solid var(--action); outline-offset: 2px; }
+.manuscript-input button.inline-footnote:hover { color: white; background: var(--action-hover); }
 .editor-loading { font-family: var(--app-font); color: var(--muted); }
 .references { border-top: 1px solid var(--line); padding-top: 1rem; margin-top: 1rem; }
 .references h3 { font-size: 1.2rem; }
@@ -503,6 +518,11 @@ p.search-permission { color: var(--muted); font-size: .9rem; }
 .manuscript-data-table caption { caption-side: top; text-align: left; font-weight: 600; margin-bottom: .4rem; overflow-wrap: anywhere; }
 .manuscript-data-table :is(th, td) { border: 1px solid var(--line); padding: .5rem; text-align: left; vertical-align: top; white-space: pre-wrap; overflow-wrap: anywhere; }
 .manuscript-data-table th { background: var(--selected); }
+.manuscript-bars { table-layout: fixed; }
+.manuscript-bars tbody th { font-weight: 500; background: var(--surface); }
+.manuscript-bars td { font-variant-numeric: tabular-nums; }
+.manuscript-bar { display: block; margin-top: .25rem; height: .55rem; background: var(--action); }
+@media (forced-colors: active) { .manuscript-bar { background: CanvasText; forced-color-adjust: none; } }
 .table-fields textarea { min-width: 7.25rem; width: 100%; resize: vertical; }
 .review-nav { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: 1.15rem; }
 .result-trace { overflow-wrap: anywhere; margin-bottom: 1rem; }

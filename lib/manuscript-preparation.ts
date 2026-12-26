@@ -1,6 +1,6 @@
 import type { CitationOption } from "./citations.ts";
 import type { ProfileRevision, ResearchProfile } from "./research-profile.ts";
-import type { Draft } from "./workflow.ts";
+import { footnotePlainText, type Draft } from "./workflow.ts";
 
 export const preparationTasks = ["title", "abstract", "conclusion", "defence"] as const;
 export type PreparationTask = typeof preparationTasks[number];
@@ -45,6 +45,7 @@ export function collectPreparationContext(draft: Draft, version: number, revisio
     const text = nodes.map((node) => {
       if (node.type === "text") return node.text;
       if (node.type === "hardBreak") return "\n";
+      if (node.type === "footnote") return footnotePlainText(node.attrs.note);
       return citations.get(node.attrs.sourceId)?.inline ?? "";
     }).join("").trim();
     if (text.length > 2000) { skippedFindings++; continue; }

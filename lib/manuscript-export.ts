@@ -4,15 +4,18 @@ import { referenceOrder } from "./citation-labels.ts";
 import type { ExportReadiness } from "./export-readiness.ts";
 import { defaultExportSettings, type ExportSettings } from "./export-settings.ts";
 import { listCounter, type ListMarker } from "./list-marker.ts";
-import { manuscriptTableBlock } from "./manuscript-table.ts";
+import { barRatios, manuscriptTableBlock } from "./manuscript-table.ts";
 import { outlineOf, withPathwayOutline } from "./outline.ts";
 import type { DraftRevision } from "./revision-model.ts";
 import type { ReviewReport } from "./review-model.ts";
 import { citedSourceIds, draftSchema, verificationLabels, type CitationStyle, type Draft, type Project, type SavedSource } from "./workflow.ts";
 
-export type ExportRun = { text: string; bold?: boolean; italic?: boolean; reference?: string };
+export type ExportRun = {
+  text: string; bold?: boolean; italic?: boolean; reference?: string;
+  footnote?: { number: number; note: string };
+};
 type TextBlock = { kind: "title" | "heading" | "subheading" | "body" | "reference"; runs: ExportRun[]; bookmark?: string; list?: ListMarker };
-export type ExportTable = { kind: "table"; caption?: string; headers: string[]; rows: string[][]; fractions?: readonly number[] };
+export type ExportTable = { kind: "table"; caption?: string; headers: string[]; rows: string[][]; bars?: readonly number[]; fractions?: readonly number[] };
 type ExportBlock = TextBlock | ExportTable;
 const auditColumnWidths = [0.44, 0.32, 0.24] as const;
 export function exportTableWidths(table: ExportTable, width: number) {
@@ -21,7 +24,7 @@ export function exportTableWidths(table: ExportTable, width: number) {
 }
 export type ExportWarning = { title: string; message: string; severity: "review" | "attention" };
 type ExportProject = Pick<Project, "title" | "pathway" | "mode">;
-type NormalizedManuscript = { document: Draft; recovered: boolean };
+type NormalizedManuscript = { document: Draft; recovered: boolean; recoveredFigure?: boolean };
 export type ManuscriptExport = {
   title: string; version: number; savedAt: string; style: CitationStyle; filename: string;
   pageSize: ExportSettings["pageSize"];
@@ -30,6 +33,7 @@ export type ManuscriptExport = {
 };
 export type ManuscriptExportPreview = Omit<ManuscriptExport, "blocks"> & {
   fingerprint: string; readiness: Omit<ExportReadiness, "findings">; pdfAvailable: boolean;
+  tableCount?: number; figureCount?: number; footnoteCount?: number;
 };
 
 const invalidXml = /[^\u0009\u000A\u000D\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu;
@@ -57,10 +61,16 @@ export function normalizeManuscript(document: unknown, project: ExportProject): 
   };
   // Preserve known block and inline types even when adjacent nodes use an older format.
   const content: Draft["content"] = [];
+  let recoveredFigure = false;
   for (const item of input.content) {
     const node = blockObject(item);
     const attrs = blockObject(node?.attrs);
-    const table = node?.type === "manuscriptTable" ? manuscriptTableBlock.safeParse(item) : undefined;
+    let table = node?.type === "manuscriptTable" ? manuscriptTableBlock.safeParse(item) : undefined;
+    if (table && !table.success && attrs && "figure" in attrs) {
+      // Invalid display metadata need not cost the author a valid caption and cells.
+      table = manuscriptTableBlock.safeParse({ ...node, attrs: { ...attrs, figure: undefined } });
+      if (table.success) recoveredFigure = true;
+    }
     if (table?.success) {
       content.push(table.data);
     } else if (node?.type === "sectionHeading" && typeof attrs?.id === "string" && typeof attrs.title === "string") {
@@ -82,7 +92,8 @@ export function normalizeManuscript(document: unknown, project: ExportProject): 
         : { type: "paragraph", content: [{ type: "text", text: text || "[Unsupported content]" }] });
     }
   }
-  return { document: withPathwayOutline({ type: "doc", content }, project.pathway, project.mode), recovered: true };
+  return { document: withPathwayOutline({ type: "doc", content }, project.pathway, project.mode), recovered: true,
+    ...(recoveredFigure && { recoveredFigure }) };
 }
 
 function filenameFor(title: string, version: number) {
@@ -99,7 +110,9 @@ export function prepareManuscriptExport(project: ExportProject, revision: DraftR
   const used = sources.filter(({ id }) => cited.has(id));
   const warnings: ExportWarning[] = [];
   if (recovered) warnings.push({ title: "Unsupported formatting", severity: "attention",
-    message: "Unsupported elements were exported as plain text or marked in the manuscript. Review the affected content in Word." });
+    message: normalized.recoveredFigure
+      ? "Some figure settings could not be restored. The captions and values appear in tables. Check the manuscript for other formatting changes."
+      : "Unsupported elements were exported as plain text or marked in the manuscript. Review the affected content in Word." });
   for (const issue of auditCitations(document, used.map(toAuditSource), checks)) {
     const details = [issue.location ? "Paragraph " + (issue.location.paragraph + 1) : "", issue.source?.title, issue.other?.title].filter(Boolean);
     warnings.push({
@@ -140,6 +153,7 @@ export function prepareManuscriptExport(project: ExportProject, revision: DraftR
     }
   };
   const nextMarker = listCounter();
+  let footnoteNumber = 0;
   document.content.forEach((block, index) => {
     const list = nextMarker(block.type === "paragraph" ? block.attrs?.listKind : undefined);
     if (index === nextSection) appendReferences();
@@ -149,13 +163,19 @@ export function prepareManuscriptExport(project: ExportProject, revision: DraftR
     } else if (block.type === "manuscriptTable") {
       const { caption, firstRowHeader, rows } = block.attrs;
       const values = rows.map((row) => row.map(text));
-      blocks.push({ kind: "table", caption: text(caption), headers: firstRowHeader ? values[0] : [], rows: firstRowHeader ? values.slice(1) : values });
+      const bars = barRatios(block.attrs);
+      blocks.push({ kind: "table", caption: text(caption), headers: firstRowHeader ? values[0] : [],
+        rows: firstRowHeader ? values.slice(1) : values, ...(bars ? { bars } : {}) });
     } else {
       const runs: ExportRun[] = (block.content ?? []).map((node) => {
         if (node.type === "hardBreak") return { text: "\n", bold: node.marks?.some(({ type }) => type === "bold"),
           italic: node.marks?.some(({ type }) => type === "italic") };
         if (node.type === "text") return { text: text(node.text), bold: node.marks?.some(({ type }) => type === "bold"),
           italic: node.marks?.some(({ type }) => type === "italic") };
+        if (node.type === "footnote") {
+          const number = ++footnoteNumber;
+          return { text: "[" + number + "]", footnote: { number, note: text(node.attrs.note) } };
+        }
         const formatted = referenceLookup.get(node.attrs.sourceId);
         const label = labels.get(node.attrs.sourceId);
         return formatted ? { text: text(formatted.inline), reference: formatted.bookmark }

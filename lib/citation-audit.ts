@@ -56,7 +56,7 @@ function* citationOccurrences(draft: Draft) {
         previousCitation = sourceId;
         offset++;
       } else {
-        if (node.type === "hardBreak" || /[^\s,;]/u.test(node.text)) previousCitation = null;
+        if (node.type !== "text" || /[^\s,;]/u.test(node.text)) previousCitation = null;
         offset += node.type === "text" ? node.text.length : 1;
       }
     }

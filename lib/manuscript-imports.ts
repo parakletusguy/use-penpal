@@ -1,11 +1,12 @@
 import "server-only";
 import { createHash } from "node:crypto";
-import { extractManuscript } from "@/lib/manuscript-extraction";
-import { appendImportedSections, ethicsFilePurpose, guidePurposes, manuscriptFormats, type ArchiveKind, type FilePurpose, type GuideSource,
+import { extractManuscript, matchesManuscriptFormat } from "@/lib/manuscript-extraction";
+import { appendImportedSections, ethicsFilePurpose, guidePurposes, manuscriptFormats, manuscriptMaxBytes, type ArchiveKind, type FilePurpose, type GuideSource,
   type ImportTarget, type ManuscriptFormat, type ManuscriptImport, type ManuscriptImportSummary } from "@/lib/manuscript-import";
 import { withPathwayOutline } from "@/lib/outline";
 import { readRevision, type CommitResult } from "@/lib/revisions";
 import { writer, type getSession } from "@/lib/supabase";
+import { uploadScanFailure } from "@/lib/upload-scan";
 import type { Project } from "@/lib/workflow";
 
 type Session = NonNullable<Awaited<ReturnType<typeof getSession>>>;
@@ -79,8 +80,45 @@ export async function downloadManuscript(session: Session, projectId: string, im
   if (error) throw error;
   if (!data) return null;
   const { file_name, original, size_bytes } = data as { file_name: string; original: string; size_bytes: number };
-  if (!original.startsWith("\\x") || original.length !== size_bytes * 2 + 2) throw new Error("Invalid archived manuscript.");
+  if (!Number.isSafeInteger(size_bytes) || size_bytes < 1 || size_bytes > manuscriptMaxBytes ||
+      !original.startsWith("\\x") || original.length !== size_bytes * 2 + 2) throw new Error("Invalid archived manuscript.");
   return { fileName: file_name, bytes: new Uint8Array(Buffer.from(original.slice(2), "hex")) };
+}
+
+// Keep the archive immutable. Both preview and apply derive their sections from
+// the owner's stored original, never from a browser-supplied document.
+export async function refreshWordImport(session: Session, projectId: string, file: ManuscriptImport, signal: AbortSignal):
+  Promise<{ manuscript: ManuscriptImport; extractionId: string } | { error: string; status: number } | null> {
+  if (file.format !== "docx" || file.purpose !== "manuscript") {
+    return { error: "Only archived Word manuscripts can be read again.", status: 422 };
+  }
+  // The import RPC only accepts archives originally stored in these two states.
+  if (file.state !== "ready" && file.state !== "partial") {
+    return { error: "This archive has no mappable sections. Upload a newly saved Word document.", status: 422 };
+  }
+  if (!Number.isSafeInteger(file.size_bytes) || file.size_bytes < 1 || file.size_bytes > manuscriptMaxBytes) {
+    return { error: "The original must be a nonempty Word file up to 3 MB.", status: 422 };
+  }
+  const original = await downloadManuscript(session, projectId, file.id);
+  if (!original) return null;
+  const { bytes } = original;
+  if (bytes.length !== file.size_bytes || !matchesManuscriptFormat(bytes, "docx")) {
+    return { error: "PenPal couldn’t verify the archived Word file. The saved import is unchanged.", status: 422 };
+  }
+  signal.throwIfAborted();
+  const failure = await uploadScanFailure(bytes, signal);
+  if (failure) return { status: failure.status, error: failure.status === 422
+    ? "The safety scan blocked this archived file. The saved import is unchanged."
+    : "PenPal couldn’t complete the safety scan. Try reading the Word file again later." };
+  signal.throwIfAborted();
+  const extraction = await extractManuscript(bytes, "docx");
+  signal.throwIfAborted();
+  if (!extraction.sections.length) {
+    return { error: "No new sections could be read from this file. The saved import is unchanged.", status: 422 };
+  }
+  const extractionId = createHash("sha256").update(JSON.stringify([projectId, file.id, bytes.length]))
+    .update(bytes).update(JSON.stringify(extraction)).digest("hex");
+  return { manuscript: { ...file, ...extraction }, extractionId };
 }
 
 export async function applyManuscriptImport(session: Session, project: Project, file: ManuscriptImport,

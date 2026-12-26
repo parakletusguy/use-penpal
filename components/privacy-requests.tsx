@@ -3,11 +3,17 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Modal } from "@/components/primitives";
 import type { DeletionReceipt } from "@/lib/privacy-requests";
+import { folderLabels, projectFolders } from "@/lib/project-management";
 import { readReceipts, requestDeletion, submitAction } from "@/lib/privacy-client";
 
 const date = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
 
 type Project = { id: string; title: string; lifecycle: string; created_at: string };
+
+function projectIdentity(project: Project, picker = false) {
+  const folder = projectFolders.find(item => item === project.lifecycle);
+  return (folder ? folderLabels[folder] : "Unknown folder") + (picker ? " · ID …" : " · ID ending in ") + project.id.slice(-8);
+}
 
 export function ProjectDeletion({ projects, initialReceipts }: {
   projects: Project[] | null;
@@ -43,7 +49,7 @@ export function ProjectDeletion({ projects, initialReceipts }: {
 
   const requested = new Set(receipts?.map((receipt) => receipt.project_id + receipt.project_created_at));
   const available = projects?.filter((project) => !requested.has(project.id + project.created_at)) ?? [];
-  const current = available.find((project) => project.id === selected) ?? available[0];
+  const current = available.find((project) => project.id === selected);
 
   async function queue() {
     if (busy || !confirmation || phrase !== "DELETE") return;
@@ -52,6 +58,7 @@ export function ProjectDeletion({ projects, initialReceipts }: {
     try {
       const next = await requestDeletion(confirmation.project, confirmation.operationId);
       setConfirmation(null);
+      setSelected("");
       setNotice("Deletion request saved.");
       setReceipts(next);
     } catch (error) {
@@ -73,18 +80,21 @@ export function ProjectDeletion({ projects, initialReceipts }: {
   return <section className="panel detail-panel form-stack" aria-labelledby="project-deletion-title">
     <div><h2 id="project-deletion-title">Delete a project</h2>
       <p>Download anything you want to keep before requesting permanent deletion.</p></div>
-    {current && receipts && <form className="form-stack" onSubmit={(event) => {
+    {available.length > 0 && receipts && <form className="form-stack" onSubmit={(event) => {
       event.preventDefault();
+      if (busy || !current) return;
       setNotice("");
       setPhrase("");
       setError("");
       setConfirmation({ project: current, operationId: crypto.randomUUID() });
     }}>
-      <div className="field"><label htmlFor={pickerId}>Project to delete</label>
-        <select id={pickerId} value={current.id} disabled={busy} onChange={(event) => setSelected(event.target.value)}>
-          {available.map((project) => <option key={project.id} value={project.id}>{project.title}</option>)}
+      <div className="field form-stack"><label htmlFor={pickerId}>Project to delete</label>
+        <select id={pickerId} value={current?.id ?? ""} required disabled={busy} onChange={(event) => setSelected(event.target.value)}>
+          <option value="">Choose a project</option>
+          {available.map((project) => <option key={project.id} value={project.id}>{projectIdentity(project, true)} · {project.title}</option>)}
         </select></div>
-      <div><button className="button secondary" disabled={busy}>Request project deletion</button></div>
+      {current && <p role="status"><strong>{current.title}</strong> · {projectIdentity(current)}</p>}
+      <div><button className="button secondary" disabled={busy || !current}>Request project deletion</button></div>
     </form>}
     {receipts === null && <p className="notice warning">Deletion requests are unavailable. Refresh their status to try again.</p>}
     {receipts && receipts.length > 0 && <div className="form-stack">
@@ -105,7 +115,10 @@ export function ProjectDeletion({ projects, initialReceipts }: {
     {error && !confirmation && <p className="notice warning" role="alert">{error}</p>}
     {confirmation && <Modal title={`Delete ${confirmation.project.title}?`} onClose={() => setConfirmation(null)} dismissible={!busy}>
       <form className="form-stack" onSubmit={(event) => { event.preventDefault(); void queue(); }}>
-        <p>This permanently removes the project’s drafts, revisions, sources, notes, datasets, and saved files from active PenPal data. Backup copies may remain until the backups expire.</p>
+        <p><strong>{projectIdentity(confirmation.project)}</strong></p>
+        <p>This permanently removes the project’s drafts, revisions, sources, notes, datasets and saved files from active PenPal data.</p>
+        <p>Separate project copies and files you downloaded remain. PenPal keeps a deletion receipt.
+          Backup copies may remain until the backups expire.</p>
         <label className="field">Type DELETE to confirm <input value={phrase} onChange={(event) => setPhrase(event.target.value)}
           autoComplete="off" disabled={busy} required /></label>
         <div role="status">{busy ? "Saving deletion request…" : null}</div>

@@ -12,6 +12,10 @@ import { citationStyleLabels, projectPath } from "@/lib/workflow";
 const downloadNames = { docx: "DOCX", pdf: "PDF", warnings: "Warning", readiness: "Readiness report" };
 const jsonHeaders = { "Content-Type": "application/json" };
 
+function contentCount(count: number | undefined, label: string) {
+  return count ? " · " + count + " " + label + (count === 1 ? "" : "s") : "";
+}
+
 export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClose }: {
   projectId: string; version: number; pendingEdits: boolean; onClose: () => void;
 }) {
@@ -121,7 +125,11 @@ export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClo
       {preview && <div className="export-summary">
         <h3>{preview.title}</h3>
         <p>Revision {preview.version + 1} · {citationStyleLabels[preview.style]} · {verified ? "Verified ready" : "Draft"}</p>
-        <p>{preview.referenceCount} {preview.referenceCount === 1 ? "cited reference" : "cited references"}</p>
+        <p>{preview.referenceCount} {preview.referenceCount === 1 ? "cited reference" : "cited references"}
+          {contentCount(preview.tableCount, "table")}{contentCount(preview.figureCount, "figure")}{contentCount(preview.footnoteCount, "footnote")}
+        </p>
+        {Boolean(preview.figureCount) && <p>Word keeps the exact values editable. Its bars are static and stay the same size if you change a value.</p>}
+        {Boolean(preview.footnoteCount) && <p>Word uses native footnotes. The PDF lists numbered endnotes under Notes.</p>}
       </div>}
       <details className="panel detail-panel export-details">
         <summary>Page and appendix options</summary>

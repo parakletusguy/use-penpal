@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import type { Editor } from "@tiptap/core";
 import { Download } from "lucide-react";
+import { footnotePlainText } from "@/lib/workflow";
 import { manuscriptTableAttrs, tablePlainText } from "@/lib/manuscript-table";
 
 // Read the editor, even when the latest paste is too large for a saved revision.
@@ -9,6 +10,7 @@ export function draftRecoveryText(editor: Editor) {
   return editor.getText({
     blockSeparator: "\n\n",
     textSerializers: {
+      footnote: ({ node }) => footnotePlainText(String(node.attrs.note)),
       manuscriptTable: ({ node }) => {
         const table = manuscriptTableAttrs.safeParse(node.attrs);
         return table.success ? tablePlainText(table.data) : "[Table unavailable]";

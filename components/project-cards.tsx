@@ -3,11 +3,13 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useId, useRef, useState } from "react";
-import { Archive, ArrowRight, FolderOpen, Trash2 } from "lucide-react";
+import { Archive, ArrowRight, ClipboardList, FolderOpen, Trash2 } from "lucide-react";
 import { Modal } from "@/components/primitives";
 import { ProjectRequestError, requestJson } from "@/lib/api-client";
 import { folderLabels, projectActions, projectFolderPath, projectFolders, projectManagementInput,
   type ProjectAction, type ProjectFolder, type ProjectSummary } from "@/lib/project-management";
+import { reviewLabels } from "@/lib/research-profile";
+import type { DashboardProject } from "@/lib/repository";
 import { pathways, projectPath } from "@/lib/workflow";
 
 const actionLabels: Record<ProjectAction, string> = {
@@ -29,7 +31,44 @@ const emptyText: Record<ProjectFolder, { title: string; text: React.ReactNode }>
   trashed: { title: "Trash is empty", text: "Projects you move to Trash can be restored here." },
 };
 
-export function ProjectCards({ projects, folder }: { projects: ProjectSummary[]; folder: ProjectFolder }) {
+function ProjectActivity({ projects }: { projects: DashboardProject[] }) {
+  const recent = projects.flatMap(({ id, title, activity }) => activity?.savedAt
+    ? [{ id, title, savedAt: activity.savedAt, revision: activity.version + 1 }] : [])
+    .sort((a, b) => Date.parse(b.savedAt) - Date.parse(a.savedAt)).slice(0, 3);
+  const pending = projects.flatMap(({ id, title, activity }) => activity?.pending.length
+    ? [{ id, title, areas: activity.pending }] : []);
+  const count = pending.reduce((total, project) => total + project.areas.length, 0);
+  const incomplete = projects.some(project => !project.activity);
+
+  if (!recent.length && !pending.length) return incomplete
+    ? <p className="notice">Recent drafts and profile reminders are unavailable. You can still open your projects.</p>
+    : null;
+
+  return <section className="panel overview-card saved-sections" aria-labelledby="project-activity">
+    <h2 id="project-activity">{recent.length ? "Recent drafts" : "Profile reminders"}</h2>
+    {recent.length > 0 && <ul>
+      {recent.map(({ id, title, savedAt, revision }) => <li key={id}>
+        <div>
+          <Link className="inline-link" href={projectPath(id, "write")} prefetch={false}>
+            Resume {title}<ArrowRight size={16} aria-hidden="true" />
+          </Link>
+          <p>Revision {revision} · Saved <time dateTime={savedAt}>{updated.format(new Date(savedAt))} UTC</time></p>
+        </div>
+      </li>)}
+    </ul>}
+    {count > 0 && <details>
+      <summary>{count} {count === 1 ? "area needs" : "areas need"} review after profile changes</summary>
+      <ul>{pending.map(({ id, title, areas }) => <li key={id}>
+        <ClipboardList size={16} aria-hidden="true" />
+        <Link href={projectPath(id, "profile")} prefetch={false}>Review {title}</Link>
+        <span>{areas.map(area => reviewLabels[area]).join(" · ")}</span>
+      </li>)}</ul>
+    </details>}
+    {incomplete && <p>Some draft and profile details are unavailable.</p>}
+  </section>;
+}
+
+export function ProjectCards({ projects, folder }: { projects: DashboardProject[]; folder: ProjectFolder }) {
   const router = useRouter();
   const titleId = useId();
   const attempt = useRef<{ key: string; operationId: string } | null>(null);
@@ -94,11 +133,17 @@ export function ProjectCards({ projects, folder }: { projects: ProjectSummary[];
     {notice && <div className="notice project-notice" role="status">{notice.text}
       {notice.copy && <Link className="inline-link" href={projectPath(notice.copy)}>Open copy</Link>}
     </div>}
+    {folder === "active" && <ProjectActivity projects={projects} />}
+    {folder === "trashed" && projects.length > 0 && <p className="notice">
+      Restore a project to open it. You can still export projects in Trash or request permanent deletion in{" "}
+      <Link className="inline-link" href="/app/settings/privacy" prefetch={false}>Data and privacy</Link>.
+    </p>}
     {projects.length ? <ul className="project-grid">
       {projects.map((project) => <li className="panel project-card" key={project.id}>
         <span className="tile-icon"><FolderIcon size={22} aria-hidden="true" /></span>
         <h2>{project.title}</h2>
         <p>{pathways.find(({ id }) => id === project.pathway)?.label} · {project.mode === "proposal" ? "Research proposal" : "Completed study"}</p>
+        {project.activity && project.activity.version > 0 && <p>Draft revision {project.activity.version + 1}</p>}
         <p>Updated <time dateTime={project.updated_at}>{updated.format(new Date(project.updated_at))} UTC</time></p>
         {folder !== "trashed" && <Link className="inline-link" href={projectPath(project.id)}>
           Open project<span className="sr-only"> {project.title}</span> <ArrowRight size={16} aria-hidden="true" />

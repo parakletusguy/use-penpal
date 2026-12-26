@@ -2,7 +2,7 @@ import { z } from "zod";
 import { projectDetails, projectTopic } from "./project-details.ts";
 import { manuscriptTableBlock } from "./manuscript-table.ts";
 import { openAlexCountries } from "./openalex-countries.ts";
-import { outlineTemplates, templatesFor } from "./outline.ts";
+import { outlineTemplates, templatesFor, withPathwayOutline } from "./outline.ts";
 
 export const pathways = [
   { id: "undergraduate", label: "Undergraduate project", heading: "Measuring the research topic" },
@@ -147,7 +147,15 @@ export type EvidenceHit = EvidenceResult & { match: "keyword" | "meaning" | "bot
 export type MeaningCoverage = "off" | "complete" | "partial" | "unavailable" | "limited";
 
 const marks = z.array(z.strictObject({ type: z.enum(["bold", "italic"]) })).max(2);
+export const footnoteText = z.string().trim().min(1).max(1000).refine(value =>
+  value.isWellFormed() && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\uFFFC\uFFFE\uFFFF]/u.test(value));
+
+export function footnotePlainText(note: string) {
+  return " [Footnote · " + note + "]";
+}
+
 const inlineNode = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("footnote"), attrs: z.strictObject({ note: footnoteText }) }),
   z.strictObject({ type: z.literal("text"), text: z.string().min(1).max(25_000), marks: marks.optional() }),
   z.strictObject({ type: z.literal("hardBreak"), marks: marks.optional() }),
   z.strictObject({ type: z.literal("citation"), attrs: z.strictObject({ sourceId: z.uuid() }) }),
@@ -183,6 +191,17 @@ export const draftSchema = z.strictObject({
   }
   return document;
 });
+// A newer editor may have written nodes this build cannot preserve. Check the
+// stored shape before expanding legacy outlines or letting the editor save.
+export function editableDraft(document: unknown, pathway: StudyPathway, mode: StudyMode): Draft | null {
+  const parsed = draftSchema.safeParse(document);
+  if (!parsed.success) return null;
+  const expanded = withPathwayOutline(parsed.data, pathway, mode);
+  if (expanded === parsed.data) return parsed.data;
+  const result = draftSchema.safeParse(expanded);
+  return result.success ? result.data : null;
+}
+
 export const draftVersionSchema = z.number().int().nonnegative().max(2_000_000_000);
 export const draftInput = z.object({
   version: draftVersionSchema,

@@ -63,8 +63,18 @@ async function runExport(request: Request, { params }: Context, settings: Export
     const fingerprint = createHash("sha256").update(JSON.stringify([project.id, manuscript, readiness, pdfAvailable])).digest("hex");
     if (format.data === "preview") {
       const { version, savedAt, style, title, filename, outline, referenceCount, warnings, pageSize } = manuscript;
+      // Count saved manuscript content only, excluding tables added by the evidence audit.
+      let tableCount = 0, figureCount = 0, footnoteCount = 0;
+      for (const block of normalized.document.content) {
+        if (block.type === "manuscriptTable") {
+          if (block.attrs.figure === "bar") figureCount++;
+          else tableCount++;
+        } else if (block.type === "paragraph") {
+          for (const node of block.content ?? []) if (node.type === "footnote") footnoteCount++;
+        }
+      }
       return reply({ version, savedAt, style, title, filename, outline, referenceCount, warnings, pageSize, fingerprint, pdfAvailable,
-        readiness: { eligible, profileVersion, checks: checklist } });
+        tableCount, figureCount, footnoteCount, readiness: { eligible, profileVersion, checks: checklist } });
     }
     if (query.get("preview") !== fingerprint) {
       return reply({ error: "The export preview has changed. Refresh the preview before downloading." }, 409);

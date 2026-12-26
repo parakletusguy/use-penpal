@@ -22,6 +22,7 @@ export type ImportState = "ready" | "partial" | "needs-text" | "failed" | "archi
 export type ImportedSection = {
   heading: string; paragraphs: string[];
   lists?: { index: number; kind: "bullet" | "number" }[];
+  footnotes?: { index: number; offset: number; note: string }[];
   tables?: { afterParagraphs: number; table: ManuscriptTableAttrs }[];
 };
 export type ImportExtraction = { state: Exclude<ImportState, "archived">; sections: ImportedSection[]; notices: string[] };
@@ -54,12 +55,26 @@ export function guessImportMapping(heading: string, outline: DraftSection["attrs
   return matched ? { kind: "section", id: matched.id } : { kind: "skip" };
 }
 
-function toParagraph(text: string, listKind?: "bullet" | "number"): Draft["content"][number] {
-  const content: Array<{ type: "text"; text: string } | { type: "hardBreak" }> = [];
-  for (const [index, line] of text.split("\n").entries()) {
-    if (index) content.push({ type: "hardBreak" });
-    if (line) content.push({ type: "text", text: line });
+export function importedInlineContent(text: string, notes: { offset: number; note: string }[] = []) {
+  const content: NonNullable<Extract<Draft["content"][number], { type: "paragraph" }>["content"]> = [];
+  function append(part: string) {
+    for (const [index, line] of part.split("\n").entries()) {
+      if (index) content.push({ type: "hardBreak" });
+      if (line) content.push({ type: "text", text: line });
+    }
   }
+  let start = 0;
+  for (const { offset, note } of notes) {
+    append(text.slice(start, offset));
+    content.push({ type: "footnote", attrs: { note } });
+    start = offset;
+  }
+  append(text.slice(start));
+  return content;
+}
+
+function toParagraph(text: string, listKind?: "bullet" | "number", notes?: ImportedSection["footnotes"]): Draft["content"][number] {
+  const content = importedInlineContent(text, notes);
   return { type: "paragraph", ...(listKind && { attrs: { listKind } }), content };
 }
 
@@ -74,8 +89,14 @@ export function importedBlocks(section: ImportedSection): Draft["content"] {
     after.set(index, list);
   }
   const kinds = new Map(section.lists?.map(({ index, kind }) => [index, kind]));
+  const notes = new Map<number, NonNullable<ImportedSection["footnotes"]>>();
+  for (const entry of section.footnotes ?? []) {
+    const list = notes.get(entry.index) ?? [];
+    list.push(entry);
+    notes.set(entry.index, list);
+  }
   return [...(after.get(0) ?? []), ...section.paragraphs.flatMap((text, index) => [
-    toParagraph(text, kinds.get(index)), ...(after.get(index + 1) ?? []),
+    toParagraph(text, kinds.get(index), notes.get(index)), ...(after.get(index + 1) ?? []),
   ])];
 }
 

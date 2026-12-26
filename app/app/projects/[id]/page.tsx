@@ -26,11 +26,11 @@ import { readGuideSources } from "@/lib/manuscript-imports";
 import { readMethodsWorkspace } from "@/lib/methods-revisions";
 import { resolveMethodsQuotes } from "@/lib/methods-quotations";
 import { getProject, getSavedSource, listSources } from "@/lib/repository";
-import { outlineOf, withPathwayOutline } from "@/lib/outline";
+import { outlineOf } from "@/lib/outline";
 import { pendingProfileReviews, reviewLabels, stageLabels } from "@/lib/research-profile";
 import { profileBaseline, readProfileRevision, readProfileReviews } from "@/lib/research-profiles";
 import { requireSession } from "@/lib/supabase";
-import { evidencePassageNumber, pathways, projectIdSchema, projectPath, sourcePath } from "@/lib/workflow";
+import { editableDraft, evidencePassageNumber, pathways, projectIdSchema, projectPath, sourcePath } from "@/lib/workflow";
 
 type Props = {
   params: Promise<{ id: string }>;
@@ -75,7 +75,8 @@ export default async function Workspace({ params, searchParams }: Props) {
   if (!project) notFound();
   const resultsTab = view === "review" && search.tab === "results" && project.mode === "completed";
   const previous = view === "overview" && project.draft_version > 0
-    ? await readRevision(session, project, project.draft_version - 1).catch(() => null) : null;
+    ? await readRevision(session, project, project.draft_version - 1, { expandOutline: false }).catch(() => null) : null;
+  const previousDocument = previous ? editableDraft(previous.document, project.pathway, project.mode) : null;
   const runId = projectIdSchema.safeParse(search.run);
   const dataset = projectIdSchema.safeParse(search.dataset);
   const wantsResults = view === "write" && project.mode === "completed" && search.run !== undefined;
@@ -89,7 +90,9 @@ export default async function Workspace({ params, searchParams }: Props) {
   const guides = view === "profile"
     ? await readGuideSources(session, id, (profile.profile.citedRules ?? []).map(({ sourceId }) => sourceId)) : [];
   const pending = pendingProfileReviews(reviews);
-  const manuscript = showsProfile || resultsTab || view === "notes" ? withPathwayOutline(project.draft, project.pathway, project.mode) : null;
+  const needsManuscript = showsProfile || resultsTab || view === "notes";
+  const manuscript = needsManuscript ? editableDraft(project.draft, project.pathway, project.mode) : null;
+  const outline = manuscript ? outlineOf(manuscript) : [];
   const journalContext = journalTab && manuscript ? { title: project.title, topic: profile.profile.topic, abstract: savedManuscriptAbstract(manuscript) } : null;
   const currentPathway = pathways.find((item) => item.id === project.pathway) ?? pathways[0];
   const sourceId = projectIdSchema.safeParse(search.source);
@@ -112,6 +115,13 @@ export default async function Workspace({ params, searchParams }: Props) {
       <div className="workspace">
         <WorkspaceNav projectId={id} view={view} />
         <main id="main-content" tabIndex={-1} className="workspace-main">
+          {needsManuscript && !manuscript && <>
+            {view === "write" && <header className="page-heading"><h1>Saved manuscript</h1></header>}
+            <p className="notice warning" role="alert">
+              This version of PenPal cannot edit revision {project.draft_version + 1}. Your saved manuscript is unchanged.{" "}
+              <Link className="inline-link" href="/app/settings/privacy#data-export-title">Download a project copy in Data and privacy</Link>.
+            </p>
+          </>}
           {view === "literature" ? <>
             {pending.some(({ area }) => area === "citations") && <p className="notice warning profile-banner">
               Research profile changes flagged citations and claims for review.{" "}
@@ -123,9 +133,9 @@ export default async function Workspace({ params, searchParams }: Props) {
               meaningAvailable={enabledModelTask("evidence-search")} synthesisAvailable={enabledModelTask("synthesis")}
               matrixAvailable={enabledModelTask("matrix-extraction")} />
           </>
-            : view === "profile" && manuscript ? <ResearchProfileForm key={id} projectId={id}
-              initial={profile} initialReviews={reviews} initialGuides={guides} outline={outlineOf(manuscript)} />
-            : view === "write" && manuscript ? <Writing key={id} id={id} ownerId={session.id} title={project.title}
+            : view === "profile" ? <ResearchProfileForm key={id} projectId={id}
+              initial={profile} initialReviews={reviews} initialGuides={guides} outline={outline} />
+            : view === "write" ? manuscript && <Writing key={id} id={id} ownerId={session.id} title={project.title}
               document={manuscript} version={project.draft_version} initialCitationStyle={project.citation_style}
               profileTopic={profile.profile.topic} profileReviews={pending.filter(({ area }) => area !== "analysis").map(({ area }) => reviewLabels[area])}
               requestedSection={typeof search.section === "string" ? search.section.slice(0, 72) : undefined}
@@ -144,7 +154,8 @@ export default async function Workspace({ params, searchParams }: Props) {
                   href={projectPath(id, "review") + "&tab=results"} aria-current={resultsTab ? "page" : undefined}>Check reported results</Link>}
                 <Link className="button secondary" href={projectPath(id, "review") + "&tab=journals"} aria-current={journalTab ? "page" : undefined}>Journal match</Link>
               </nav>
-              {resultsTab && manuscript ? <ResultsReview document={manuscript} projectId={id} version={project.draft_version}
+              {(resultsTab || journalTab) && !manuscript ? null
+                : resultsTab && manuscript ? <ResultsReview document={manuscript} projectId={id} version={project.draft_version}
                 session={session} requestedPage={search.resultPage} />
                 : journalContext ? <JournalMatching key={id + ":" + project.draft_version} projectId={id} title={project.title}
                 version={project.draft_version} keywords={initialJournalKeywords(journalContext)} hasAbstract={Boolean(journalContext.abstract)} />
@@ -152,7 +163,7 @@ export default async function Workspace({ params, searchParams }: Props) {
             </>
             : view === "methods" && methods ? <MethodsPlanEditor key={id} projectId={id}
               initial={methods} initialQuotes={methodsQuotes} sources={sources.map(({ id, title }) => ({ id, title }))} />
-            : view === "notes" && manuscript ? <ProjectNotes session={session} projectId={id} outline={outlineOf(manuscript)}
+            : view === "notes" ? <ProjectNotes session={session} projectId={id} outline={outline}
               sources={sources} requestedNote={search.note} newNote={search.new === "1"} page={notePage} />
               : (
                 <>
@@ -161,7 +172,7 @@ export default async function Workspace({ params, searchParams }: Props) {
                     <p>{currentPathway.label} · {project.mode === "proposal" ? "Research proposal" : "Completed study"}</p>
                   </header>
                   {manuscript && <SavedSections projectId={id} document={manuscript}
-                    version={project.draft_version} previous={previous?.document} />}
+                    version={project.draft_version} previous={previousDocument ?? undefined} />}
                   <article className="panel first-task">
                     <span className="tile-icon"><Search size={24} aria-hidden="true" /></span>
                     <h2>Find sources for your {project.mode === "proposal" ? "proposal" : "study"}</h2>
@@ -185,7 +196,7 @@ export default async function Workspace({ params, searchParams }: Props) {
                       <h2>Project outline</h2>
                       <ul>
                         <li><FileText size={17} aria-hidden="true" /><Link href={projectPath(id, "write")}>
-                          Open draft{manuscript && " · " + outlineOf(manuscript).filter(({ level }) => level === 1).length + " chapters"}
+                          Open draft{manuscript && " · " + outline.filter(({ level }) => level === 1).length + " chapters"}
                         </Link></li>
                         <li><Link href={projectPath(id, "review")}>Review manuscript</Link></li>
                       </ul>

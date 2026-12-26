@@ -3,16 +3,17 @@ import type { Draft, DraftSection } from "./workflow.ts";
 
 function sections(document: Draft) {
   type Entry = DraftSection["attrs"] & {
-    words: number; citations: number; tables: number; blocks: Draft["content"];
+    words: number; citations: number; tables: number; figures: number; blocks: Draft["content"];
   };
   const result = new Map<string, Entry>();
   let section: Entry | undefined;
   for (const block of document.content) {
     if (block.type === "sectionHeading") {
-      section = { ...block.attrs, words: 0, citations: 0, tables: 0, blocks: [] };
+      section = { ...block.attrs, words: 0, citations: 0, tables: 0, figures: 0, blocks: [] };
       result.set(section.id, section);
     } else if (section && block.type === "manuscriptTable") {
-      section.tables++;
+      if (block.attrs.figure === "bar") section.figures++;
+      else section.tables++;
       section.blocks.push(block);
     } else if (section && block.type === "paragraph" && block.content) {
       // The editor adds default list attributes on first save. Ignore those and blank placeholders.

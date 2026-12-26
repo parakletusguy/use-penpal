@@ -131,6 +131,7 @@ export function RevisionHistory({ projectId, savedVersion, canRestore, citations
     }
   }
 
+  const selectedEntry = page?.revisions.find(entry => entry.version === selected);
   const oldLines = available ? revisionLines(available.selected.document, citations[available.selected.citation_style]) : [];
   const latestLines = available ? revisionLines(available.current.document, citations[available.current.citation_style]) : [];
   const { removed, added } = compareRevisionLines(oldLines, latestLines);
@@ -163,10 +164,10 @@ export function RevisionHistory({ projectId, savedVersion, canRestore, citations
         <p className="profile-field-note" role="status" aria-atomic="true">
           {available ? describeComparison(available, added.size, removed.size) : !error && "Loading comparison…"}
         </p>
-        {available && <button className="button secondary" type="button" disabled={restoring}
-          onClick={() => onExport(available.selected.version)}>Export this revision</button>}
-        {available?.selected.import_id && <p>
-          <a className="inline-link" href={"/api/projects/" + projectId + "/imports/" + available.selected.import_id + "?download=1"} download>
+        {selectedEntry && <button className="button secondary" type="button" disabled={restoring}
+          onClick={() => onExport(selectedEntry.version)}>Export this revision</button>}
+        {selectedEntry?.import_id && <p>
+          <a className="inline-link" href={"/api/projects/" + projectId + "/imports/" + selectedEntry.import_id + "?download=1"} download>
             Download original manuscript
           </a>
         </p>}

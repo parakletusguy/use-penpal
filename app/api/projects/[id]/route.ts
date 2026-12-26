@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
-import { ownsProject, saveDoiSource, saveManualSource, saveSource } from "@/lib/repository";
+import { getProject, ownsProject, saveDoiSource, saveManualSource, saveSource } from "@/lib/repository";
 import { commitRevision } from "@/lib/revisions";
 import { dailyLimitMessage, discoveryRetryAfter, executeDiscoverySearch,
   logDiscoveryQuota, reserveDiscoveryAttempt } from "@/lib/discovery-search";
 import { normalizeDoi } from "@/lib/providers";
 import { getSession } from "@/lib/supabase";
-import { doiSourceInput, draftInput, manualSourceInput, projectIdSchema, searchInput, sourceInput } from "@/lib/workflow";
+import { doiSourceInput, draftInput, editableDraft, manualSourceInput, projectIdSchema, searchInput, sourceInput } from "@/lib/workflow";
 
 export const runtime = "nodejs";
 type Context = { params: Promise<{ id: string }> };
@@ -31,7 +31,13 @@ async function handle(request: Request, context: Context, operation: Operation) 
   try {
     const session = await getSession();
     if (!session) return fail("Sign in again to continue.", 401);
-    if (!await ownsProject(session, id)) return fail("Project not found.", 404);
+    if (operation === "draft") {
+      const project = await getProject(session, id);
+      if (!project) return fail("Project not found.", 404);
+      if (!editableDraft(project.draft, project.pathway, project.mode)) {
+        return fail("This version of PenPal cannot edit the saved manuscript. Download a project copy in Data and privacy.", 422);
+      }
+    } else if (!await ownsProject(session, id)) return fail("Project not found.", 404);
 
     const raw = await request.text();
     if (raw.length > 200_000) return fail("This draft exceeds the supported size.", 413);

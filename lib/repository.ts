@@ -4,7 +4,7 @@ import { getSession, writer } from "@/lib/supabase";
 import type { DiscoveryRecord, DuplicateReview, ManualSourceInput, Project,
   ReferenceRecord, SavedSource, SourceSaveResponse, Verification } from "@/lib/workflow";
 import { consentVersion } from "@/lib/workflow";
-import type { ResearchProfile } from "@/lib/research-profile";
+import type { ProfileReview, ResearchProfile, ReviewArea } from "@/lib/research-profile";
 import { getWork, resolveDoi, verifyWork, type VerificationResult } from "@/lib/providers";
 import { reserveDiscoveryAttempt } from "@/lib/discovery-search";
 import type { PublicationStatus } from "@/lib/publication-status";
@@ -16,7 +16,38 @@ const summaries = "id,title,pathway,mode,updated_at";
 const managedSummaries = `${summaries},lifecycle,management_version` as const;
 const columns = summaries + ",draft,draft_version,citation_style";
 
-export async function listProjects(session: Session, folder: ProjectFolder = "active") {
+export type DashboardProject = ProjectSummary & {
+  activity?: { version: number; savedAt: string | null; pending: ReviewArea[] };
+};
+type ProjectActivityRow = ProjectSummary & {
+  draft_version: number;
+  research_project_revisions: { version: number; created_at: string }[];
+  research_profile_reviews: Pick<ProfileReview, "area" | "changed_version" | "reviewed_version">[];
+};
+
+export async function listProjects(session: Session, folder: ProjectFolder = "active"): Promise<DashboardProject[]> {
+  if (folder === "active") {
+    // One owner-scoped query. Embed only the latest save and the three possible profile flags.
+    const { data, error } = await session.client.from("research_projects")
+      .select(`${managedSummaries},draft_version,research_project_revisions(version,created_at),research_profile_reviews(area,changed_version,reviewed_version)`)
+      .eq("owner_id", session.id).eq("lifecycle", folder)
+      .order("updated_at", { ascending: false }).order("id")
+      .order("version", { referencedTable: "research_project_revisions", ascending: false })
+      .limit(1, { referencedTable: "research_project_revisions" });
+    if (!error && data) {
+      return (data as unknown as ProjectActivityRow[]).map(({
+        draft_version: version, research_project_revisions: revisions, research_profile_reviews: reviews, ...project
+      }) => {
+        if (!Array.isArray(revisions) || !Array.isArray(reviews)) return project;
+        // A rename or restore can change updated_at without saving the manuscript.
+        const last = revisions[0];
+        const savedAt = last?.version === version && Number.isFinite(Date.parse(last.created_at)) ? last.created_at : null;
+        const pending = reviews.filter(row => row.reviewed_version !== row.changed_version).map(row => row.area);
+        return { ...project, activity: { version, savedAt, pending } };
+      });
+    }
+  }
+  // Keep projects accessible if the deployment cannot load the embedded activity.
   const { data, error } = await session.client.from("research_projects")
     .select(managedSummaries).eq("owner_id", session.id).eq("lifecycle", folder)
     .order("updated_at", { ascending: false }).order("id");

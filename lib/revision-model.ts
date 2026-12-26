@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { citationLabels, type CitationOption } from "./citation-labels.ts";
 import { tablePlainText } from "./manuscript-table.ts";
-import { citationStyleSchema, citedSourceIds, draftSchema, draftVersionSchema, type CitationStyle, type Draft } from "./workflow.ts";
+import { citationStyleSchema, citedSourceIds, draftSchema, footnotePlainText, draftVersionSchema, type CitationStyle, type Draft } from "./workflow.ts";
 
 export type RevisionOrigin = "initial" | "manual" | "autosave" | "restored";
 export type RevisionSummary = {
@@ -51,6 +51,7 @@ export function revisionLines(document: Draft, catalog: CitationOption[]) {
     const text = block.content?.map((node) => {
       if (node.type === "text") return node.text;
       if (node.type === "hardBreak") return "\n";
+      if (node.type === "footnote") return footnotePlainText(node.attrs.note);
       return citations.get(node.attrs.sourceId)?.inline ?? "[Unresolved citation]";
     }).join("");
     return text ? [text] : [];
