@@ -20,12 +20,33 @@ export type DatasetSummary = {
 };
 const label = z.string().trim().min(1).max(180).refine((value) => value.isWellFormed() && !/\p{Cc}/u.test(value));
 const missingToken = z.string().trim().min(1).max(80).refine((value) => value.isWellFormed() && !/\p{Cc}/u.test(value));
-const datasetColumnInput = z.strictObject({ name: label, type: z.enum(datasetTypes), included: z.boolean(), trimText: z.boolean(),
+const measurementUnit = z.string().trim().min(1).max(32)
+  .refine(value => value.isWellFormed() && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value), "Use a single line for the unit.");
+
+// The label travels through the existing job and saved dataset revision.
+// An unlabelled column keeps exactly the same name, including on historical replays.
+export function datasetColumnLabel(column: { name: string; unit?: string }) {
+  return column.unit ? column.name + " (" + column.unit + ")" : column.name;
+}
+
+const datasetColumnInput = z.strictObject({ name: label, unit: measurementUnit.optional(), type: z.enum(datasetTypes), included: z.boolean(), trimText: z.boolean(),
   missingTokens: z.array(missingToken).max(16).transform((values) => [...new Set(values)]) });
 export const datasetSettings = z.array(datasetColumnInput).min(1).max(datasetMaxColumns).superRefine((columns, context) => {
   if (!columns.some(({ included }) => included)) context.addIssue({ code: "custom", message: "Keep at least one column." });
   const names = columns.map(({ name }) => name.toLowerCase());
   if (new Set(names).size !== names.length) context.addIssue({ code: "custom", message: "Use a different name for each column." });
+  const labels = new Set<string>();
+  for (const column of columns) {
+    if (column.unit && column.type !== "number") {
+      context.addIssue({ code: "custom", message: "Only numeric columns can have a measurement unit." });
+    }
+    const display = datasetColumnLabel(column);
+    if (display.length > 180) {
+      context.addIssue({ code: "custom", message: "Shorten the column name or unit to fit 180 characters including parentheses." });
+    }
+    if (labels.has(display.toLowerCase())) context.addIssue({ code: "custom", message: "Column names must remain distinct with their units." });
+    labels.add(display.toLowerCase());
+  }
 });
 export type DatasetColumnSetting = z.infer<typeof datasetColumnInput>;
 export const datasetEditInput = z.strictObject({

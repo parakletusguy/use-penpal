@@ -64,17 +64,25 @@ export function manuscriptRuns(document: Draft, onDamaged?: (place: Place) => vo
 function summaryChanges(draft: string, saved: string) {
   const values = (text: string) => {
     const tokens: string[] = [];
-    const skeleton = text.replace(/[^\S\n]+/gu, " ").replace(
-      /[+−-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)(?:[eE][+−-]?\d+)?/gu,
-      token => { tokens.push(token); return "\u0000"; });
-    return { tokens, skeleton };
+    const labels: string[] = [];
+    // Keep column labels and comparison groups literal. For example the
+    // groups “01” and “1” can identify different study participants.
+    const skeleton = text.replace(
+      /“[^”\r\n]+”|[+−-]?(?:(?:\d{1,3}(?:[,\u00a0\u2009\u202f ]\d{3})+|\d+)(?:\.\d+)?|\.\d+)(?:[eE][+−-]?\d+)?/gu,
+      token => {
+        if (token.startsWith("“")) { labels.push(token); return "\u0001"; }
+        tokens.push(token);
+        return "\u0000";
+      }).replace(/[^\S\n]+/gu, " ");
+    return { tokens, labels, skeleton };
   };
   const current = values(draft), original = values(saved);
-  if (current.skeleton !== original.skeleton || current.tokens.length !== original.tokens.length) return [];
+  if (current.skeleton !== original.skeleton || current.tokens.length !== original.tokens.length ||
+      current.labels.length !== original.labels.length) return null;
   // Keep decimal precision when matching equivalent spellings, including
   // exponent notation. Rounding both values to a JS number could hide an edit.
   const decimal = (token: string) => {
-    const [value, exponent = "0"] = token.replaceAll(",", "").replaceAll("−", "-").toLowerCase().split("e");
+    const [value, exponent = "0"] = token.replace(/[,\u00a0\u2009\u202f ]/gu, "").replaceAll("−", "-").toLowerCase().split("e");
     const [whole, fraction = ""] = value.replace(/^[+-]/u, "").split(".");
     const digits = (whole + fraction).replace(/^0+/u, "");
     if (!digits) return "0";
@@ -85,10 +93,15 @@ function summaryChanges(draft: string, saved: string) {
     return (value.startsWith("-") ? "-" : "") + digits.slice(0, end) + "e" +
       (scale - fraction.length + digits.length - end);
   };
-  return original.tokens.flatMap((value, index) => {
+  const labels = original.labels.flatMap((value, index) => {
+    const entered = current.labels[index];
+    return entered === value ? [] : [{ position: index + 1, draft: entered, saved: value }];
+  });
+  const numbers = original.tokens.flatMap((value, index) => {
     const entered = current.tokens[index];
     return decimal(entered) === decimal(value) ? [] : [{ position: index + 1, draft: entered, saved: value }];
   });
+  return { labels, numbers };
 }
 
 export function compareResults(place: ResultsLocation, preview: ResultsPreview) {
@@ -99,9 +112,11 @@ export function compareResults(place: ResultsLocation, preview: ResultsPreview) 
   else if (!matchesAnalysisReference(place.reference, preview)) warnings.push("The run label or dataset revision differs.");
   if (place.table && !matchesAnalysisReference(place.table.reference, preview)) warnings.push("The table caption differs.");
   const edited = place.preceding !== preview.summary;
-  const numbers = edited && !captionOnly ? summaryChanges(place.preceding, preview.summary) : [];
+  const aligned = edited && !captionOnly ? summaryChanges(place.preceding, preview.summary) : null;
+  const { numbers, labels } = aligned ?? { numbers: [], labels: [] };
   if (numbers.length) warnings.push("The numbers in this summary differ from the saved run.");
-  else if (edited) warnings.push("The original summary is absent or edited. Check the values in your wording.");
+  if (labels.length) warnings.push("A column, unit or group label in the summary differs from the saved run.");
+  if (edited && !aligned) warnings.push("The original summary is absent or edited. Check the values in your wording.");
   if (!captionOnly && (place.cautions.length !== preview.warnings.length ||
       place.cautions.some((value, index) => value !== preview.warnings[index]))) {
     warnings.push("The cautions beside the reference differ from the saved run.");
@@ -121,7 +136,7 @@ export function compareResults(place: ResultsLocation, preview: ResultsPreview) 
       }
     }
   }
-  return { changes, warnings, ...(numbers.length ? { numbers } : {}) };
+  return { changes, warnings, ...(numbers.length ? { numbers } : {}), ...(labels.length ? { labels } : {}) };
 }
 
 export const resultsPageSize = 6;

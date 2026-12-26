@@ -107,7 +107,10 @@ const factLine = /^\s*(objective(?:\s+\d{1,3})?|research design|study design|dat
 const studyLine = /^\s*((?:(?:planned|analysed|analyzed)\s+)?(?:(?:total\s+)?sample size|n(?=\s*[:=])|(?:(?:research|analysis|statistical)\s+)?method|method of analysis))\s*[:=–—]\s*(\S.*?)\s*$/iu;
 const namedDefinition = /^(.{1,100}?)\s+(?:[–—=-])\s+(.+)$/u;
 function crossChapter(rows: Row[]): Candidate[] {
-  const recorded = new Map<string, { value: string; row: Row; line: string }>();
+  type Entry = { value: string; row: Row; line: string };
+  // A single chapter can give two different figures for the same label.
+  // Keep two distinct examples so a later match cannot hide the other one.
+  const recorded = new Map<string, Entry[]>();
   const findings: Candidate[] = [];
   for (const row of rows) {
     if (!row.chapter || ["references", "appendices"].includes(row.chapter.id)) continue;
@@ -133,9 +136,14 @@ function crossChapter(rows: Row[]): Candidate[] {
         label = (label === "variable" ? "variable " : "term ") + norm(definition[1]);
         value = norm(definition[2]);
       }
-      const previous = recorded.get(label);
-      if (!previous) recorded.set(label, { value, row, line });
-      else if (previous.row.chapter?.id !== row.chapter.id && previous.value !== value) {
+      const examples = recorded.get(label) ?? [];
+      const chapter = row.chapter.id;
+      const previous = examples.find(entry => entry.row.chapter?.id !== chapter && entry.value !== value);
+      if (examples.length < 2 && !examples.some(entry => entry.value === value)) {
+        examples.push({ value, row, line });
+        recorded.set(label, examples);
+      }
+      if (previous) {
         const name = label[0].toUpperCase() + label.slice(1);
         findings.push({ category: "consistency", severity: "major", title: name + " differs across chapters",
           rationale: "These chapters record different values or wording under the same label.",

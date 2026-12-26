@@ -139,15 +139,22 @@ export function buildAnalysisArchive(run: AnalysisRun, source: DatasetSource,
   }
   const { dictionary } = inspectDataset(content, settings);
   const ids = scope === "selected" ? input.columns.map(({ id }) => id) : undefined;
-  const quality = (ids ? ids.map(id => dictionary[id - 1]) : dictionary).flatMap(({ column, missing, invalid }) => {
+  // Derive both the header and the rows from the exported columns of this saved revision.
+  const retained = (ids ? ids.map(id => dictionary[id - 1]) : dictionary).flatMap(({ column, missing, invalid }) => {
     const setting = settings[column - 1];
-    return setting.included ? [[column, setting.name, setting.type, missing, invalid]] : [];
+    if (!setting.included) return [];
+    const unit = setting.type === "number" ? setting.unit : undefined;
+    return [{ column, name: setting.name, type: setting.type, missing, invalid, unit }];
   });
+  const withUnits = retained.some(({ unit }) => Boolean(unit));
+  const header = ["Column ID", "Cleaned name", "Type", "Missing cells", "Invalid cells", ...(withUnits ? ["Unit"] : [])];
+  const quality = retained.map(({ column, name, type, missing, invalid, unit }) =>
+    [column, name, type, missing, invalid, ...(withUnits ? [unit ?? null] : [])]);
   const files: Record<string, Uint8Array> = {
     "job.json": job,
     ...runtime,
     "cleaned-data.csv": cleanedDatasetCsv(content, settings, ids),
-    "column-dictionary.csv": csv([["Column ID", "Cleaned name", "Type", "Missing cells", "Invalid cells"], ...quality]),
+    "column-dictionary.csv": csv([header, ...quality]),
     "results.json": asJson(run.result),
     "report.md": strToU8(report(run)),
     "README.txt": strToU8([
@@ -161,6 +168,11 @@ export function buildAnalysisArchive(run: AnalysisRun, source: DatasetSource,
         "Labels and values can still identify people. Check all files before sharing.",
       ] : ["The cleaned CSV includes every retained column in the selected dataset revision."]),
       "Missing and invalid cells appear blank. The column dictionary records separate totals.",
+      ...(withUnits ? [
+        "The Unit column records units declared for numeric columns in this dataset revision. A blank means no unit was recorded.",
+        "Match the cleaned CSV headers to Cleaned name. Analysis labels include declared units in parentheses.",
+        "Unit labels do not convert values. Check that measurements use compatible units before comparing them.",
+      ] : []),
       "Spreadsheet-facing exports prefix formula-like text with an apostrophe.",
       "job.json preserves the exact analysis input and the distinction between missing and invalid values.",
       "results.json is a formatted copy of the saved result. Its file hash is listed under files in the manifest.",

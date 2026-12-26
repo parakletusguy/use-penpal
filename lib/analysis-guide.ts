@@ -1,7 +1,7 @@
 import { supportsJamovi, type AnalysisParameters } from "./analysis-job.ts";
 import type { AnalysisRun } from "./analysis-run.ts";
 import { matchesRecordedAnalysis } from "./analysis-writing.ts";
-import type { DatasetColumnSetting } from "./dataset.ts";
+import { datasetColumnLabel, type DatasetColumnSetting } from "./dataset.ts";
 
 type Procedure = AnalysisParameters["procedure"];
 type Role = "number" | "category" | "any";
@@ -68,7 +68,8 @@ export const analysisGuide: Record<Procedure, Guide> = {
 
 // Column types constrain the controls. Only the researcher can identify the study design.
 export function analysisColumns(settings: DatasetColumnSetting[], procedure: Procedure, first = "") {
-  const columns = settings.flatMap(({ included, name, type }, index) => included ? [{ id: index + 1, name, type }] : []);
+  const columns = settings.flatMap((column, index) => column.included
+    ? [{ id: index + 1, name: datasetColumnLabel(column), type: column.type }] : []);
   const candidates = (role: Role) => columns.filter(({ type }) => role === "any" ||
     (role === "category" ? type === "text" || type === "boolean" : type === "number"));
   const [a, b] = analysisGuide[procedure].inputs;

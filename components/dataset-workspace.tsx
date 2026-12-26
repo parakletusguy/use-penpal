@@ -1,13 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { Download, Upload } from "lucide-react";
 import { AnalysisHelp } from "@/components/analysis-help";
 import { AnalysisWorkspace } from "@/components/analysis-workspace";
 import { requestJson } from "@/lib/api-client";
 import { recoverDatasetImport } from "@/lib/dataset-recovery";
 import { downloadSheet } from "@/lib/spreadsheet-csv";
-import { datasetEditInput, datasetMaxBytes, datasetTypeLabels, datasetTypes,
+import { datasetColumnLabel, datasetEditInput, datasetMaxBytes, datasetTypeLabels, datasetTypes,
   type DatasetColumnSetting, type DatasetSummary, type DatasetView } from "@/lib/dataset";
 
 type DatasetList = {
@@ -21,7 +21,7 @@ const errorText = (fault: unknown) => fault instanceof Error ? fault.message : "
 const timeout = () => AbortSignal.timeout(25_000);
 
 function RowsPreview({ view }: { view: DatasetView }) {
-  const visible = view.settings.flatMap((setting, index) => setting.included ? [{ index, name: setting.name }] : []);
+  const visible = view.settings.flatMap((setting, index) => setting.included ? [{ index, name: datasetColumnLabel(setting) }] : []);
   return <section className="form-stack" aria-label="Data preview">
     <h3>Data preview</h3>
     <p className="profile-field-note">First {view.preview.length} of {localNumber.format(view.dataset.row_count)} data rows. Row numbers refer to the source file.</p>
@@ -54,11 +54,11 @@ function DataQuality({ view, column, busy, source, inspect }: {
     const filename = "dataset-" + view.dataset.id + "-revision-" + view.revision + (isPreview ? "-preview" : "") + "-dictionary.csv";
     downloadSheet(filename, [
       ["Base revision", "Settings", "Rows", "Column", "Source header", "Column name", "Inferred type", "Column type",
-        "Included", "Trim text", "Missing-value codes", "Missing", "Invalid"],
+        "Included", "Trim text", "Missing-value codes", "Missing", "Invalid", "Unit"],
       ...columns.map(({ entry, setting }) => [
         view.revision, isPreview ? "Unsaved preview" : "Saved", view.dataset.row_count, entry.column, entry.original, setting.name,
         datasetTypeLabels[entry.type], datasetTypeLabels[setting.type], setting.included, setting.trimText,
-        setting.missingTokens.join("\n"), entry.missing, entry.invalid,
+        setting.missingTokens.join("\n"), entry.missing, entry.invalid, setting.unit ?? "",
       ]),
     ]);
   }
@@ -91,7 +91,7 @@ function DataQuality({ view, column, busy, source, inspect }: {
           <tbody>{visible.map(({ entry, setting, index }) => <tr key={entry.column}>
             <th scope="row"><button type="button" className="text-button" disabled={busy}
               aria-current={column === index ? "true" : undefined} onClick={() => inspect(index)}>
-              <span className="sr-only">Inspect </span>{setting.name}
+              <span className="sr-only">Inspect </span>{datasetColumnLabel(setting)}
             </button>
               <span>{datasetTypeLabels[setting.type]} · {setting.included ? "Included" : "Excluded"}</span>
             </th>
@@ -109,12 +109,13 @@ function ColumnSettings({ view, column, setColumn, setting, onChange, busy, sele
   setColumn: (index: number) => void; setting: DatasetColumnSetting; onChange: (change: Partial<DatasetColumnSetting>) => void;
 }) {
   const entry = view.dictionary[column];
+  const unitHelp = useId();
   return <section className="form-stack" aria-label="Data dictionary">
     <h3>Data dictionary</h3>
     <label className="field">Column to inspect
       <select ref={selector} value={column} disabled={busy} onChange={(event) => setColumn(Number(event.target.value))}>
         {view.dictionary.map(({ column, original }, index) => <option key={column} value={index}>
-          {view.settings[index].name} · Column {column}{!original ? " (blank header)" : ""}</option>)}
+          {datasetColumnLabel(view.settings[index])} · Column {column}{!original ? " (blank header)" : ""}</option>)}
       </select>
     </label>
     <p>Source header · {entry.original || "Blank"} · Inferred type {datasetTypeLabels[entry.type]}</p>
@@ -138,6 +139,12 @@ function ColumnSettings({ view, column, setColumn, setting, onChange, busy, sele
           <span className="profile-field-note">One exact value per line. Blank cells are counted as missing.</span>
         </label>
       </div>
+      {setting.type === "number" && <div className="field">
+        <label htmlFor={unitHelp + "-input"}>Measurement unit (optional)</label>
+        <input id={unitHelp + "-input"} aria-describedby={unitHelp} maxLength={32} value={setting.unit ?? ""}
+          onChange={event => onChange({ unit: event.target.value })} />
+        <p className="profile-field-note" id={unitHelp}>Enter the unit used in the data, such as kg or minutes. PenPal displays your label without converting values. Changing the column type clears the unit.</p>
+      </div>}
       <label className="check-row"><input type="checkbox" checked={setting.included}
         onChange={(event) => onChange({ included: event.target.checked })} />Keep this column in the dataset</label>
       {setting.type === "text" && <label className="check-row"><input type="checkbox" checked={setting.trimText}
@@ -255,14 +262,22 @@ export function DatasetWorkspace({ projectId, completedStudy }: { projectId: str
   }
 
   function changeColumn(change: Partial<DatasetColumnSetting>) {
-    setSettings((values) => values.map((value, index) => index === column ? { ...value, ...change } : value));
+    setSettings(values => values.map((value, index) => {
+      if (index !== column) return value;
+      const next = { ...value, ...change };
+      if (next.type !== "number" || !next.unit?.trim()) delete next.unit;
+      return next;
+    }));
     setPreview(undefined);
     setNotice("");
   }
 
   function update(action: "preview" | "save", restore = false) {
     if (!view) return;
-    const columns = settings.map((value) => ({ ...value, missingTokens: value.missingTokens.map((token) => token.trim()).filter(Boolean) }));
+    const columns = settings.map(({ unit, ...value }) => ({
+      ...value, ...(unit ? { unit: unit.trim() } : {}),
+      missingTokens: value.missingTokens.map((token) => token.trim()).filter(Boolean),
+    }));
     const payload = { action, settings: columns, version: view.latestVersion, restoredFrom: restore ? view.revision : null };
     const key = JSON.stringify([endpoint, payload]);
     if (operation.current?.key !== key) operation.current = { key, id: crypto.randomUUID() };

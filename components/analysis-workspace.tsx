@@ -7,7 +7,7 @@ import Link from "next/link";
 import { projectPath } from "@/lib/workflow";
 import { EttaAvatar } from "@/components/primitives";
 import { analysisMetricLabels, explainAnalysis, formatAnalysisMetric, formatAnalysisNumber as numeric } from "@/lib/analysis-explanation";
-import { analysisParameters, type AnalysisParameters } from "@/lib/analysis-job";
+import { analysisParameters, pairedUnitProblem, type AnalysisParameters } from "@/lib/analysis-job";
 import { analysisColumns, analysisGuide, engineOnline, matchesRunEngine, supportsMethod, type AnalysisEngine } from "@/lib/analysis-guide";
 import { procedureLabels, type AnalysisRun, type AnalysisRunSummary } from "@/lib/analysis-run";
 import { matchesAnalysisReference, parseAnalysisReference, type AnalysisReference } from "@/lib/analysis-reference";
@@ -252,6 +252,9 @@ export function AnalysisWorkspace({ view, endpoint, dirty, writingProject }: { v
 
   const { firstColumns, secondColumns, paired, missing } = analysisColumns(view.settings, procedure, first);
   const grouped = procedure === "welch";
+  const firstSetting = view.settings[Number(first) - 1];
+  const secondSetting = view.settings[Number(second) - 1];
+  const unitProblem = procedure === "paired-t" ? pairedUnitProblem(firstSetting, secondSetting) : null;
   const booleanGroup = secondColumns.find(({ id }) => id === Number(second))?.type === "boolean";
   const targetField = missing ? methodField : firstField;
 
@@ -358,7 +361,7 @@ export function AnalysisWorkspace({ view, endpoint, dirty, writingProject }: { v
   }
 
   function submit() {
-    if (!canStart || !first || (paired && !second)) return;
+    if (!canStart || !first || (paired && !second) || unitProblem) return;
     if (grouped && (!groupA || !groupB) || procedure === "one-sample-t" && !mean.trim()) {
       setError(grouped ? "Enter the two group values from the dataset." : "Enter a comparison mean.");
       return;
@@ -444,6 +447,7 @@ export function AnalysisWorkspace({ view, endpoint, dirty, writingProject }: { v
         <label className="field">{procedure === "linear-regression" ? "Predictor column" : paired ? "First column" : "Analysis column"}
           <select ref={firstField} aria-describedby="analysis-method-help" value={first} disabled={busy || !supported || !engineReady} onChange={(event) => {
             setFirst(event.target.value);
+            setMean("");
             if (second === event.target.value) setSecond("");
           }}><option value="">Choose a column</option>{firstColumns.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}</select>
         </label>
@@ -453,7 +457,7 @@ export function AnalysisWorkspace({ view, endpoint, dirty, writingProject }: { v
             {(grouped || procedure === "anova") && firstColumns.filter(({ id }) => String(id) !== first)
               .map(({ id, name }) => <option key={id} disabled>{name} (Number, set to Text to group by it)</option>)}</select>
         </label>}
-        {procedure === "one-sample-t" && <label className="field">Comparison mean
+        {procedure === "one-sample-t" && <label className="field">Comparison mean{firstSetting?.unit && " (" + firstSetting.unit + ")"}
           <input type="number" step="any" value={mean} disabled={busy} onChange={(event) => setMean(event.target.value)} />
         </label>}
         {grouped && [{ label: "First group", value: groupA, setValue: setGroupA }, { label: "Second group", value: groupB, setValue: setGroupB }]
@@ -463,7 +467,8 @@ export function AnalysisWorkspace({ view, endpoint, dirty, writingProject }: { v
             : <input maxLength={4000} disabled={busy} value={value} onChange={(event) => setValue(event.target.value)} />}</label>)}
       </div>
       {grouped && <p className="profile-field-note">Use the exact values from the grouping column. The test reports the first group mean minus the second.</p>}
-      <div><button className="button primary" type="button" disabled={!first || (paired && !second) || dirty || !supported || !engineReady}
+      {unitProblem && <p role="alert" className="notice warning">{unitProblem}</p>}
+      <div><button className="button primary" type="button" disabled={!first || (paired && !second) || !!unitProblem || dirty || !supported || !engineReady}
         aria-disabled={!canStart || undefined} onClick={submit}>Run analysis</button></div>
     </>}
     <form className="form-stack" aria-label="Find a saved analysis" onSubmit={findSavedRun}>

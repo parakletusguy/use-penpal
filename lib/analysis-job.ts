@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { evaluateDatasetCell, type DatasetColumnSetting, type DatasetContent, type DatasetSummary } from "./dataset.ts";
+import { datasetColumnLabel, evaluateDatasetCell, type DatasetColumnSetting, type DatasetContent, type DatasetSummary } from "./dataset.ts";
 
 const columnId = z.number().int().min(1).max(80);
 const pair = z.tuple([columnId, columnId]).refine(([first, second]) => first !== second, "Choose two different columns.");
@@ -23,6 +23,11 @@ const numericFirst = new Set<AnalysisParameters["procedure"]>(["descriptive", "a
 const numericSecond = new Set<AnalysisParameters["procedure"]>(["paired-t", "pearson", "linear-regression"]);
 const categorical = (column: DatasetColumnSetting) => column.type === "text" || column.type === "boolean";
 
+export function pairedUnitProblem(first?: DatasetColumnSetting, second?: DatasetColumnSetting) {
+  if (!first || !second || first.unit === second.unit) return null;
+  return "Paired measurements need the same unit. Check both columns and convert the source values if necessary. Changing a unit label does not convert the data.";
+}
+
 export function packAnalysisJob(dataset: DatasetSummary, revision: number, content: DatasetContent, settings: DatasetColumnSetting[], input: AnalysisParameters) {
   const parameters = analysisParameters.parse(input);
   const variables = parameters.variables.map((id) => ({ id, setting: settings[id - 1] }));
@@ -36,10 +41,14 @@ export function packAnalysisJob(dataset: DatasetSummary, revision: number, conte
         parameters.groups.some((group) => typeof group !== (second.type === "text" ? "string" : "boolean"))))) {
     throw new Error("The selected column types do not fit this analysis.");
   }
+  if (parameters.procedure === "paired-t") {
+    const problem = pairedUnitProblem(first, second);
+    if (problem) throw new Error(problem);
+  }
   return {
     schemaVersion: 1 as const,
     dataset: { id: dataset.id, revision, sha256: dataset.sha256, parserVersion: dataset.parser_version }, parameters,
-    columns: variables.map(({ id, setting }) => ({ id, name: setting.name, type: setting.type })),
+    columns: variables.map(({ id, setting }) => ({ id, name: datasetColumnLabel(setting), type: setting.type })),
     rows: content.rows.map(({ cells }) => variables.map(({ id, setting }) => {
       const cell = evaluateDatasetCell(cells[id - 1], setting);
       return cell.state === "valid" ? cell.value : cell.state === "invalid" ? { invalid: true as const } : null;
