@@ -138,6 +138,26 @@ function DraftNotice({ message }: { message: string }) {
   );
 }
 
+function referencesIn(activeIds: string[], options: Map<string, CitationOption>) {
+  return activeIds.flatMap((sourceId) => options.get(sourceId) ?? []).sort(referenceOrder);
+}
+
+function CitedReferences({ projectId, items }: { projectId: string; items: CitationOption[] }) {
+  if (items.length === 0) return null;
+  return (
+    <section className="references">
+      <h3>Cited references</h3>
+      <ol>{items.map((item) => (
+        <li key={item.id}>
+          {item.bibliography}
+          {item.status === "user-supplied" && <> <UserSuppliedBadge /></>}
+          <Link href={sourcePath(projectId, item.id)} className="inline-link">View saved source<span className="sr-only"> {item.title}</span></Link>
+        </li>
+      ))}</ol>
+    </section>
+  );
+}
+
 type WritingProps = {
   id: string; ownerId: string; title: string; document: Draft; version: number;
   profileTopic: string; profileReviews: string[]; requestedSection?: string; requestedParagraph?: { paragraph: number; version: number }; requestedAudit: boolean;
@@ -165,7 +185,18 @@ function WritingSession(props: WritingProps) {
 
   // Render the same shell on the server and first client render. Mount the editor
   // only after this account's copy has been checked, including any pending save.
-  if (!snapshot) return <p role="status">Opening draft…</p>;
+  // The saved references need no local copy, so they stay readable while it opens.
+  if (!snapshot) {
+    const style = props.initialCitationStyle ?? defaultCitationStyle;
+    const cited = citedSourceIds(props.document);
+    const options = new Map(citationLabels(props.citationOptions[style], cited).map((item) => [item.id, item]));
+    return (
+      <article className="panel manuscript" aria-label="Saved manuscript">
+        <p className="editor-loading" role="status">Opening draft…</p>
+        <CitedReferences projectId={id} items={referencesIn(cited, options)} />
+      </article>
+    );
+  }
   if (snapshot.copy.status === "unsupported") return <IncompatibleDraft title={props.title} copy={snapshot.copy} />;
   return <WritingEditor {...props} draftSession={snapshot.copy} online={snapshot.online} />;
 }
@@ -702,10 +733,7 @@ function WritingEditor({ id, title, document: savedDocument, version, initialCit
 
   const filtered = citations.filter(({ title }) => title.toLowerCase().includes(filter.trim().toLowerCase()));
   const preview = filtered.find((item) => item.id === chosen);
-  const used = activeIds.flatMap((sourceId) => {
-    const item = options.get(sourceId);
-    return item ? [item] : [];
-  }).sort(referenceOrder);
+  const used = referencesIn(activeIds, options);
   const unresolved = activeIds.length - used.length;
   const sectionTitle = outlineOf(structuredDraft).find(({ id }) => id === currentSection)?.title ?? "Manuscript";
 
@@ -819,18 +847,7 @@ function WritingEditor({ id, title, document: savedDocument, version, initialCit
           <article className="panel manuscript" aria-label="Continuous manuscript">
             <EditorContent editor={editor} />
             {!editor && <p className="editor-loading" role="status">Opening draft…</p>}
-            {used.length > 0 && (
-              <section className="references">
-                <h3>Cited references</h3>
-                <ol>{used.map((item) => (
-                  <li key={item.id}>
-                    {item.bibliography}
-                    {item.status === "user-supplied" && <> <UserSuppliedBadge /></>}
-                    <Link href={sourcePath(id, item.id)} className="inline-link">View saved source<span className="sr-only"> {item.title}</span></Link>
-                  </li>
-                ))}</ol>
-              </section>
-            )}
+            <CitedReferences projectId={id} items={used} />
           </article>
           <div className="draft-status" role="status">
             {unresolved > 0 && <span className="badge warning">
