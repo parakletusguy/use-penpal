@@ -48,6 +48,9 @@ async function handlePost(request: Request, { params }: Context) {
       ? await generateWritingSuggestion(session, project, input.data, request.signal)
       : await decideWritingSuggestion(session, project, input.data);
     if (result === "not-found") return reply({ error: "Suggestion not found." }, 404);
+    if (result === "incompatible-draft") {
+      return reply({ error: "This version of PenPal cannot edit that manuscript. Download a project copy in Data and privacy." }, 422);
+    }
     if (result === "conflict") return reply({ error: "The draft, research profile, or suggestion has changed. Reopen your draft before requesting another edit." }, 409);
     if (result === "contact") return reply({ error: "The selection or abstract appears to contain an email address. Remove it or choose a different passage or abstract." }, 422);
     if (result === "invalid-evidence") return reply({ error: "Choose a cited source with a saved abstract." }, 422);

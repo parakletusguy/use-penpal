@@ -69,7 +69,8 @@ export async function POST(request: Request, context: Context) {
     if (saved.status !== "saved") return reply({ error: "Couldn’t restore that revision." }, 400);
     const revision = await readRevision(session, project, saved.version, { expandOutline: false });
     const document = revision && editableDraft(revision.document, project.pathway, project.mode);
-    return document ? reply({ revision: { ...revision, document } })
+    const newer = project.draft_version > saved.version ? { currentVersion: project.draft_version } : {};
+    return document ? reply({ revision: { ...revision, document, ...newer } })
       : reply({ error: "The restored revision could not be opened. Refresh history to check the saved draft." }, 503);
   } catch {
     return reply({ error: "Couldn’t restore that revision. Try again." }, 503);

@@ -28,6 +28,31 @@ export function matchesRecordedAnalysis(input: AnalysisParameters, manifest: Non
   });
 }
 
+// Keep the worker's header, category order and precision. The manuscript limit
+// includes its header, so never shorten the distribution to make it fit.
+function savedFrequencies(result: NonNullable<AnalysisRun["result"]>, caption: string) {
+  const [table] = result.tables;
+  if (result.tables.length !== 1 || table.id !== "frequency" || table.columns.length !== 3 ||
+      table.columns[0] !== "Value" || table.columns[1] !== "Count" || table.columns[2] !== "Share" ||
+      !table.rows.length || table.rows.length !== result.metrics.distinctValues) return null;
+  const labels = new Set<string>();
+  let total = 0;
+  for (const row of table.rows) {
+    const [label, count, share] = row;
+    // Both worker versions store the unrounded fraction, using only complete records.
+    if (row.length !== 3 || typeof label !== "string" || !label.trim() || labels.has(label) ||
+        typeof count !== "number" || !Number.isSafeInteger(count) || count <= 0 ||
+        share !== count / result.counts.usedRows) return null;
+    labels.add(label);
+    total += count;
+  }
+  if (total !== result.counts.usedRows) return null;
+  const parsed = manuscriptTableAttrs.safeParse({
+    caption, firstRowHeader: true, rows: [table.columns, ...table.rows.map(row => row.map(String))],
+  });
+  return parsed.success ? parsed.data : null;
+}
+
 // Use only persisted worker output. No free-form prompt, pasted numbers or new model call.
 export function prepareResults(run: AnalysisRun, datasetId: string) {
   const { result, manifest, parameters } = run;
@@ -47,13 +72,23 @@ export function prepareResults(run: AnalysisRun, datasetId: string) {
   });
   return { id: run.id, datasetId, label, summary, source, assumptions: result.assumptions,
     warnings: result.warnings.map(({ message }) => message),
+    ...(result.procedure === "frequency"
+      ? { frequencyTable: savedFrequencies(result, label + " by category · Run " + run.id) } : {}),
     table: rows.length && table.success ? table.data : null };
 }
 export type ResultsPreview = NonNullable<ReturnType<typeof prepareResults>>;
 
-export function resultsBlocks(preview: ResultsPreview, includeTable: boolean): Draft["content"] {
+// Retain the original two-column table for existing drafts and callers.
+// A category label may identify a person. Include it only on explicit selection.
+export type ResultsTableChoice = boolean | "frequency";
+export function selectedResultsTable(preview: ResultsPreview, choice: ResultsTableChoice) {
+  return choice === "frequency" ? preview.frequencyTable : choice ? preview.table : null;
+}
+
+export function resultsBlocks(preview: ResultsPreview, includeTable: ResultsTableChoice): Draft["content"] {
+  const table = selectedResultsTable(preview, includeTable);
   const paragraph = (text: string) => ({ type: "paragraph" as const, content: [{ type: "text" as const, text }] });
   return [paragraph(preview.summary),
-    ...(includeTable && preview.table ? [{ type: "manuscriptTable" as const, attrs: preview.table }] : []),
+    ...(table ? [{ type: "manuscriptTable" as const, attrs: table }] : []),
     ...preview.warnings.map(warning => paragraph("Caution · " + warning)), paragraph(preview.source)];
 }

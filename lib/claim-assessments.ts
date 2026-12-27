@@ -2,7 +2,7 @@ import "server-only";
 import { modelBudget } from "@/lib/account-usage";
 import { ModelBudgetExceeded } from "@/lib/model-budget";
 import { assessClaimEvidence } from "@/lib/claim-provider";
-import { claimAssessmentVersion, metadataOnlyConsent, readClaimSpan, type ClaimAssessment, type ClaimAssessmentInput, type ClaimReviewInput } from "@/lib/claims";
+import { claimAssessmentVersion, metadataOnlyConsent, readClaimSpan, type ClaimAssessment, type ClaimAssessmentInput, type ClaimReviewInput, type PriorClaim } from "@/lib/claims";
 import { readEvidencePassage } from "@/lib/evidence";
 import { evidenceWritingModel } from "@/lib/openai-structured";
 import { getProject, getSavedSource } from "@/lib/repository";
@@ -19,6 +19,34 @@ export async function listClaimAssessments(session: Session, projectId: string, 
   const { data, error } = await query.order("created_at", { ascending: false }).order("id").limit(limit);
   if (error) throw error;
   return data as ClaimAssessment[];
+}
+
+// Earlier checks are only leads for review. Bound both searches independently of current checks.
+export async function earlierClaimChecks(session: Session, projectId: string, version: number, cited: string[], limit: number) {
+  async function load(ids: string[], after?: number) {
+    const rows: PriorClaim[] = [];
+    for (let offset = 0; offset < ids.length && rows.length <= limit; offset += 80) {
+      const query = session.client.from(table)
+        .select("id,source_id,draft_version,claim,text_id,passage_no,evidence_access,reviewer_status,review_version")
+        .eq("owner_id", session.id).eq("project_id", projectId).lt("draft_version", version)
+        .in("source_id", ids.slice(offset, offset + 80));
+      if (after === undefined) query.eq("reviewer_status", "unsupported");
+      else query.gt("draft_version", after).eq("reviewer_status", "supported");
+      const { data, error } = await query.order("draft_version", { ascending: false })
+        .order("created_at", { ascending: false }).order("id").limit(limit + 1 - rows.length);
+      if (error || !data) throw error ?? new Error("Claim history unavailable.");
+      rows.push(...(data as PriorClaim[]));
+    }
+    return rows;
+  }
+
+  const warnings = version > 0 ? await load(cited) : [];
+  const earlier = warnings.slice(0, limit);
+  // An intervening revision may already have checked the wording again.
+  const oldest = Math.min(...earlier.map(check => check.draft_version));
+  const rechecks = oldest < version - 1
+    ? await load([...new Set(earlier.map(check => check.source_id))], oldest) : [];
+  return { earlier, rechecks: rechecks.slice(0, limit), limited: warnings.length > limit || rechecks.length > limit };
 }
 
 async function existingAssessment(session: Session, projectId: string, id: string) {

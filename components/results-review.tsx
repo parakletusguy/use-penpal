@@ -2,6 +2,7 @@ import Link from "next/link";
 import { AnalysisDownloads } from "@/components/analysis-downloads";
 import { readManuscriptRuns, type AnalysisScope } from "@/lib/analysis-run-store";
 import { prepareResults, type ResultsPreview } from "@/lib/analysis-writing";
+import { linkedResultsTable } from "@/lib/analysis-reference";
 import { compareResults, manuscriptRuns, resultsPage, type ResultsLocation } from "@/lib/results-trace";
 import { projectPath, type Draft } from "@/lib/workflow";
 
@@ -11,6 +12,7 @@ function Comparison({ place, preview, projectId }: {
   const comparison = compareResults(place, preview);
   if (!comparison) return <p className="notice warning">This run does not match the selected reference.</p>;
   const { changes, warnings } = comparison;
+  const savedTable = linkedResultsTable(preview, place.table?.reference);
   const download = "/api/projects/" + projectId + "/datasets/" + preview.datasetId + "/analysis?run=" + preview.id + "&download=";
   return <>
     {!!warnings.length && <ul className="notice warning">
@@ -41,7 +43,7 @@ function Comparison({ place, preview, projectId }: {
           {[draft, saved].map((value, i) => <td key={i}>{value === undefined ? <em>Missing</em> : value || <em>Blank</em>}</td>)}
         </tr>)}</tbody>
       </table>
-    </> : place.table && preview.table && <p>All linked table cells match the saved run.</p>}
+    </> : place.table && savedTable && <p>All linked table cells match the saved run.</p>}
     {!warnings.length && <p>The summary and run reference match the saved output.</p>}
     <div className="trace-pair">
       <div><strong>Preceding text</strong><p>{place.preceding || "No adjacent paragraph"}</p></div>
@@ -52,11 +54,14 @@ function Comparison({ place, preview, projectId }: {
       <summary>Run details and downloads</summary>
       <p>{preview.source}</p>
       {preview.assumptions.map((line, index) => <p key={index}>{line}</p>)}
-      {preview.table && <table><caption>Saved statistics</caption>
-        <thead><tr>{preview.table.rows[0].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
-        <tbody>{preview.table.rows.slice(1).map(([label, value], index) =>
-          <tr key={index}><th scope="row">{label}</th><td>{value}</td></tr>)}</tbody>
-      </table>}
+      {savedTable && <div tabIndex={0} role="region" className="dataset-grid-scroll" aria-label="Saved statistics">
+        <table><caption>{savedTable === preview.frequencyTable ? "Saved frequencies by category" : "Saved statistics"}</caption>
+          <thead><tr>{savedTable.rows[0].map((label, i) => <th key={i} scope="col">{label}</th>)}</tr></thead>
+          <tbody>{savedTable.rows.slice(1).map(([label, ...cells], index) => <tr key={index}>
+            <th scope="row">{label}</th>{cells.map((value, i) => <td key={i}>{value}</td>)}
+          </tr>)}</tbody>
+        </table>
+      </div>}
       <a className="inline-link" href={download + "manifest"}>Download manifest</a>
       <AnalysisDownloads base={download} compact />
     </details>

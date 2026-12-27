@@ -33,7 +33,7 @@ import { applyFootnote, ManuscriptFootnote, ManuscriptFootnoteDialog, type Footn
 import type { ManuscriptTableAttrs } from "@/lib/manuscript-table";
 import { ManuscriptAlignmentDialog } from "@/components/manuscript-alignment";
 import { AnalysisToDraft } from "@/components/analysis-to-draft";
-import { resultsBlocks, type ResultsPreview } from "@/lib/analysis-writing";
+import { resultsBlocks, type ResultsPreview, type ResultsTableChoice } from "@/lib/analysis-writing";
 import { ManuscriptPreparationDialog } from "@/components/manuscript-preparation";
 import { WritingSuggestionDialog, WritingSuggestionsList, type SelectedWriting } from "@/components/writing-suggestion";
 import { readWritingSelection, type WritingSuggestion } from "@/lib/writing-suggestions";
@@ -207,7 +207,9 @@ function WritingEditor({ id, title, document: savedDocument, version, initialCit
   const local = draftSession.draft;
   const document = local?.document ?? savedDocument;
   const startingStyle = local?.citationStyle ?? initialCitationStyle;
-  const initialConflict = Boolean(local && local.baseVersion !== version && !local.pending);
+  // Only one version ahead could be our own save with a missing receipt.
+  const initialConflict = Boolean(local && local.baseVersion !== version &&
+    !(local.pending && local.baseVersion + 1 === version));
   const [status, setStatus] = useState<SaveState>(initialConflict ? "conflict" : !local ? "saved" : online ? "changed" : "offline");
   const [editCount, setEditCount] = useState(0);
   const [history, setHistory] = useState(false);
@@ -411,8 +413,16 @@ function WritingEditor({ id, title, document: savedDocument, version, initialCit
     setStatus("saving");
     setMessage("");
     try {
-      const response = await projectRequest<{ version: number }>(id, "PATCH", sent, AbortSignal.timeout(20_000));
+      const response = await projectRequest<{ version: number; currentVersion?: number }>(id, "PATCH", sent, AbortSignal.timeout(20_000));
       if (!active.current) return;
+      if (saveConflict.current || !draftVersionSchema.safeParse(response?.version).success ||
+          response.version !== sent.version + 1 ||
+          response.version < Math.max(version, confirmed.current.version, response.currentVersion ?? 0)) {
+        saveConflict.current = true;
+        setStatus("conflict");
+        setMessage("This save could not be confirmed as the latest revision. Review your local edits before reopening the draft.");
+        return;
+      }
       pendingSave.current = null;
       confirmed.current = { version: response.version, document: sent.document, citationStyle: sent.citationStyle };
       draftVersion.current = response.version;
@@ -430,7 +440,7 @@ function WritingEditor({ id, title, document: savedDocument, version, initialCit
       }
     } catch (error) {
       if (!active.current) return;
-      const conflict = error instanceof ProjectRequestError && error.status === 409;
+      const conflict = saveConflict.current || (error instanceof ProjectRequestError && error.status === 409);
       if (error instanceof ProjectRequestError && error.status < 500) pendingSave.current = null;
       saveConflict.current = conflict;
       const latest = getCurrentDraft();
@@ -471,7 +481,7 @@ function WritingEditor({ id, title, document: savedDocument, version, initialCit
     }
   }
 
-  function acceptSavedRevision(revision: DraftRevision) {
+  function acceptSavedRevision(revision: DraftRevision & { currentVersion?: number }) {
     if (!active.current) return false;
     const draft = draftSchema.safeParse(revision?.document);
     const style = citationStyleSchema.safeParse(revision?.citation_style);
@@ -480,7 +490,7 @@ function WritingEditor({ id, title, document: savedDocument, version, initialCit
     // Validate everything before replacing any content or clearing the recovery copy.
     if (busy.current || saveConflict.current || !matchesSavedEditor() ||
         !draft.success || !style.success || !next.success || next.data !== draftVersion.current + 1 ||
-        !displayDraft(draft.data, style.data)) {
+        next.data < Math.max(version, revision.currentVersion ?? 0) || !displayDraft(draft.data, style.data)) {
       saveConflict.current = true;
       setStatus("conflict");
       setDraftNotice("");
@@ -672,10 +682,13 @@ function WritingEditor({ id, title, document: savedDocument, version, initialCit
     return true;
   }
 
-  function insertResults(section: string, table: boolean) {
+  function insertResults(section: string, table: ResultsTableChoice) {
     if (!analysis || !completedStudy || !editor || busy.current || pendingSave.current || saveConflict.current ||
         status !== "saved" || draftVersion.current !== savedRevision) return "Save the current revision before adding results.";
     const doc = editor.state.doc;
+    if (table === "frequency" && !analysis.frequencyTable) {
+      return "The saved frequency table is unavailable. Reopen this run before inserting results.";
+    }
     if (doc.textContent.includes(analysis.id)) return "This analysis is already in the draft. Check the existing run reference before adding it again.";
     let start = -1, end = -1;
     doc.forEach((node, pos) => {

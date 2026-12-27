@@ -39,11 +39,28 @@ export type ClaimAssessment = {
   reviewer_status: ClaimStatus | null; reviewer_note: string | null; review_version: number; created_at: string;
 };
 
-// Tiptap counts UTF-16 code units. Each citation and line break occupies one position.
-function claimParagraph(nodes: NonNullable<ReturnType<typeof draftParagraphs>[number]["content"]>) {
-  const text = nodes.map((node) => node.type === "text" ? node.text : node.type === "hardBreak" ? "\n" : "\uFFFC").join("");
-  const sources = new Set(nodes.flatMap((node) => node.type === "citation" ? [node.attrs.sourceId] : []));
-  return { text, sources };
+// Earlier review only needs the claim, its source and the human decision.
+export type PriorClaim = Pick<ClaimAssessment, "id" | "source_id" | "draft_version" | "claim" | "text_id"
+  | "passage_no" | "evidence_access" | "reviewer_status" | "review_version">;
+
+// Tiptap counts UTF-16 code units. Keep every inline marker at one position.
+export function claimParagraph(nodes: NonNullable<ReturnType<typeof draftParagraphs>[number]["content"]>) {
+  let text = "";
+  const sources = new Set<string>();
+  const footnoteOffsets: number[] = [];
+  for (const node of nodes) {
+    if (node.type === "footnote") footnoteOffsets.push(text.length);
+    if (node.type === "citation") sources.add(node.attrs.sourceId);
+    text += node.type === "text" ? node.text : node.type === "hardBreak" ? "\n" : "\uFFFC";
+  }
+  return { text, sources, footnoteOffsets };
+}
+
+// Expand labels for display only, after selecting the excerpt. Keep note text private.
+export function markFootnotes(text: string, offsets: readonly number[] = [], start = 0) {
+  if (!offsets.length) return text;
+  const notes = new Set(offsets);
+  return text.replace(/\uFFFC/g, (marker, index: number) => notes.has(start + index) ? "[footnote]" : marker);
 }
 
 export function indexClaimParagraphs(draft: Draft) {
@@ -76,6 +93,38 @@ export function locateClaim(paragraphs: ReturnType<typeof indexClaimParagraphs>,
     }
   }
   return span ? { span, count, cited: paragraphs[span.paragraph].sources.has(source_id) } : null;
+}
+
+// Review only. Unlike editor navigation, an earlier warning must match whole
+// words in a paragraph citing the same source. Segment each matching paragraph
+// once so scripts without spaces and UTF-16 offsets both work.
+export function citedClaimLocator(draft: Draft) {
+  const paragraphs = indexClaimParagraphs(draft);
+  const words = new Intl.Segmenter("und", { granularity: "word" });
+  const boundaries = new Map<number, Set<number>>();
+  return ({ claim, source_id }: Pick<ClaimAssessment, "claim" | "source_id">) => {
+    if (!claim || claim.includes("\uFFFC")) return null;
+    let span: ClaimSpan | undefined;
+    let count = 0;
+    for (const [paragraph, { text, sources }] of paragraphs.entries()) {
+      if (!sources.has(source_id)) continue;
+      const first = text.indexOf(claim);
+      if (first === -1) continue;
+      let edges = boundaries.get(paragraph);
+      if (!edges) {
+        edges = new Set([text.length]);
+        for (const { index } of words.segment(text)) edges.add(index);
+        boundaries.set(paragraph, edges);
+      }
+      for (let from = first; from >= 0; from = text.indexOf(claim, from + 1)) {
+        const to = from + claim.length;
+        if (!edges.has(from) || !edges.has(to)) continue;
+        span ??= { paragraph, from, to };
+        count++;
+      }
+    }
+    return span ? { span, count } : null;
+  };
 }
 
 export function readClaimSpan(draft: Draft, location: ClaimSpan) {

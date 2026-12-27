@@ -4,7 +4,7 @@ import { readManuscriptRuns } from "@/lib/analysis-run-store";
 import { reviewReportedResults } from "@/lib/review-results";
 import { readDoiChecks } from "@/lib/citation-links";
 import type { DoiCheck } from "@/lib/citation-audit";
-import { listClaimAssessments } from "@/lib/claim-assessments";
+import { earlierClaimChecks, listClaimAssessments } from "@/lib/claim-assessments";
 import { normalizeManuscript } from "@/lib/manuscript-export";
 import { reviewManuscript } from "@/lib/manuscript-review";
 import { listCitedSources } from "@/lib/repository";
@@ -20,19 +20,23 @@ type ReviewEvidence = { normalized: ReturnType<typeof normalizeManuscript>; sour
 export async function buildReview(session: Session, project: Project, evidence?: ReviewEvidence) {
   const { document, recovered } = evidence?.normalized ?? normalizeManuscript(project.draft, project);
   const claimLimit = 100;
-  const [profile, sources, checks, claims, results] = await Promise.all([
-    readProfileRevision(session, project.id), evidence?.sources ?? listCitedSources(session, project.id, citedSourceIds(document)),
+  const cited = citedSourceIds(document);
+  const [profile, sources, checks, claims, results, history] = await Promise.all([
+    readProfileRevision(session, project.id), evidence?.sources ?? listCitedSources(session, project.id, cited),
     evidence?.checks ?? readDoiChecks(session, project.id),
     listClaimAssessments(session, project.id, { draftVersion: project.draft_version, limit: claimLimit + 1 }),
     reviewReportedResults(document, ids => readManuscriptRuns({ session, projectId: project.id }, ids)),
+    earlierClaimChecks(session, project.id, project.draft_version, cited, claimLimit)
+      .catch(() => ({ earlier: [], rechecks: [], limited: true })),
   ]);
   const canonical = profile ?? profileBaseline(project);
-  const result = reviewManuscript(document, canonical.profile, project.mode, sources, checks, claims.slice(0, claimLimit), results.findings);
+  const result = reviewManuscript(document, canonical.profile, project.mode, sources, checks, claims.slice(0, claimLimit),
+    results.findings, { version: project.draft_version, ...history });
   if (recovered) result.findings.unshift({ key: createHash("sha256").update("unsupported-manuscript-format-v1").digest("hex"),
     category: "structure", severity: "critical", title: "Manuscript formatting needs review",
     rationale: "The saved revision contains formatting that the checker can only inspect as recovered text.",
     fix: "Open the manuscript in Write and save a supported revision before completing the review." });
-  return { ...result, limited: result.limited || results.limited || claims.length > claimLimit || recovered,
+  return { ...result, limited: result.limited || results.limited || claims.length > claimLimit || history.limited || recovered,
     version: project.draft_version, profileVersion: canonical.version };
 }
 

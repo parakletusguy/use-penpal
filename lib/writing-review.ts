@@ -3,12 +3,11 @@ import { writingDisclosure } from "@/lib/writing-disclosure";
 import { checkAllowance, modelBudget } from "@/lib/account-usage";
 import { ModelBudgetExceeded } from "@/lib/model-budget";
 import { estimateStructuredRequest, evidenceWritingModel, requestStructuredEvidence } from "@/lib/openai-structured";
-import { withPathwayOutline } from "@/lib/outline";
 import { getSavedSource } from "@/lib/repository";
 import { profileBaseline, readProfileRevision } from "@/lib/research-profiles";
 import { readRevision } from "@/lib/revisions";
 import { writer, type getSession } from "@/lib/supabase";
-import type { Project } from "@/lib/workflow";
+import { editableDraft, type Project } from "@/lib/workflow";
 import { applyWritingText, readWritingSelection, validateWritingOutput, writingSuggestionVersion,
   type GenerateWritingInput, type PreviewWritingInput, type WritingMode, type WritingSuggestion } from "@/lib/writing-suggestions";
 
@@ -53,7 +52,9 @@ export async function generateWritingSuggestion(session: Session, project: Proje
     if (known) return sameRequest(known, input) && known.status === "staged" ? known : "conflict" as const;
   }
   if (project.draft_version !== input.version) return "conflict" as const;
-  const selection = readWritingSelection(withPathwayOutline(project.draft, project.pathway, project.mode), input.span);
+  const draft = editableDraft(project.draft, project.pathway, project.mode);
+  if (!draft) return "incompatible-draft" as const;
+  const selection = readWritingSelection(draft, input.span);
   if (!selection) return "invalid" as const;
   const abstractSourceId = input.abstractSourceId;
   if (abstractSourceId && !selection.sourceIds.includes(abstractSourceId)) return "invalid-evidence" as const;
@@ -125,6 +126,14 @@ export async function generateWritingSuggestion(session: Session, project: Proje
   }
 }
 
+async function appliedRevision(session: Session, project: Project, version: number) {
+  const revision = await readRevision(session, project, version, { expandOutline: false });
+  if (!revision) return "unavailable" as const;
+  const document = editableDraft(revision.document, project.pathway, project.mode);
+  if (!document) return "incompatible-draft" as const;
+  return { ...revision, document, ...(project.draft_version > version ? { currentVersion: project.draft_version } : {}) };
+}
+
 export async function decideWritingSuggestion(session: Session, project: Project,
   input: { action: "apply"; id: string; replacement: string | null } | { action: "reject"; id: string }) {
   const known = await readSuggestion(session, project.id, input.id);
@@ -138,10 +147,11 @@ export async function decideWritingSuggestion(session: Session, project: Project
   }
   const replacement = input.replacement ?? known.proposal;
   if (known.status === "applied" && known.applied_version !== null && known.applied_text === replacement) {
-    return await readRevision(session, project, known.applied_version) ?? "unavailable" as const;
+    return appliedRevision(session, project, known.applied_version);
   }
   if (known.status !== "staged" || project.draft_version !== known.draft_version) return "conflict" as const;
-  const draft = withPathwayOutline(project.draft, project.pathway, project.mode);
+  const draft = editableDraft(project.draft, project.pathway, project.mode);
+  if (!draft) return "incompatible-draft" as const;
   const document = applyWritingText(draft, known.span, known.original, replacement);
   if (!document) return "invalid" as const;
   const { data, error } = await writer().rpc("decide_research_writing_suggestion", {
@@ -149,5 +159,5 @@ export async function decideWritingSuggestion(session: Session, project: Project
   });
   if (error) throw error;
   if (data.status !== "saved") return data.status === "invalid" ? "invalid" as const : "conflict" as const;
-  return await readRevision(session, project, data.version) ?? "unavailable" as const;
+  return appliedRevision(session, project, data.version);
 }

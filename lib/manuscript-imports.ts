@@ -3,11 +3,10 @@ import { createHash } from "node:crypto";
 import { extractManuscript, matchesManuscriptFormat } from "@/lib/manuscript-extraction";
 import { appendImportedSections, ethicsFilePurpose, guidePurposes, manuscriptFormats, manuscriptMaxBytes, type ArchiveKind, type FilePurpose, type GuideSource,
   type ImportTarget, type ManuscriptFormat, type ManuscriptImport, type ManuscriptImportSummary } from "@/lib/manuscript-import";
-import { withPathwayOutline } from "@/lib/outline";
 import { readRevision, type CommitResult } from "@/lib/revisions";
 import { writer, type getSession } from "@/lib/supabase";
 import { uploadScanFailure } from "@/lib/upload-scan";
-import type { Project } from "@/lib/workflow";
+import { editableDraft, type Project } from "@/lib/workflow";
 
 type Session = NonNullable<Awaited<ReturnType<typeof getSession>>>;
 const metadata = "id,file_name,format,size_bytes,state,notices,created_at,purpose";
@@ -123,10 +122,17 @@ export async function refreshWordImport(session: Session, projectId: string, fil
 
 export async function applyManuscriptImport(session: Session, project: Project, file: ManuscriptImport,
   input: { version: number; operationId: string; mapping: ImportTarget[] }) {
-  const base = project.draft_version === input.version
-    ? withPathwayOutline(project.draft, project.pathway, project.mode)
-    : (await readRevision(session, project, input.version))?.document;
-  if (!base) return { status: "conflict" } as const;
+  // Outline expansion and section mapping rebuild the document. Validate the
+  // stored shape first, including the original base of a retried operation.
+  let base = editableDraft(project.draft, project.pathway, project.mode);
+  if (!base) return { status: "incompatible-draft" } as const;
+  if (input.version > project.draft_version) return { status: "conflict" } as const;
+  if (input.version < project.draft_version) {
+    const revision = await readRevision(session, project, input.version, { expandOutline: false });
+    if (!revision) return { status: "conflict" } as const;
+    base = editableDraft(revision.document, project.pathway, project.mode);
+    if (!base) return { status: "incompatible-draft" } as const;
+  }
   const document = appendImportedSections(base, file.sections, input.mapping, input.operationId);
   if (!document) return { status: "invalid-mapping" } as const;
   const { data, error } = await writer().rpc("apply_research_manuscript_import", {

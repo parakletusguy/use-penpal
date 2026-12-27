@@ -13,6 +13,8 @@ export const formatAnalysisNumber = (value: number) => value !== 0 && Math.abs(v
 export const formatAnalysisMetric = (key: string, value: number | null) => value === null ? "Unavailable"
   : key === "pValue" && value === 0 ? "Recorded as zero at runner precision" : formatAnalysisNumber(value);
 
+export const frequencyExplanation = "The saved run reports counts and shares of the records used.";
+
 type Saved = Pick<AnalysisRun, "id" | "parameters" | "result" | "manifest">;
 
 export function explainAnalysis(run: Saved) {
@@ -33,7 +35,7 @@ export function explainAnalysis(run: Saved) {
       if (mean && median) lines.push(`${first} had a mean of ${mean} and a median of ${median}.`);
       break;
     case "frequency":
-      if (distinct) lines.push(`${first} had ${distinct} distinct observed values. The frequency table gives counts and shares of the records used.`);
+      if (distinct) lines.push(`${first} had ${distinct} distinct observed values. ${frequencyExplanation}`);
       break;
     case "chi-square":
       if (chiSquare && df) lines.push(`The test of independence for ${first} and ${second} returned χ² = ${chiSquare} with ${df} degrees of freedom.`);

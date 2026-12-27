@@ -31,9 +31,11 @@ async function handle(request: Request, context: Context, operation: Operation) 
   try {
     const session = await getSession();
     if (!session) return fail("Sign in again to continue.", 401);
+    let currentVersion: number | undefined;
     if (operation === "draft") {
       const project = await getProject(session, id);
       if (!project) return fail("Project not found.", 404);
+      currentVersion = project.draft_version;
       if (!editableDraft(project.draft, project.pathway, project.mode)) {
         return fail("This version of PenPal cannot edit the saved manuscript. Download a project copy in Data and privacy.", 422);
       }
@@ -49,7 +51,12 @@ async function handle(request: Request, context: Context, operation: Operation) 
       const draft = draftInput.safeParse(input);
       if (!draft.success) return fail("Use supported formatting and citations from this project.", 400);
       const saved = await commitRevision(session, id, draft.data);
-      if (saved.status === "saved") return NextResponse.json({ version: saved.version }, { headers: { "Cache-Control": "private, no-store" } });
+      if (saved.status === "saved") {
+        // A retry can return the original receipt after another tab has saved again.
+        const newer = currentVersion !== undefined && currentVersion > saved.version;
+        return NextResponse.json({ version: saved.version, ...(newer ? { currentVersion } : {}) },
+          { headers: { "Cache-Control": "private, no-store" } });
+      }
       if (saved.status === "invalid-source") return fail("One or more citations require a verified or user-supplied source from this project.", 422);
       if (saved.status === "conflict") return fail("Another tab saved a newer revision. Your local edits are still available.", 409);
       if (saved.status === "not-found") return fail("Project not found.", 404);

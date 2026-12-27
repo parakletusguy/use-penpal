@@ -5,7 +5,7 @@ import { applyManuscriptImport, downloadManuscript, readManuscriptImport, refres
 import { getProject, ownsProject } from "@/lib/repository";
 import { readRevision } from "@/lib/revisions";
 import { getSession } from "@/lib/supabase";
-import { projectIdSchema } from "@/lib/workflow";
+import { editableDraft, projectIdSchema } from "@/lib/workflow";
 
 type Context = { params: Promise<{ id: string; importId: string }> };
 export const maxDuration = 30;
@@ -78,9 +78,15 @@ export async function POST(request: Request, { params }: Context) {
     const saved = await applyManuscriptImport(session, project, source.manuscript, command);
     if (saved.status === "conflict") return reply({ error: "A newer draft revision exists. Reopen the draft and review the mapping again." }, 409);
     if (saved.status === "not-found") return missing();
+    if (saved.status === "incompatible-draft") {
+      return reply({ error: "This version of PenPal cannot add sections to that draft. Download a project copy in Data and privacy." }, 422);
+    }
     if (saved.status !== "saved") return reply({ error: "Choose valid chapters and keep the combined draft within its size limit." }, 422);
-    const revision = await readRevision(session, project, saved.version);
-    return revision ? reply({ revision }) : reply({ error: "The imported revision could not be opened. Retry the import." }, 503);
+    const revision = await readRevision(session, project, saved.version, { expandOutline: false });
+    const document = revision && editableDraft(revision.document, project.pathway, project.mode);
+    const newer = project.draft_version > saved.version ? { currentVersion: project.draft_version } : {};
+    return document ? reply({ revision: { ...revision, document, ...newer } })
+      : reply({ error: "The imported revision could not be opened. Retry the import." }, 503);
   } catch {
     return reply({ error: "action" in command ? "The Word preview could not be prepared. Try again."
       : "The selected sections could not be added. Try again." }, 503);

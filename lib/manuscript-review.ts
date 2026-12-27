@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { auditCitations, toAuditSource, type DoiCheck } from "./citation-audit.ts";
-import { readClaimSpan, type ClaimAssessment } from "./claims.ts";
+import { citedClaimLocator, claimParagraph, markFootnotes, readClaimSpan, type ClaimAssessment, type PriorClaim } from "./claims.ts";
 import { checkManuscriptAlignment } from "./manuscript-alignment.ts";
 import type { ResearchProfile } from "./research-profile.ts";
 import type { ReviewClaim, ReviewFinding, ReviewLocation } from "./review-model.ts";
@@ -8,11 +8,12 @@ import type { Draft, SavedSource, StudyMode } from "./workflow.ts";
 
 type Candidate = Omit<ReviewFinding, "key" | "claim"> & { claim?: ReviewClaim };
 type Section = NonNullable<ReviewLocation["section"]>;
-type Row = { number: number; text: string; section: Section | null; chapter: Section | null; sources: string[] };
+type Row = { number: number; text: string; section: Section | null; chapter: Section | null; sources: string[]; footnoteOffsets?: number[] };
 const maxFindings = 100;
 const order = { critical: 0, major: 1, suggestion: 2 };
 const excerpt = (text: string) => text.length > 300 ? text.slice(0, 299).toWellFormed() + "…" : text;
-const location = (row: Row, text = row.text): ReviewLocation => ({ section: row.section, paragraph: row.number, excerpt: excerpt(text.trim()) });
+const location = (row: Row, text = markFootnotes(row.text, row.footnoteOffsets ?? [])): ReviewLocation =>
+  ({ section: row.section, paragraph: row.number, excerpt: excerpt(text.trim()) });
 const norm = (text: string) => text.normalize("NFKC").trim().toLowerCase().replace(/\s+/gu, " ");
 // "Proved useful" or "proves to be difficult" describes how something turned out. It makes no causal claim.
 const turnedOut = "(?:to\\s+be\\b|(?:(?:very|more|most|less|too|quite|\\w+ly)\\s+)?(?:useful|helpful|valuable|beneficial|effective|ineffective|"
@@ -45,8 +46,8 @@ function manuscriptRows(document: Draft) {
       sections.push(section);
     } else if (block.type === "paragraph") {
       const nodes = block.content ?? [];
-      rows.push({ number: rows.length + 1, section, chapter,
-        text: nodes.map((node) => node.type === "text" ? node.text : node.type === "hardBreak" ? "\n" : "\ufffc").join(""),
+      const { text, footnoteOffsets } = claimParagraph(nodes);
+      rows.push({ number: rows.length + 1, section, chapter, text, footnoteOffsets,
         sources: nodes.flatMap((node) => node.type === "citation" ? [node.attrs.sourceId] : []) });
     } else if (block.attrs.rows.some((row) => row.some((cell) => /[\p{L}\p{N}]/u.test(cell)))) {
       if (section) sectionsWithTables.add(section.id);
@@ -186,8 +187,44 @@ function internalOverlap(rows: Row[]) {
   return { findings, limited: false };
 }
 
+type ClaimHistory = { version: number; earlier: PriorClaim[]; rechecks: PriorClaim[] };
+
+function earlierWarnings(document: Draft, rows: Row[], sources: Map<string, SavedSource>,
+  current: ClaimAssessment[], history: ClaimHistory): Candidate[] {
+  if (!history.earlier.length) return [];
+  const locateCited = citedClaimLocator(document);
+  const reported = new Set<string>();
+  const warnings: Candidate[] = [];
+  for (const check of history.earlier) {
+    if (check.reviewer_status !== "unsupported" || check.draft_version >= history.version) continue;
+    const { id, review_version, source_id, text_id, passage_no, evidence_access } = check;
+    // Only a later human decision about this exact evidence replaces the warning.
+    const superseded = (other: PriorClaim) => other.draft_version > check.draft_version
+      && other.draft_version <= history.version && other.claim === check.claim && other.source_id === source_id
+      && (other.reviewer_status === "supported" || (other.draft_version === history.version && other.reviewer_status === "unsupported"))
+      && other.text_id === text_id && other.passage_no === passage_no && other.evidence_access === evidence_access;
+    if (current.some(superseded) || history.rechecks.some(superseded)) continue;
+    const evidence = JSON.stringify([source_id, text_id, passage_no, evidence_access, check.claim]);
+    if (reported.has(evidence)) continue;
+    const match = locateCited(check);
+    if (!match) continue;
+    reported.add(evidence);
+    const { paragraph, from, to } = match.span;
+    const source = sources.get(source_id);
+    warnings.push({ category: "evidence", severity: "critical", title: "Recheck an earlier unsupported claim",
+      rationale: "A reviewer marked this wording unsupported in revision " + (check.draft_version + 1) +
+        (match.count === 1 ? ". It still appears once in a paragraph citing the same source."
+          : ". It appears " + match.count + " times in text citing the same source. The first match is shown. Review each occurrence.") +
+        " The earlier review applies only to that revision.",
+      fix: "Check this wording against the evidence again in Write, revise the claim or replace the citation.",
+      claim: { id, review_version, source_id, span_start: from, span_end: to, text_id, passage_no, evidence_access },
+      location: location(rows[paragraph], check.claim), ...(source ? { source: { id: source.id, title: source.title } } : {}) });
+  }
+  return warnings;
+}
+
 export function reviewManuscript(document: Draft, profile: ResearchProfile, mode: StudyMode,
-  sources: SavedSource[], doiChecks: DoiCheck[], claims: ClaimAssessment[], results: Candidate[] = []) {
+  sources: SavedSource[], doiChecks: DoiCheck[], claims: ClaimAssessment[], results: Candidate[] = [], history?: ClaimHistory) {
   const { rows, sections, sectionsWithTables } = manuscriptRows(document);
   const findings: Candidate[] = structure(rows, sections, sectionsWithTables, mode);
   findings.push(...results);
@@ -219,10 +256,12 @@ export function reviewManuscript(document: Draft, profile: ResearchProfile, mode
       title: issue.title, rationale: issue.detail, fix: issue.fix, ...(row ? { location: location(row) } : {}),
       ...(issue.source ? { source: { id: issue.source.id, title: issue.source.title } } : {}) });
   }
+  const validatedChecks: ClaimAssessment[] = [];
   for (const claim of claims) {
     const row = rows[claim.paragraph_no];
     const span = readClaimSpan(document, { paragraph: claim.paragraph_no, from: claim.span_start, to: claim.span_end });
     if (!row || !span || span.text !== claim.claim || !span.sources.includes(claim.source_id)) continue;
+    validatedChecks.push(claim);
     const status = claim.reviewer_status ?? claim.status;
     if (status !== "unsupported" && status !== "partial") continue;
     // Different evidence can yield identical messages. Bind a decision to this exact assessment and review.
@@ -234,6 +273,7 @@ export function reviewManuscript(document: Draft, profile: ResearchProfile, mode
       claim: { id, review_version, source_id, span_start, span_end, text_id, passage_no, evidence_access },
       location: location(row, claim.claim), ...(source ? { source: { id: source.id, title: source.title } } : {}) });
   }
+  if (history) findings.push(...earlierWarnings(document, rows, byId, validatedChecks, history));
   const overlap = internalOverlap(rows);
   findings.push(...overlap.findings);
   const unique = new Map<string, Candidate & { key: string }>();

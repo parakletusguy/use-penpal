@@ -1,4 +1,5 @@
 import type { AnalysisRun } from "./analysis-run.ts";
+import { linkedResultsTable } from "./analysis-reference.ts";
 import { prepareResults, type ResultsPreview } from "./analysis-writing.ts";
 import { compareResults, manuscriptRuns, resultsPageSize } from "./results-trace.ts";
 import type { ReviewFinding } from "./review-model.ts";
@@ -52,7 +53,7 @@ export async function reviewReportedResults(document: Draft, load: LoadRuns) {
       continue;
     }
     const { changes, warnings } = comparison;
-    const absentTable = place.table && !preview.table;
+    const absentTable = place.table && !linkedResultsTable(preview, place.table.reference);
     if (changes.length || absentTable) {
       const first = changes[0];
       findings.push({ ...details, severity: "critical", title: "Reported table differs from the saved run",

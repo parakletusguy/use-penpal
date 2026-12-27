@@ -7,7 +7,7 @@ import Link from "next/link";
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import type { RunListener } from "@/lib/etta-receipt";
 import { requestJson } from "@/lib/api-client";
-import { claimAccessLabels, claimConsent, metadataOnlyConsent, claimLabels, claimStatuses, indexClaimParagraphs, locateClaim,
+import { claimAccessLabels, claimConsent, metadataOnlyConsent, claimLabels, claimStatuses, indexClaimParagraphs, locateClaim, markFootnotes,
   type ClaimAssessment, type ClaimSpan, type ClaimStatus } from "@/lib/claims";
 import { passagePath, sourcePath, type Draft, type EvidenceResult } from "@/lib/workflow";
 import { Modal } from "@/components/primitives";
@@ -35,8 +35,9 @@ function ClaimPosition({ index, assessment, currentVersion, onJump }: {
   if (!match) return <p className="notice warning">Couldn’t locate the checked wording in this draft. Select the revised claim to check it again.</p>;
 
   const { span, count, cited } = match;
-  const text = index[span.paragraph].text;
-  const context = (from: number, to: number) => text.slice(from, to).replaceAll("\uFFFC", " [citation] ");
+  const { text, footnoteOffsets } = index[span.paragraph];
+  const context = (from: number, to: number) =>
+    markFootnotes(text.slice(from, to), footnoteOffsets, from).replaceAll("\uFFFC", " [citation] ");
   const earlier = assessment.draft_version !== currentVersion;
   return <div>
     <div role="status" aria-atomic="true">

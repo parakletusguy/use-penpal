@@ -1,4 +1,5 @@
-import { parseAnalysisReference, matchesAnalysisReference, type AnalysisReference } from "./analysis-reference.ts";
+import { linkedResultsTable, parseAnalysisReference, matchesAnalysisReference, type AnalysisReference } from "./analysis-reference.ts";
+import { frequencyExplanation } from "./analysis-explanation.ts";
 import type { ResultsPreview } from "./analysis-writing.ts";
 import type { ManuscriptTableAttrs } from "./manuscript-table.ts";
 import type { Draft } from "./workflow.ts";
@@ -111,8 +112,13 @@ export function compareResults(place: ResultsLocation, preview: ResultsPreview) 
   if (captionOnly) warnings.push("Only the table links to this run. Add the run reference to the text for readers.");
   else if (!matchesAnalysisReference(place.reference, preview)) warnings.push("The run label or dataset revision differs.");
   if (place.table && !matchesAnalysisReference(place.table.reference, preview)) warnings.push("The table caption differs.");
-  const edited = place.preceding !== preview.summary;
-  const aligned = edited && !captionOnly ? summaryChanges(place.preceding, preview.summary) : null;
+  // Older frequency summaries referred to a table even when the author omitted it.
+  // Normalize only that generated ending, leaving numbers and column names for comparison.
+  const legacy = "The frequency table gives counts and shares of the records used.";
+  const preceding = preview.frequencyTable !== undefined && place.preceding.endsWith(legacy)
+    ? place.preceding.slice(0, -legacy.length) + frequencyExplanation : place.preceding;
+  const edited = preceding !== preview.summary;
+  const aligned = edited && !captionOnly ? summaryChanges(preceding, preview.summary) : null;
   const { numbers, labels } = aligned ?? { numbers: [], labels: [] };
   if (numbers.length) warnings.push("The numbers in this summary differ from the saved run.");
   if (labels.length) warnings.push("A column, unit or group label in the summary differs from the saved run.");
@@ -124,8 +130,8 @@ export function compareResults(place: ResultsLocation, preview: ResultsPreview) 
   const changes: { row: number; column: number; draft?: string; saved?: string }[] = [];
   if (place.table) {
     const current = place.table.attrs;
-    const saved = preview.table;
-    if (!saved) warnings.push("This run has no generated statistics table for comparison.");
+    const saved = linkedResultsTable(preview, place.table.reference);
+    if (!saved) warnings.push("No saved table matches this caption. Check the table type and run reference.");
     else {
       if (current.firstRowHeader !== saved.firstRowHeader) warnings.push("The table header setting differs.");
       for (let r = 0; r < Math.max(current.rows.length, saved.rows.length); r++) {
