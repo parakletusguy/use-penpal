@@ -240,6 +240,7 @@ test("test checkout binds a synthetic owner before redirect and accepts only sig
     await attempt(503);
     assert.deepEqual(calls, []);
     assert.deepEqual(subscriptions, []);
+    assert.deepEqual(reads.splice(0), [["read_research_pilot", ownerId], ["read_research_billing", ownerId]]);
     databaseReady = true;
     badInitialize = true;
     await attempt(503);
