@@ -130,8 +130,8 @@ export default async function Workspace({ params, searchParams }: Props) {
             <Literature key={[id, selected?.id, search.text, search.passage].join(":")} projectId={id}
               title={project.title} initialSources={selected && !listed ? [...sources, selected] : sources}
               initialSource={selected} initialPassage={initialPassage}
-              meaningAvailable={enabledModelTask("evidence-search")} synthesisAvailable={enabledModelTask("synthesis")}
-              matrixAvailable={enabledModelTask("matrix-extraction")} />
+              meaningAvailable={await enabledModelTask("evidence-search")} synthesisAvailable={await enabledModelTask("synthesis")}
+              matrixAvailable={await enabledModelTask("matrix-extraction")} />
           </>
             : view === "profile" ? <ResearchProfileForm key={id} projectId={id}
               initial={profile} initialReviews={reviews} initialGuides={guides} outline={outline} />
@@ -142,7 +142,7 @@ export default async function Workspace({ params, searchParams }: Props) {
               requestedParagraph={requestedParagraph} analysis={wantsResults ? results : undefined}
               completedStudy={project.mode === "completed"}
               requestedAudit={search.review === "citations"}
-              suggestionsAvailable={enabledModelTask("writing-suggestion")} claimsAvailable={enabledModelTask("claim-check")}
+              suggestionsAvailable={await enabledModelTask("writing-suggestion")} claimsAvailable={await enabledModelTask("claim-check")}
               abstractSourceIds={sources.filter(({ abstract }) => Boolean(abstract?.trim())).map(({ id }) => id)}
               citationOptions={citationCatalog(sources)} auditSources={sources.map(toAuditSource)} />
             : view === "search" ? <ProjectSearchPanel key={id} projectId={id} />

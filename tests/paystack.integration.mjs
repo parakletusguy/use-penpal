@@ -33,6 +33,7 @@ test("test checkout binds a synthetic owner before redirect and accepts only sig
     const trialId = randomUUID(), replacementId = randomUUID(), secondPlan = "PLN_replacement", secondAmount = amount + 1000;
     const token = "test-cancellation-" + randomUUID();
     let lifecycle = "active", stopped = 0;
+    let databaseReady = true;
     const database = createServer(async (req, res) => {
       const { pathname } = new URL(req.url, "http://127.0.0.1");
       const reply = (status, data) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(data));
@@ -79,6 +80,9 @@ test("test checkout binds a synthetic owner before redirect and accepts only sig
         if (pathname === "/rest/v1/rpc/read_research_pilot" || pathname === "/rest/v1/rpc/read_research_billing") {
           reads.push([pathname.split("/").at(-1), input.p_owner_id]);
           return reply(200, pathname.endsWith("pilot") ? enrollment : billing);
+        }
+        if (pathname === "/rest/v1/rpc/read_research_provider_readiness") {
+          return databaseReady ? reply(200, { etta: false, checkout: true }) : reply(404, {});
         }
         if (pathname === "/rest/v1/rpc/read_research_billing_receipt") {
           const item = billing?.payments.find(p => p.id === input.p_receipt_id);
@@ -230,6 +234,13 @@ test("test checkout binds a synthetic owner before redirect and accepts only sig
     assert.deepEqual(calls, []);
     reads.length = 0;
     billing = null;
+    // A stale offer cannot start a provider transaction while a migration is missing.
+    databaseReady = false;
+    await billingPage(approved, false);
+    await attempt(503);
+    assert.deepEqual(calls, []);
+    assert.deepEqual(subscriptions, []);
+    databaseReady = true;
     badInitialize = true;
     await attempt(503);
     assert.deepEqual(calls.splice(0), ["plan", "initialize"]);

@@ -1,6 +1,7 @@
 import { getSession, writer } from "@/lib/supabase";
 import { readPilotEnrollment } from "@/lib/pilot";
 import { readAccountBilling } from "@/lib/billing";
+import { providerDatabaseReady } from "@/lib/provider-readiness";
 import { matchesReceiver, paystackApi, startCheckout, testSettings } from "@/lib/paystack";
 import { readBoundedUpload } from "@/lib/bounded-upload";
 import { checkoutOffer, latestPaidTrial, pendingCheckout } from "@/lib/paystack-trials";
@@ -39,6 +40,9 @@ export async function POST(request: Request) {
       return new Response("This test offer changed. Refresh Billing first.", { status: 409, headers });
     }
     if (await pendingCheckout(config, session.id, previous?.id)) throw new DuplicateCheckout();
+    if (!await providerDatabaseReady("checkout")) {
+      return new Response("Test checkout is paused until the billing records are ready.", { status: 503, headers });
+    }
     const api = paystackApi(config);
     if (previous) {
       if (previous.reference === "pp-" + config.checkoutId?.replaceAll("-", "")) throw new DuplicateCheckout();

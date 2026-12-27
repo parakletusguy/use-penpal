@@ -23,8 +23,8 @@ const modelTools = [
   ["writing-suggestion", "Writing suggestions"],
 ] as const;
 
-function EttaAvailability() {
-  const tools = modelTools.map(([task, label]) => ({ label, configured: enabledModelTask(task) }));
+async function EttaAvailability() {
+  const tools = await Promise.all(modelTools.map(async ([task, label]) => ({ label, configured: await enabledModelTask(task) })));
   return <article className="panel detail-panel form-stack usage-window" aria-labelledby="etta-availability">
     <div><h3 id="etta-availability">Etta availability</h3>
       <p>Configured tools still depend on service availability and your remaining allowance.</p>

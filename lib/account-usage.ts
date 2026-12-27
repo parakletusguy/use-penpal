@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { ModelBudgetExceeded, type ModelTask, type ModelUsage, type ModelUsageGuard } from "@/lib/model-budget";
 import { writer } from "@/lib/supabase";
+import { providerDatabaseReady } from "@/lib/provider-readiness";
 import { providerCharge, providerHold, providerPolicy } from "./provider-spend.ts";
 
 const count = z.number().int().nonnegative();
@@ -38,15 +39,18 @@ const reservation = z.strictObject({
 function configuredPolicy(task: ModelTask) {
   return providerPolicy(task, process.env.PENPAL_ETTA_PROVIDER_BUDGET, process.env.PENPAL_ETTA_RATES_USD_PER_MILLION);
 }
-export function enabledModelTask(task: ModelTask) {
-  return Boolean(process.env.OPENAI_API_KEY?.trim() && configuredPolicy(task));
+export async function enabledModelTask(task: ModelTask) {
+  return Boolean(process.env.OPENAI_API_KEY?.trim() && configuredPolicy(task)) && await providerDatabaseReady("etta");
 }
 
 export function modelBudget(ownerId: string, task: ModelTask, signal: AbortSignal): ModelUsageGuard {
   return scopedModelGuard(task, async (model, estimate, execute) => {
     signal.throwIfAborted();
     const policy = configuredPolicy(task);
-    if (!policy) throw new Error("Etta provider access is not configured for this task.");
+    if (!policy || !await providerDatabaseReady("etta")) {
+      throw new Error("Etta provider access is not configured for this task.");
+    }
+    signal.throwIfAborted();
     const admin = writer();
     const id = randomUUID();
     const hold = providerHold(policy, estimate);

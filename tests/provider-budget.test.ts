@@ -14,6 +14,16 @@ test("Etta reserves provider spending and account usage in the same transaction"
   const migrations = new URL("../supabase/migrations/", import.meta.url);
   for (const name of (await readdir(migrations)).sort()) await db.exec(await readFile(new URL(name, migrations), "utf8"));
 
+  const readiness = async () => (await db.query<{ flags: { etta: boolean; checkout: boolean } }>(
+    "select public.read_research_provider_readiness() as flags")).rows[0].flags;
+  await db.exec("begin; set local role service_role");
+  assert.deepEqual(await readiness(), { etta: true, checkout: true });
+  await db.exec("reset role; revoke execute on function public.settle_etta_provider_usage(uuid,uuid,text,integer,text,bigint) from service_role; set local role service_role");
+  assert.deepEqual(await readiness(), { etta: false, checkout: true });
+  await db.exec("rollback; begin; revoke execute on function public.bind_research_test_checkout(uuid,text,text,integer,uuid) from service_role; set local role service_role");
+  assert.deepEqual(await readiness(), { etta: true, checkout: false });
+  await db.exec("rollback");
+
   const account = async () => {
     const owner = randomUUID();
     await db.exec("reset role");

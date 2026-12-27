@@ -2,6 +2,7 @@ import Link from "next/link";
 import { AppHeader } from "@/components/shell";
 import { formatBillingAmount, formatBillingDate, readAccountBilling } from "@/lib/billing";
 import { requireSession } from "@/lib/supabase";
+import { providerDatabaseReady } from "@/lib/provider-readiness";
 import { checkoutOffer, latestPaidTrial, pendingCheckout } from "@/lib/paystack-trials";
 import { testSettings } from "@/lib/paystack";
 import { readPilotEnrollment } from "@/lib/pilot";
@@ -21,6 +22,8 @@ export default async function BillingSettings({ searchParams }: {
   const sameAttempt = trial && trial.reference === "pp-" + sandbox?.checkoutId?.replaceAll("-", "");
   const pending = eligible && trial !== undefined
     ? await pendingCheckout(sandbox, session.id, trial?.id).catch(() => undefined) : false;
+  const offer = eligible && pending === false && billing !== undefined && trial !== undefined && (!trial || !sameAttempt);
+  const checkoutReady = offer && !billing?.accessUntil && await providerDatabaseReady("checkout");
   const checkRenewal = (await searchParams).renewal === "check";
   return <>
     <AppHeader email={session.email} />
@@ -56,9 +59,10 @@ export default async function BillingSettings({ searchParams }: {
           </form>
           <p>If you closed checkout or the status stays pending, <Link href="/app/settings/privacy#private-feedback-title" prefetch={false}>report a pending test checkout</Link>. Include the approximate time and time zone. Leave out card details, codes and checkout links.</p>
         </div>}
-        {eligible && pending === false && billing !== undefined && trial !== undefined && (!trial || !sameAttempt) && <>
+        {offer && <>
           <p>{trial ? "Next available test plan" : "Monthly test plan"} · {formatBillingAmount(sandbox.amount, "NGN")} per month for Researcher access.</p>
           {billing?.accessUntil ? <p>Switch after renewal has stopped and the current period has ended.</p> :
+            !checkoutReady ? <p role="status">Test checkout is paused until the billing records are ready.</p> :
             <form method="post" action="/api/account/billing/checkout">
               <p id="test-payment-data">PenPal sends Paystack a generated test email, checkout reference, plan, amount,
                 currency and a link back to Billing. This request excludes your sign-in email and research.</p>
