@@ -20,7 +20,7 @@ export type JournalContext = { title: string; abstract: string; topic: string };
 export type JournalEvidence = { provider: JournalProvider; url: string; retrievedAt: string };
 export type Sourced<T> = { value: T; evidence: JournalEvidence; publisherUrl?: string };
 type PublicationFees = { apc: boolean | null; otherCharges: boolean | null; prices: Array<{ amount: number; currency: string }>; otherChargesUrl?: string };
-type ArticleExample = { title: string; year: number; type: ManuscriptType | null; evidence: JournalEvidence };
+type ArticleExample = { title: string; doi?: string; year: number; type: ManuscriptType | null; evidence: JournalEvidence };
 export type JournalRecord = {
   id: string; title: string; issns: string[]; identity: JournalEvidence; publisher?: string; website?: string;
   scope?: Sourced<string[]>; access?: Sourced<"open" | "mixed-or-subscription">; fees?: Sourced<PublicationFees>;
@@ -139,6 +139,13 @@ function rankScore(journal: JournalRecord, input: JournalSearchInput, context: J
   return { scope, articleType, transparency, constraints: constraints.score, matchedTerms: strongest.matchedTerms,
     scopeExample: strongest.scopeExample, typeExample,
     total: scope + articleType + transparency + (constraints.score ?? 0) };
+}
+
+export function journalScopeEvidence(match: JournalMatch) {
+  const example = match.score.scopeExample;
+  if (example) return { url: example.evidence.url, label: `${example.title} (${example.year})` };
+  return { url: match.scope?.evidence.url ?? match.identity.url,
+    label: match.scope?.value.length ? "the journal title and scope metadata" : "the journal title" };
 }
 
 export function journalRelationship(journal: JournalRecord): JournalMatch["relationship"] {

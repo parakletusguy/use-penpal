@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { journalIssn, journalSearchInput, matchJournals, mergeJournalRecords, rankJournals, savedManuscriptAbstract,
+import { journalIssn, journalScopeEvidence, journalSearchInput, matchJournals, mergeJournalRecords, rankJournals, savedManuscriptAbstract,
   type JournalRecord, type JournalSearchInput } from "../lib/journal-match.ts";
 import { discoverJournals, parseCrossrefJournal, parseDoajJournal, parseOpenAlexJournal } from "../lib/journal-providers.ts";
 
@@ -116,8 +116,15 @@ test("journal matches cite a scope or article that contains the required keyword
     examples: [topicalArticle] };
   const matches = matchJournals([scattered, scopeMatch, articleMatch], input, context);
   assert.deepEqual(new Set(matches.map(({ id }) => id)), new Set([scopeMatch.id, articleMatch.id]));
-  assert.equal(matches.find(({ id }) => id === scopeMatch.id)?.score.scopeExample, undefined);
-  assert.deepEqual(matches.find(({ id }) => id === articleMatch.id)?.score.scopeExample, topicalArticle);
+  const byScope = matches.find(({ id }) => id === scopeMatch.id)!;
+  const byArticle = matches.find(({ id }) => id === articleMatch.id)!;
+  assert.equal(byScope.score.scopeExample, undefined);
+  assert.deepEqual(byArticle.score.scopeExample, topicalArticle);
+  assert.equal(journalScopeEvidence(byScope).url, scopeMatch.scope.evidence.url);
+  assert.deepEqual(journalScopeEvidence(byArticle), {
+    url: topicalArticle.evidence.url, label: `${topicalArticle.title} (${currentYear})`,
+  });
+  assert.deepEqual(journalScopeEvidence({ ...byScope, scope: undefined }), { url: byScope.identity.url, label: "the journal title" });
   assert.deepEqual(matches.map(({ score }) => score.matchedTerms), [["reading", "education"], ["reading", "education"]]);
 });
 
@@ -131,6 +138,52 @@ test("publication notices cannot establish journal scope or article type", () =>
   assert.equal(parseCrossrefJournal({
     ...crossref, title: ["Correction of reading errors in primary education: a case study"],
   }, at)?.examples.length, 1);
+});
+
+test("retractions remove matching DOIs across journal directories while keeping other articles eligible", async () => {
+  const marked = "https://doi.org/10.1111/EXAMPLE%2E2026";
+  const title = "Credit finance survey";
+  const original = { ...open, type: "article", doi: marked, title };
+  const copy = { ...crossref, title: [title] };
+  const notice = { ...copy, DOI: "10.1111/notice", "update-to": [{ type: "retraction", DOI: "doi: " + doi.toUpperCase() }] };
+  const flagged = { ...copy, "updated-by": [{ type: "retraction", DOI: notice.DOI }] };
+  assert.deepEqual(parseOpenAlexJournal({ ...original, is_retracted: true, doi: undefined }, at)?.examples, []);
+  assert.deepEqual(parseCrossrefJournal(notice, at)?.examples, []);
+  assert.deepEqual(parseCrossrefJournal(flagged, at)?.examples, []);
+
+  const search = async (works: unknown[], items: unknown[]) => {
+    const requests: URL[] = [];
+    const fetcher: typeof fetch = async request => {
+      const url = new URL(String(request));
+      requests.push(url);
+      if (url.hostname === "api.openalex.org") return Response.json({ results: works });
+      if (url.hostname === "api.crossref.org") return Response.json({ message: { items } });
+      return Response.json({ results: [] });
+    };
+    const response = await discoverJournals(input, context, { signal: new AbortController().signal, fetcher });
+    const openFields = requests.find(url => url.hostname === "api.openalex.org")!.searchParams.get("select")!.split(",");
+    assert.ok(openFields.includes("is_retracted") && openFields.includes("doi"));
+    const crossrefQuery = requests.find(url => url.hostname === "api.crossref.org")!.searchParams;
+    assert.equal(crossrefQuery.get("rows"), "24");
+    assert.equal(crossrefQuery.has("select"), false);
+    assert.ok(requests.length <= 4);
+    assert.equal(response.coverage.openalex, "searched");
+    assert.equal(response.coverage.crossref, "searched");
+    return response.matches;
+  };
+
+  assert.deepEqual(await search([{ ...original, is_retracted: true }], [copy]), []);
+  assert.deepEqual(await search([original], [flagged]), []);
+  assert.deepEqual(await search([original], [copy, notice]), []);
+  // A notice can arrive without enough metadata for a journal listing.
+  const valid = { ...copy, DOI: "10.1111/other", title: ["Credit finance trends"] };
+  const [kept] = await search([original], [copy, valid, { "update-to": notice["update-to"] }]);
+  assert.deepEqual(kept.examples.map(example => example.doi), [valid.DOI]);
+  assert.equal(journalScopeEvidence(kept).url, "https://doi.org/" + valid.DOI);
+  assert.equal(kept.score.articleType, 0);
+  assert.equal(kept.score.typeExample, undefined);
+  const [corrected] = await search([original], [{ ...copy, "updated-by": [{ type: "correction", DOI: notice.DOI }] }]);
+  assert.equal(corrected.score.typeExample?.doi, doi);
 });
 
 test("directory lookup uses bounded criteria, verifies membership by ISSN and retains partial results", async () => {

@@ -223,7 +223,20 @@ test("PDF and editable DOCX share the selected revision, page size, citations, a
   const saved = { ...revision, document };
   const settings = { ...defaultExportSettings, pageSize: "letter" as const, authorLine: "Ada Example",
     aiStatement: "Etta helped organise the literature review. The author checked the citations.", evidenceAudit: true };
-  const manuscript = prepareManuscriptExport(project, saved, normalizeManuscript(document, project), [verified, manual], [], settings);
+  const review: ReviewReport = { version: saved.version, profileVersion: 1, decisions: [], limited: false, findings: [{
+    key: "claim-1", category: "evidence", severity: "critical", title: "Claim needs support",
+    location: { section: { id: "context", title: "Local context" }, paragraph: 1, excerpt: "PrivateExcerpt" },
+    source: { id: verifiedId, title: verified.title }, rationale: "PrivateReviewerNote", fix: "Check the population.",
+    claim: { id: "PrivateClaimId", ordinal: 1, review_version: 1, source_id: verifiedId, span_start: 0, span_end: 8,
+      text_id: "PrivateTextId", passage_no: 3, evidence_access: "excerpt" },
+  }] };
+  const build = (report: ReviewReport) =>
+    prepareManuscriptExport(project, saved, normalizeManuscript(document, project), [verified, manual], [], settings, report);
+  const manuscript = build(review);
+  const otherRevision = JSON.stringify(build({ ...review, version: saved.version - 1 }).blocks);
+  assert.match(otherRevision, /Review findings were unavailable/);
+  assert.doesNotMatch(otherRevision, /Claim needs support/);
+  assert.doesNotMatch(JSON.stringify(manuscript), /PrivateReviewerNote|PrivateExcerpt|PrivateClaimId|PrivateTextId/);
   assert.equal(pdfFontWarning(manuscript), undefined);
   assert.equal(exportFilename(manuscript.filename, "pdf"), "Access & evidence – Étude - revision 4.pdf");
   const pdf = await getDocumentProxy(new Uint8Array(await renderManuscriptPdf(manuscript)));
@@ -239,6 +252,12 @@ test("PDF and editable DOCX share the selected revision, page size, citations, a
     for (const link of links) assert.ok(await pdf.getDestination(link.dest));
     const docx = unzipSync(renderManuscriptDocx(manuscript));
     const xml = strFromU8(docx["word/document.xml"]);
+    for (const output of [text, xml]) {
+      assert.doesNotMatch(output, /PrivateReviewerNote|PrivateExcerpt|PrivateClaimId|PrivateTextId/);
+      for (const phrase of ["Claim needs support", "Claim check 1", "Passage 3", "Check the population."]) {
+        assert.ok(output.includes(phrase), "Missing public claim context: " + phrase);
+      }
+    }
     for (const phrase of ["Ada Example", "Example, 2024", "AI-use statement", "The author checked the citations.", "Evidence audit",
       "Metadata and identifier", "Rural finance study", "[Unresolved citation]", "Échantillon", "Àjọṣepọ̀", "Μελέτη", "Данные"]) {
       assert.ok(text.normalize("NFC").includes(phrase.normalize("NFC")), "PDF text missing " + phrase);

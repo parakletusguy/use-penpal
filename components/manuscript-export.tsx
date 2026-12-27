@@ -152,7 +152,11 @@ export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClo
               onChange={(event) => setSettings((previous) => ({ ...previous, aiStatement: event.target.value }))} />
           </div>
           <label className="export-confirmation"><input type="checkbox" checked={settings.evidenceAudit} disabled={Boolean(busy)}
+            aria-describedby={optionsId + "-audit-note"}
             onChange={(event) => setSettings((previous) => ({ ...previous, evidenceAudit: event.target.checked }))} />Include evidence audit</label>
+          <p className="profile-field-note" id={optionsId + "-audit-note"}>
+            The appendix lists cited sources, findings and suggested fixes. Private claim review notes stay in PenPal.
+          </p>
           <div><button className="button secondary" type="button" disabled={!settingsChanged || Boolean(busy)} onClick={() => {
             setApplied(settings);
             retryPreview();

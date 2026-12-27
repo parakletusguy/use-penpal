@@ -7,7 +7,7 @@ import { listCounter, type ListMarker } from "./list-marker.ts";
 import { barRatios, manuscriptTableBlock } from "./manuscript-table.ts";
 import { outlineOf, withPathwayOutline } from "./outline.ts";
 import type { DraftRevision } from "./revision-model.ts";
-import type { ReviewReport } from "./review-model.ts";
+import { reviewClaimLabel, type ReviewReport } from "./review-model.ts";
 import { citedSourceIds, draftSchema, verificationLabels, type CitationStyle, type Draft, type Project, type SavedSource } from "./workflow.ts";
 
 export type ExportRun = {
@@ -201,17 +201,23 @@ export function prepareManuscriptExport(project: ExportProject, revision: DraftR
       text([source.retrievedAt && "Retrieved " + source.retrievedAt.slice(0, 10), source.verifiedAt && "Verified " + source.verifiedAt.slice(0, 10)].filter(Boolean).join("\n")),
     ]) });
     else blocks.push({ kind: "body", runs: [{ text: "No saved sources are linked in this revision." }] });
-    const findings = review?.findings.filter(({ category }) => category === "citations" || category === "evidence");
+    const matching = review?.version === revision.version ? review : null;
+    const findings = matching?.findings.filter(({ category }) => category === "citations" || category === "evidence");
     if (findings?.length) {
       blocks.push({ kind: "subheading", runs: [{ text: "Citation and evidence findings" }] });
       for (const finding of findings) {
         const where = [finding.location?.section?.title, finding.location?.paragraph && `Paragraph ${finding.location.paragraph}`].filter(Boolean).join(" · ");
+        // Claim rationales may contain private reviewer notes. Only share the
+        // locator, evidence access, cited source and suggested correction.
+        const detail = finding.claim
+          ? [reviewClaimLabel(finding.claim), finding.source?.title].filter(Boolean).join(" · ") + "\n"
+          : finding.rationale + " ";
         blocks.push({ kind: "body", runs: [{ text: text(finding.title + (where ? " · " + where : "")), bold: true },
-          { text: text("\n" + finding.rationale + " " + finding.fix) }] });
+          { text: text("\n" + detail + finding.fix) }] });
       }
-    } else blocks.push({ kind: "body", runs: [{ text: review ? "No citation or evidence findings were recorded by these checks."
+    } else blocks.push({ kind: "body", runs: [{ text: matching ? "No citation or evidence findings were recorded by these checks."
       : "Review findings were unavailable for this export." }] });
-    if (review?.limited) blocks.push({ kind: "body", runs: [{ text: "The review reached a limit or encountered unsupported text." }] });
+    if (matching?.limited) blocks.push({ kind: "body", runs: [{ text: "The review reached a limit or encountered unsupported text." }] });
   }
   if (replacedCharacters) warnings.push({ title: "Characters replaced", severity: "attention",
     message: "Some characters that the export formats cannot store were replaced with the replacement symbol." });

@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useId, useState } from "react";
 import { EttaAvatar } from "@/components/primitives";
 import { ProjectRequestError, requestJson } from "@/lib/api-client";
-import { journalProviderNames, journalProviders, manuscriptTypes,
+import { journalProviderNames, journalProviders, journalScopeEvidence, manuscriptTypes,
   type JournalEvidence, type JournalMatch, type JournalResponse, type JournalSearchInput } from "@/lib/journal-match";
 import { exportFailure } from "@/lib/export-settings";
 import type { ManuscriptExportPreview } from "@/lib/manuscript-export";
@@ -22,6 +22,13 @@ function ExternalLink({ href, children }: { href: string; children: React.ReactN
 function EvidenceLink({ evidence, publisherUrl }: { evidence: JournalEvidence; publisherUrl?: string }) {
   return <span className="journal-evidence-links"><ExternalLink href={evidence.url}>{journalProviderNames[evidence.provider]} record</ExternalLink>
     {publisherUrl && publisherUrl !== evidence.url && <> · <ExternalLink href={publisherUrl}>Publisher policy</ExternalLink></>}</span>;
+}
+
+function ScopeFit({ match }: { match: JournalMatch }) {
+  const { url, label } = journalScopeEvidence(match);
+  return <>{match.score.scope}/50 · Matched {match.score.matchedTerms.join(", ")} in <ExternalLink href={url}>{label}</ExternalLink>.
+    {!match.score.scopeExample && match.scope?.publisherUrl && match.scope.publisherUrl !== url &&
+      <> <ExternalLink href={match.scope.publisherUrl}>Publisher scope</ExternalLink></>}</>;
 }
 
 function feeLabel(fee: NonNullable<JournalMatch["fees"]>["value"]) {
@@ -106,8 +113,7 @@ function JournalComparison({ matches, remove, clear, projectId, criteria, hasAbs
         </th>)}</tr></thead>
         <tbody>
           <tr><th scope="row">Scope fit</th>{matches.map(m => <td key={m.id}>
-            {m.score.scope}/50 · {m.score.matchedTerms.join(", ")}
-            {m.scope && <EvidenceLink {...m.scope} />}
+            <ScopeFit match={m} />
           </td>)}</tr>
           <tr><th scope="row">Access</th>{matches.map(m => <td key={m.id}>
             {m.access ? <>{m.access.value === "open" ? "Open access" : "Mixed or subscription access"}<EvidenceLink {...m.access} /></> : unknown}
@@ -166,9 +172,7 @@ function JournalCard({ match, projectId, articleType, selected, full, toggle, ta
     <details className="journal-details">
       <summary>Why it matches</summary>
       <ul>
-        <li>Scope relevance {score.scope}/50 · Matched {score.matchedTerms.join(", ")} in {score.scopeExample
-          ? <ExternalLink href={score.scopeExample.evidence.url}>{score.scopeExample.title} ({score.scopeExample.year})</ExternalLink>
-          : "the journal title and scope metadata"}.</li>
+        <li>Scope relevance <ScopeFit match={match} /></li>
         <li>Article type {score.articleType}/20 · {score.typeExample
           ? <ExternalLink href={score.typeExample.evidence.url}>{score.typeExample.title} ({score.typeExample.year})</ExternalLink>
           : `No ${manuscriptTypes[articleType].toLowerCase()} example was identified in the retrieved records.`}</li>
