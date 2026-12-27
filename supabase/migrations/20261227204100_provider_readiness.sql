@@ -2,6 +2,12 @@
 -- reservation or invoke the billing routines just to find out if they are usable.
 create function public.read_research_provider_readiness()
 returns jsonb language sql stable security invoker set search_path = pg_catalog as $$
+  -- Resolving a qualified name can itself require schema access. Guard the
+  -- entire lookup before asking PostgreSQL to resolve private objects.
+  select case when has_schema_privilege('service_role',to_regnamespace('public'),'USAGE')
+    and has_schema_privilege('service_role',to_regnamespace('penpal_internal'),'USAGE')
+    and exists (select from pg_roles where rolname='service_role' and rolbypassrls)
+  then (
   with required(feature, signature, returns_type) as (
     values
       ('etta', 'public.reserve_etta_provider_usage(uuid,uuid,text,text,integer,text,bigint,bigint,bigint[])', 'jsonb'),
@@ -57,10 +63,7 @@ returns jsonb language sql stable security invoker set search_path = pg_catalog 
     from stores s left join pg_class c on c.oid=to_regclass(s.relation)
     group by s.feature
   ), prerequisites as (
-    select exists (select from pg_roles where rolname='service_role' and rolbypassrls)
-      and has_schema_privilege('service_role',to_regnamespace('public'),'USAGE')
-      and has_schema_privilege('service_role',to_regnamespace('penpal_internal'),'USAGE')
-      and (select ready from routines where feature='shared') as ready,
+    select (select ready from routines where feature='shared') as ready,
       case when exists (select from pg_attribute where attrelid=to_regclass('public.research_billing_events')
         and attname='position' and attidentity<>'' and not attisdropped) then
         to_regclass(pg_get_serial_sequence('public.research_billing_events','position')) end as seq
@@ -69,7 +72,8 @@ returns jsonb language sql stable security invoker set search_path = pg_catalog 
     (r.feature <> 'checkout' or (p.seq is not null
       and not has_sequence_privilege('anon',p.seq,'SELECT,USAGE,UPDATE')
       and not has_sequence_privilege('authenticated',p.seq,'SELECT,USAGE,UPDATE'))),false))
-  from routines r join relations t using (feature) cross join prerequisites p;
+  from routines r join relations t using (feature) cross join prerequisites p
+  ) else jsonb_build_object('etta',false,'checkout',false) end;
 $$;
 revoke all on function public.read_research_provider_readiness() from public, anon, authenticated, service_role;
 grant execute on function public.read_research_provider_readiness() to service_role;
