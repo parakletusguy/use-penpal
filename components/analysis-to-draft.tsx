@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { AnalysisDownloads } from "@/components/analysis-downloads";
 import { EttaAvatar } from "@/components/primitives";
 import { selectedResultsTable, type ResultsPreview, type ResultsTableChoice } from "@/lib/analysis-writing";
 import { projectPath } from "@/lib/workflow";
@@ -29,10 +30,8 @@ export function AnalysisToDraft({ projectId, preview, sections, ready, version, 
       <details className="export-details">
         <summary>Check assumptions and provenance</summary>
         {preview.assumptions.length > 0 && <ul>{preview.assumptions.map((item, i) => <li key={i}>{item}</li>)}</ul>}
-        <div className="project-action-buttons">
-          <a className="inline-link" href={path + "&download=manifest"}>Download run manifest</a>
-          <a className="inline-link" href={path + "&download=package"}>Download reproducibility package</a>
-        </div>
+        <a className="inline-link" href={path + "&download=manifest"}>Download run manifest</a>
+        <AnalysisDownloads base={path + "&download="} compact />
       </details>
       <label className="field">Add to the end of
         <select value={section} onChange={(e) => { setError(""); setSection(e.target.value); }}>
@@ -58,8 +57,12 @@ export function AnalysisToDraft({ projectId, preview, sections, ready, version, 
         <input type="checkbox" checked={table === true} onChange={e => { setError(""); setTable(e.target.checked); }} />
         Include an editable statistics table</label>}
       {preview.frequencyTable === null && <p className="profile-field-note">
-        The full frequency table is unavailable or exceeds the manuscript limits. No categories have been inserted.{" "}
-        <a className="inline-link" href={path + "&download=package"}>Download the saved output</a> to review it privately.
+        {preview.frequencyCsv ? "The full table exceeds the manuscript limits. No categories have been inserted."
+          : "The saved frequency table could not be verified. Review the original run in project data."}
+      </p>}
+      {preview.frequencyCsv && <p className="profile-field-note">
+        <a className="inline-link" href={path + "&download=frequencies"}>Download frequency table (CSV)</a>
+        {" "}with category labels, counts and shares only. Check for identifying labels or small groups before sharing.
       </p>}
       {selected && <div tabIndex={0} role="region" aria-label="Statistics preview" className="dataset-grid-scroll">
         <table className="dataset-table"><caption>{selected.caption}</caption>

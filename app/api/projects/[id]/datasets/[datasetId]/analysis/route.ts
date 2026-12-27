@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { analysisManifest, AnalysisArchiveConflict, analysisRunnerFile, buildAnalysisArchive, streamExport } from "@/lib/analysis-export";
 import { encodeAnalysisJob, packAnalysisJob } from "@/lib/analysis-job";
 import { analysisRunInput } from "@/lib/analysis-run";
+import { frequencyOutput } from "@/lib/analysis-writing";
+import { csvLine } from "@/lib/spreadsheet-csv";
 import { beginAnalysis, executeAnalysis, listAnalysisRuns, readAnalysisRun, type AnalysisScope } from "@/lib/analysis-run-store";
 import { analysisWorkerConfig, jamoviWorkerConfig } from "@/lib/analysis-worker";
 import { readBoundedUpload } from "@/lib/bounded-upload";
@@ -35,7 +37,7 @@ export async function GET(request: Request, context: Context) {
     const id = query.get("run");
     const download = query.get("download");
     if (download !== null && (query.getAll("download").length !== 1 || query.getAll("run").length !== 1 ||
-        !["manifest", "selected", "package"].includes(download))) {
+        !["manifest", "selected", "package", "frequencies"].includes(download))) {
       return reply({ error: "Choose one analysis run and one download type." }, 400);
     }
     if (id === null) {
@@ -47,6 +49,14 @@ export async function GET(request: Request, context: Context) {
     if (!projectIdSchema.safeParse(id).success) return missing();
     const run = await readAnalysisRun(scope, id);
     if (!run) return missing();
+    if (download === "frequencies") {
+      // This download never reads the dataset, the script or any individual input rows.
+      const table = frequencyOutput(run, scope.datasetId);
+      if (!table) return reply({ error: "This run has no complete frequency table to download." }, 422);
+      const csv = "\uFEFF" + [table.columns, ...table.rows].map(csvLine).join("\r\n") + "\r\n";
+      return new Response(csv, { headers: { ...headers, "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": `attachment; filename="analysis-${id}-frequencies.csv"`, "X-Content-Type-Options": "nosniff" } });
+    }
     if (download === "manifest") {
       const manifest = analysisManifest(run);
       if (!manifest) return missing();

@@ -28,9 +28,9 @@ export function matchesRecordedAnalysis(input: AnalysisParameters, manifest: Non
   });
 }
 
-// Keep the worker's header, category order and precision. The manuscript limit
-// includes its header, so never shorten the distribution to make it fit.
-function savedFrequencies(result: NonNullable<AnalysisRun["result"]>, caption: string) {
+// Validate the whole distribution before offering either insertion or CSV.
+function savedFrequencies(result: NonNullable<AnalysisRun["result"]>) {
+  if (result.procedure !== "frequency") return null;
   const [table] = result.tables;
   if (result.tables.length !== 1 || table.id !== "frequency" || table.columns.length !== 3 ||
       table.columns[0] !== "Value" || table.columns[1] !== "Count" || table.columns[2] !== "Share" ||
@@ -46,7 +46,13 @@ function savedFrequencies(result: NonNullable<AnalysisRun["result"]>, caption: s
     labels.add(label);
     total += count;
   }
-  if (total !== result.counts.usedRows) return null;
+  return total === result.counts.usedRows ? table : null;
+}
+
+// Keep the category order and precision. The manuscript limit includes the
+// header, so never shorten the distribution to make it fit.
+function frequencyPreview(table: ReturnType<typeof savedFrequencies>, caption: string) {
+  if (!table) return null;
   const parsed = manuscriptTableAttrs.safeParse({
     caption, firstRowHeader: true, rows: [table.columns, ...table.rows.map(row => row.map(String))],
   });
@@ -54,12 +60,25 @@ function savedFrequencies(result: NonNullable<AnalysisRun["result"]>, caption: s
 }
 
 // Use only persisted worker output. No free-form prompt, pasted numbers or new model call.
-export function prepareResults(run: AnalysisRun, datasetId: string) {
+function completedResult(run: AnalysisRun, datasetId: string) {
   const { result, manifest, parameters } = run;
   if (run.status !== "completed" || !result || result.status !== "completed" || result.blockedReason ||
       !manifest || !matchesRecordedAnalysis(parameters, manifest) ||
       manifest.dataset.id !== datasetId || manifest.dataset.revision !== run.dataset_revision ||
       !result.counts.usedRows || result.procedure !== parameters.procedure) return null;
+  return result;
+}
+
+export function frequencyOutput(run: AnalysisRun, datasetId: string) {
+  const result = completedResult(run, datasetId);
+  return result && savedFrequencies(result);
+}
+
+export function prepareResults(run: AnalysisRun, datasetId: string) {
+  const { parameters } = run;
+  const result = completedResult(run, datasetId);
+  if (!result) return null;
+  const distribution = savedFrequencies(result);
   const label = procedureLabels[result.procedure] + (parameters.engine === "jamovi" ? " (jamovi)" : "");
   const summary = explainAnalysis(run).join(" ");
   const source = "Analysis run " + run.id + " · " + label + " · " +
@@ -73,7 +92,7 @@ export function prepareResults(run: AnalysisRun, datasetId: string) {
   return { id: run.id, datasetId, label, summary, source, assumptions: result.assumptions,
     warnings: result.warnings.map(({ message }) => message),
     ...(result.procedure === "frequency"
-      ? { frequencyTable: savedFrequencies(result, label + " by category · Run " + run.id) } : {}),
+      ? { frequencyCsv: Boolean(distribution), frequencyTable: frequencyPreview(distribution, label + " by category · Run " + run.id) } : {}),
     table: rows.length && table.success ? table.data : null };
 }
 export type ResultsPreview = NonNullable<ReturnType<typeof prepareResults>>;

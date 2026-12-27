@@ -141,7 +141,7 @@ function RunDetails({ run, path, disabled, offline, onRerun, headingRef, writing
       {writingPath && preview &&
         <Link className="button primary" href={writingPath}>Review for manuscript</Link>}
       {run.manifest && <a className="button secondary" href={`${path}?run=${run.id}&download=manifest`}>Download run manifest</a>}
-      {run.manifest && <AnalysisDownloads base={`${path}?run=${run.id}&download=`} />}
+      {run.manifest && <AnalysisDownloads base={`${path}?run=${run.id}&download=`} frequencyCsv={preview?.frequencyCsv} />}
       {run.status !== "running" && <button className="button secondary" type="button" aria-disabled={disabled || offline || undefined}
         aria-describedby="analysis-rerun-help" onClick={(event) => { if (!disabled && !offline) onRerun(event.currentTarget); }}>Rerun same settings</button>}
     </div>

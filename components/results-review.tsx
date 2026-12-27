@@ -63,7 +63,7 @@ function Comparison({ place, preview, projectId }: {
         </table>
       </div>}
       <a className="inline-link" href={download + "manifest"}>Download manifest</a>
-      <AnalysisDownloads base={download} compact />
+      <AnalysisDownloads base={download} compact frequencyCsv={preview.frequencyCsv} />
     </details>
   </>;
 }
