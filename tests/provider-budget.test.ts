@@ -18,11 +18,25 @@ test("Etta reserves provider spending and account usage in the same transaction"
     "select public.read_research_provider_readiness() as flags")).rows[0].flags;
   await db.exec("begin; set local role service_role");
   assert.deepEqual(await readiness(), { etta: true, checkout: true });
-  await db.exec("reset role; revoke execute on function public.settle_etta_provider_usage(uuid,uuid,text,integer,text,bigint) from service_role; set local role service_role");
-  assert.deepEqual(await readiness(), { etta: false, checkout: true });
-  await db.exec("rollback; begin; revoke execute on function public.bind_research_test_checkout(uuid,text,text,integer,uuid) from service_role; set local role service_role");
-  assert.deepEqual(await readiness(), { etta: true, checkout: false });
   await db.exec("rollback");
+  const prerequisites = [
+    ["revoke execute on function public.settle_etta_provider_usage(uuid,uuid,text,integer,text,bigint) from service_role", { etta: false, checkout: true }],
+    ["revoke execute on function public.bind_research_test_checkout(uuid,text,text,integer,uuid) from service_role", { etta: true, checkout: false }],
+    ["revoke update(actual_micros) on penpal_internal.etta_provider_holds from service_role", { etta: false, checkout: true }],
+    ["revoke execute on function public.settle_research_model_usage(uuid,uuid,text,integer) from service_role", { etta: false, checkout: true }],
+    ["grant select(amount_minor) on public.research_billing_events to authenticated", { etta: false, checkout: false }],
+    ["revoke execute on function penpal_internal.research_billing_payments(uuid,timestamptz) from service_role", { etta: false, checkout: false }],
+    ["revoke select on public.research_pilot_enrollments from service_role", { etta: true, checkout: false }],
+    ["revoke usage on schema penpal_internal from service_role", { etta: false, checkout: false }],
+  ] as const;
+  for (const [change, expected] of prerequisites) {
+    await db.exec(`begin; ${change}; set local role service_role`);
+    try {
+      assert.deepEqual(await readiness(), expected, change);
+    } finally {
+      await db.exec("rollback");
+    }
+  }
 
   const account = async () => {
     const owner = randomUUID();
