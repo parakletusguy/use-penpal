@@ -5,7 +5,7 @@ import { assessClaimEvidence } from "@/lib/claim-provider";
 import { claimAssessmentVersion, metadataOnlyConsent, readClaimSpan, type ClaimAssessment, type ClaimAssessmentInput, type ClaimReviewInput, type PriorClaim } from "@/lib/claims";
 import { readEvidencePassage } from "@/lib/evidence";
 import { evidenceWritingModel } from "@/lib/openai-structured";
-import { getProject, getSavedSource } from "@/lib/repository";
+import { getProject, getSavedSource, readSourcePages } from "@/lib/repository";
 import { readSourceTexts } from "@/lib/source-texts";
 import { writer, type getSession } from "@/lib/supabase";
 
@@ -14,11 +14,13 @@ const table = "research_claim_assessments";
 const columns = "id,source_id,draft_version,paragraph_no,span_start,span_end,claim,text_id,passage_no,evidence_access,status,rationale,excerpt,model,assessment_version,reviewer_status,reviewer_note,review_version,created_at";
 
 export async function listClaimAssessments(session: Session, projectId: string, { draftVersion, limit = 50 }: { draftVersion?: number; limit?: number } = {}) {
-  const query = session.client.from(table).select(columns).eq("project_id", projectId).eq("owner_id", session.id);
-  if (draftVersion !== undefined) query.eq("draft_version", draftVersion);
-  const { data, error } = await query.order("created_at", { ascending: false }).order("id").limit(limit);
-  if (error) throw error;
-  return data as ClaimAssessment[];
+  return readSourcePages<ClaimAssessment>(undefined, row => row.id, (_, from, to) => {
+    const query = session.client.from(table).select(columns, { count: "exact" })
+      .eq("project_id", projectId).eq("owner_id", session.id);
+    const filtered = draftVersion === undefined ? query : query.eq("draft_version", draftVersion);
+    return filtered.order("created_at", { ascending: false }).order("id").range(from, to)
+      .overrideTypes<ClaimAssessment[], { merge: false }>();
+  }, limit);
 }
 
 // Earlier checks are only leads for review. Bound both searches independently of current checks.
@@ -26,16 +28,18 @@ export async function earlierClaimChecks(session: Session, projectId: string, ve
   async function load(ids: string[], after?: number) {
     const rows: PriorClaim[] = [];
     for (let offset = 0; offset < ids.length && rows.length <= limit; offset += 80) {
-      const query = session.client.from(table)
-        .select("id,source_id,draft_version,claim,text_id,passage_no,evidence_access,reviewer_status,review_version")
-        .eq("owner_id", session.id).eq("project_id", projectId).lt("draft_version", version)
-        .in("source_id", ids.slice(offset, offset + 80));
-      if (after === undefined) query.eq("reviewer_status", "unsupported");
-      else query.gt("draft_version", after).eq("reviewer_status", "supported");
-      const { data, error } = await query.order("draft_version", { ascending: false })
-        .order("created_at", { ascending: false }).order("id").limit(limit + 1 - rows.length);
-      if (error || !data) throw error ?? new Error("Claim history unavailable.");
-      rows.push(...(data as PriorClaim[]));
+      const batch = ids.slice(offset, offset + 80);
+      const matches = await readSourcePages<PriorClaim>(undefined, row => row.id, (_, from, to) => {
+        const query = session.client.from(table)
+          .select("id,source_id,draft_version,claim,text_id,passage_no,evidence_access,reviewer_status,review_version", { count: "exact" })
+          .eq("owner_id", session.id).eq("project_id", projectId).lt("draft_version", version).in("source_id", batch);
+        const filtered = after === undefined ? query.eq("reviewer_status", "unsupported")
+          : query.gt("draft_version", after).eq("reviewer_status", "supported");
+        return filtered.order("draft_version", { ascending: false })
+          .order("created_at", { ascending: false }).order("id").range(from, to)
+          .overrideTypes<PriorClaim[], { merge: false }>();
+      }, limit + 1 - rows.length);
+      rows.push(...matches);
     }
     return rows;
   }

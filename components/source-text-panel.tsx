@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ExternalLink, Plus } from "lucide-react";
 import { requestJson } from "@/lib/api-client";
 import { sourceTextRights, type EvidencePassage, type SourceTextSummary } from "@/lib/workflow";
@@ -81,7 +81,8 @@ export function SourceTextPanel({ projectId, sourceId, linkedPassage }: {
 }) {
   const path = "/api/projects/" + projectId + "/sources/" + sourceId + "/text";
   const [texts, setTexts] = useState<SourceTextSummary[] | null>(null);
-  const [notice, setNotice] = useState("");
+  const removalWarningId = useId();
+  const [notice, setNotice] = useState<"saved" | "removed" | null>(null);
   const [loadError, setLoadError] = useState("");
   const [version, setVersion] = useState(0);
   const [uploadsConfigured, setUploadsConfigured] = useState(false);
@@ -112,7 +113,7 @@ export function SourceTextPanel({ projectId, sourceId, linkedPassage }: {
       await requestJson(path + "?text=" + remove.id, { method: "DELETE" });
       setTexts((previous) => previous?.filter((item) => item.id !== remove.id) ?? []);
       setRemove(null);
-      setNotice("Source text removed.");
+      setNotice("removed");
     } catch (error) {
       setRemoveError(error instanceof Error ? error.message : "Could not remove source text.");
     } finally {
@@ -122,7 +123,11 @@ export function SourceTextPanel({ projectId, sourceId, linkedPassage }: {
 
   return <section className="source-location">
     <h3>Supplied text</h3>
-    {notice && <p role="status">{notice}</p>}
+    <div role="status" aria-atomic="true" className={notice ? undefined : "sr-only"}>
+      {notice === "saved" && <p>Source text saved.</p>}
+      {notice === "removed" && <p className="notice warning">Source text removed. Any claim checks linked to it were deleted.
+        Matrix details remain without their passage links. Recheck affected claims before exporting.</p>}
+    </div>
     {(linkedPassage === null || (linkedPassage && texts && !texts.some((entry) => entry.id === linkedPassage.text_id))) &&
       <p className="notice">This passage is no longer available in the saved source.</p>}
     {loadError ? <>
@@ -134,7 +139,7 @@ export function SourceTextPanel({ projectId, sourceId, linkedPassage }: {
       {texts.length ? <ul className="supplied-text-list">{texts.map((entry) =>
         <SourceTextEntry key={entry.id} path={path} entry={entry}
           passage={linkedPassage?.text_id === entry.id ? linkedPassage : undefined}
-          onRemove={() => { setRemoveError(""); setRemove(entry); }} />,
+          onRemove={() => { setNotice(null); setRemoveError(""); setRemove(entry); }} />,
       )}</ul> : <p>Attach text you have permission to store in this project.</p>}
       <button type="button" className="button secondary" onClick={() => setAttach(true)}>
         <Plus size={18} aria-hidden="true" />Attach text
@@ -143,14 +148,16 @@ export function SourceTextPanel({ projectId, sourceId, linkedPassage }: {
     {attach && <SourceTextForm path={path} uploadsConfigured={uploadsConfigured} onClose={() => setAttach(false)} onSaved={(entry) => {
       setTexts((previous) => [entry, ...(previous ?? []).filter((item) => item.id !== entry.id)]);
       setAttach(false);
-      setNotice("Source text saved.");
+      setNotice("saved");
     }} />}
     {remove && <Modal title="Remove source text?" onClose={() => setRemove(null)}>
       <p>Remove the text for “{remove.locator}” from this project. The saved source and its citations will still be available.</p>
+      <p id={removalWarningId} className="notice warning">Removing this text also deletes any claim checks linked to it.
+        Matrix details will remain without their passage links. Recheck affected claims before exporting.</p>
       {removeError && <p className="notice warning" role="alert">{removeError}</p>}
       <div className="dialog-actions">
         <button type="button" className="button secondary" disabled={removing} onClick={() => setRemove(null)}>Cancel</button>
-        <button type="button" className="button primary" disabled={removing} onClick={() => void removeText()}>
+        <button type="button" className="button primary" aria-describedby={removalWarningId} disabled={removing} onClick={() => void removeText()}>
           {removing ? "Removing…" : "Remove text"}
         </button>
       </div>

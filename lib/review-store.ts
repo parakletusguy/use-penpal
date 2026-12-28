@@ -23,7 +23,7 @@ export async function buildReview(session: Session, project: Project, evidence?:
   const cited = citedSourceIds(document);
   const [profile, sources, checks, claims, results, history] = await Promise.all([
     readProfileRevision(session, project.id), evidence?.sources ?? listCitedSources(session, project.id, cited),
-    evidence?.checks ?? readDoiChecks(session, project.id),
+    evidence?.checks ?? readDoiChecks(session, project.id, cited),
     listClaimAssessments(session, project.id, { draftVersion: project.draft_version, limit: claimLimit + 1 }),
     reviewReportedResults(document, ids => readManuscriptRuns({ session, projectId: project.id }, ids)),
     earlierClaimChecks(session, project.id, project.draft_version, cited, claimLimit)

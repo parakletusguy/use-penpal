@@ -9,7 +9,7 @@ import {
 import { sourcePath, type Draft } from "@/lib/workflow";
 import { Modal, UserSuppliedBadge, VerificationBadge } from "@/components/primitives";
 
-type CheckResponse = { checks: DoiCheck[]; checked: number; unavailable: number; skipped: number };
+type CheckResponse = { checks: DoiCheck[]; checked: number; missing: number; unavailable: number; skipped: number };
 
 function CitedSources({ projectId, index, saved, onJump }: {
   projectId: string; saved: boolean; index: ReturnType<typeof citationUseIndex>; onJump: (location: CitationLocation) => void;
@@ -69,7 +69,11 @@ export function CitationAudit({ projectId, draft, sources, saved, onJump, onClos
   const issues = auditCitations(draft, sources, checks);
   const repairs = issues.filter((issue) => issue.severity !== "info");
   const unused = issues.filter((issue) => issue.severity === "info");
-  const withDoi = sources.filter(({ doi, id }) => doi && cited.has(id)).length;
+  const citedDois = sources.filter(({ doi, id }) => doi && cited.has(id));
+  const withDoi = citedDois.length;
+  const savedChecks = new Map(checks.map(check => [check.source_id, check]));
+  const covered = citedDois.filter(source => savedChecks.get(source.id)?.doi === source.doi).length;
+  const partial = Boolean(onlineStatus && (onlineStatus.unavailable || onlineStatus.skipped));
   const severityLabel = repairs.length === 1 ? "1 item to review" : repairs.length + " items to review";
 
   useEffect(() => {
@@ -87,6 +91,7 @@ export function CitationAudit({ projectId, draft, sources, saved, onJump, onClos
     const controller = new AbortController();
     active.current = controller;
     setRunning(true);
+    setOnlineStatus(null);
     setError("");
     try {
       const result = await requestJson<CheckResponse>(path, {
@@ -103,16 +108,21 @@ export function CitationAudit({ projectId, draft, sources, saved, onJump, onClos
 
   return <Modal title="Citation audit" onClose={onClose}>
     <p className={repairs.length ? "notice warning" : "notice"} role="status">
-      {repairs.length ? severityLabel : "No citation issues found in this draft."}
+      {repairs.length ? severityLabel : "No issues found in the local citation checks."}
     </p>
     {withDoi > 0 && <section className="citation-link-checks" aria-label="DOI resolver checks">
-      <p>Check whether cited DOIs resolve. Publisher pages and other site links are untested.</p>
+      <p>Check up to eight cited DOIs at a time. Publisher pages and other site links are untested.</p>
+      <p role="status">{loading ? "Loading saved DOI checks…" : error
+        ? "DOI checks are incomplete. Any results shown are from earlier checks."
+        : `Saved checks cover ${covered} of ${withDoi} cited DOIs.`}</p>
       {!saved && <p>Save the draft to check its DOI links.</p>}
       <button type="button" className="button secondary" disabled={!saved || loading || running} onClick={() => void refresh()}>
         {running ? "Checking DOI links…" : "Check DOI links"}
       </button>
       {onlineStatus && <p role="status">
-        {onlineStatus.checked} confirmed · {onlineStatus.unavailable} unavailable · {onlineStatus.skipped} skipped
+        This check · {onlineStatus.checked - onlineStatus.missing} resolved · {onlineStatus.missing} missing
+        {" · "}{onlineStatus.unavailable} unavailable · {onlineStatus.skipped} skipped
+        {partial && " Some links were not checked this time. Earlier results may still appear."}
       </p>}
     </section>}
     {error && <p className="notice warning" role="alert">{error}</p>}

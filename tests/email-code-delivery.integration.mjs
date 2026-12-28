@@ -56,6 +56,12 @@ function useProviderFixtures(t) {
   };
   globalThis.fetch = async (input, options) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+    if (url.hostname === "doi.org") {
+      if ((options?.method ?? input.method) === "HEAD" && ["/" + doi, "/" + partner.doi].includes(url.pathname)) {
+        return new Response(null, { status: 404 });
+      }
+      throw new Error("Unexpected DOI resolver request in the CI fixture");
+    }
     if (url.hostname === "api.openalex.org") {
       if (url.pathname === "/works") {
         searches.push({ provider: "openalex", filter: url.searchParams.get("filter") });
@@ -130,7 +136,7 @@ function useProviderFixtures(t) {
   return { searches, claimRequests, writingRequests, markCopyPublished: () => { copyVersion = "publishedVersion"; } };
 }
 
-function createSupabaseGateway(captureUser, deletion, renewal) {
+function createSupabaseGateway(captureUser, deletion, renewal, rowCap) {
   return createServer((request, response) => {
     const incoming = new URL(request.url, "http://127.0.0.1");
     const auth = incoming.pathname.startsWith("/auth/v1/");
@@ -152,6 +158,22 @@ function createSupabaseGateway(captureUser, deletion, renewal) {
     const target = new URL(auth ? authOrigin : databaseOrigin);
     target.pathname = incoming.pathname.slice((auth ? "/auth/v1" : "/rest/v1").length);
     target.search = incoming.search;
+    if (!auth && request.method === "GET" && rowCap.claimFilter && target.pathname === "/research_claim_assessments" &&
+        target.searchParams.get("project_id") === "eq." + rowCap.projectId &&
+        target.searchParams.get("draft_version") === rowCap.claimFilter) {
+      // The server reports a matching assessment but its page arrives empty.
+      return response.writeHead(206, { "Content-Type": "application/json", "Content-Range": "*/1" }).end("[]");
+    }
+    if (!auth && request.method === "GET" && rowCap.projectId &&
+        target.searchParams.get("project_id") === "eq." + rowCap.projectId &&
+        ["/research_sources", "/research_source_link_checks", "/research_matrix_fields", "/research_source_texts"].includes(target.pathname)) {
+      // Keep the requested offset and Prefer count header so PostgREST returns the real total.
+      target.searchParams.set("limit", "1");
+      if (target.searchParams.get("offset") === "1") {
+        const library = target.pathname === "/research_sources" && !target.searchParams.has("id");
+        rowCap.secondPages.add(library ? "unfiltered library" : target.pathname);
+      }
+    }
     const headers = { ...request.headers, host: target.host };
     const expire = renewal.expireNext && target.pathname === "/verify";
     if (expire) headers["accept-encoding"] = "identity";
@@ -290,7 +312,8 @@ test("preview email codes open the workspace and authenticate citation and datas
   let userAuthorization;
   const deletion = { ownerId: null, attempts: 0 };
   const renewal = { requests: 0, expireNext: false };
-  const gateway = createSupabaseGateway((value) => { userAuthorization = value; }, deletion, renewal);
+  const rowCap = { projectId: null, claimFilter: null, secondPages: new Set() };
+  const gateway = createSupabaseGateway((value) => { userAuthorization = value; }, deletion, renewal, rowCap);
   const site = await startEmailCodeSite(t, gateway, {
     appUrl: previewOrigin, publishableKey: fixtureRoleKey("anon"),
   });
@@ -739,14 +762,26 @@ test("preview email codes open the workspace and authenticate citation and datas
         assert.equal(saved.status, 200, saved.html);
         assert.equal(JSON.parse(saved.html).field.locator, locator);
       }
-      const refreshed = await request(matrix);
-      assert.equal(refreshed.status, 200, refreshed.html);
-      const { fields } = JSON.parse(refreshed.html);
-      for (const [field, text_id, locator, detail] of inputs) {
-        const entry = fields.find(item => item.source_id === source.id && item.field === field);
-        assert.deepEqual(entry, {
-          field, text_id, locator, detail, version: 1, passage_no: 1, status: "recorded", source_id: source.id,
-        });
+      rowCap.projectId = id;
+      try {
+        const attachments = await request(path);
+        assert.equal(attachments.status, 200, attachments.html);
+        const { texts } = JSON.parse(attachments.html);
+        assert.equal(texts.length, 2);
+        const refreshed = await request(matrix);
+        assert.equal(refreshed.status, 200, refreshed.html);
+        const { fields } = JSON.parse(refreshed.html);
+        for (const [field, text_id, locator, detail] of inputs) {
+          assert.equal(texts.find(text => text.id === text_id)?.locator, locator);
+          const entry = fields.find(item => item.source_id === source.id && item.field === field);
+          assert.deepEqual(entry, {
+            field, text_id, locator, detail, version: 1, passage_no: 1, status: "recorded", source_id: source.id,
+          });
+        }
+        assert.deepEqual(rowCap.secondPages, new Set(["/research_source_texts", "/research_matrix_fields"]));
+      } finally {
+        rowCap.projectId = null;
+        rowCap.secondPages.clear();
       }
       assert.equal((await site.newClient().request(matrix)).status, 401);
       protectedDownloads.push(matrix);
@@ -1040,6 +1075,59 @@ test("preview email codes open the workspace and authenticate citation and datas
       }
     } finally { await pdf.loadingTask.destroy(); }
     assert.equal((await preview(initial)).readiness.eligible, false);
+
+    // The same manuscript must surface both missing DOI links even with a one-row provider cap.
+    rowCap.projectId = manuscriptId;
+    try {
+      const editor = await request(`/app/projects/${manuscriptId}?view=write`);
+      assert.equal(editor.status, 200);
+      // Check the rendered bibliography, not serialized draft or source props.
+      const bibliography = editor.html.match(/<section class="references">([\s\S]*?)<\/section>/)?.[1];
+      assert.ok(bibliography?.includes(sourceTitle) && bibliography.includes(partner.title));
+      assert.ok(rowCap.secondPages.has("unfiltered library"));
+
+      // Neither a missing current assessment nor missing prior reviews can count as a clean review.
+      for (const filter of ["eq." + revised, "lt." + revised]) {
+        rowCap.claimFilter = filter;
+        const { readiness } = await preview(revised);
+        assert.equal(readiness.eligible, false, filter);
+        assert.equal(readiness.checks.find(check => check.label === "Review coverage")?.passed, false, filter);
+      }
+      rowCap.claimFilter = null;
+      assert.equal((await preview(revised)).readiness.eligible, true);
+      rowCap.secondPages.clear();
+
+      const auditPath = api + "/citation-audit";
+      const refreshed = await request(auditPath, {});
+      assert.equal(refreshed.status, 200, refreshed.html);
+      const audit = JSON.parse(refreshed.html);
+      assert.equal(audit.checked, 2);
+      assert.equal(audit.missing, 2);
+      assert.equal(audit.unavailable, 0);
+      assert.equal(audit.skipped, 0);
+      const saved = await request(auditPath);
+      assert.equal(saved.status, 200, saved.html);
+      for (const { checks } of [audit, JSON.parse(saved.html)]) {
+        assert.equal(checks.length, 2);
+        assert.deepEqual(new Map(checks.map((check) => [check.source_id, [check.doi, check.status]])),
+          new Map([[cited.id, [doi, "missing"]], [second.id, [partner.doi, "missing"]]]));
+      }
+      const missingLink = (issue) => issue.title === "DOI link did not resolve";
+      const updated = await preview(revised);
+      assert.equal(updated.referenceCount, 2);
+      assert.equal(updated.warnings.filter(missingLink).length, 2);
+      assert.equal(updated.readiness.eligible, false);
+      const reviewedAgain = await request(api + "/review");
+      assert.equal(reviewedAgain.status, 200, reviewedAgain.html);
+      const findings = JSON.parse(reviewedAgain.html).report.findings.filter(missingLink);
+      assert.equal(findings.length, 2);
+      assert.deepEqual(new Set(findings.map(({ source }) => source.id)), new Set([cited.id, second.id]));
+      assert.deepEqual(rowCap.secondPages, new Set(["/research_sources", "/research_source_link_checks"]));
+    } finally {
+      rowCap.claimFilter = null;
+      rowCap.projectId = null;
+      rowCap.secondPages.clear();
+    }
   });
 
   await t.test("mapped Word imports preserve citations and history across every pathway and study mode", async (pathways) => {

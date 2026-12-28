@@ -43,7 +43,7 @@ async function runExport(request: Request, { params }: Context, settings: Export
     const normalized = normalizeManuscript(revision.document, project);
     const ids = citedSourceIds(normalized.document);
     const [sources, checks] = await Promise.all([
-      listCitedSources(session, id, ids), ids.length ? readDoiChecks(session, id) : [],
+      listCitedSources(session, id, ids), readDoiChecks(session, id, ids),
     ]);
     const savedProject = { ...project, draft: revision.document, draft_version: revision.version, citation_style: revision.citation_style };
     const review = await readReviewReport(session, savedProject, { normalized, sources, checks }).catch(() => null);

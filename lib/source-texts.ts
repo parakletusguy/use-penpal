@@ -1,4 +1,5 @@
 import "server-only";
+import { readSourcePages } from "@/lib/repository";
 import { getSession, writer } from "@/lib/supabase";
 import type { SourceTextInput, SourceTextSummary } from "@/lib/workflow";
 
@@ -14,11 +15,11 @@ export async function ownsSource(session: Session, projectId: string, sourceId: 
 }
 
 export async function readSourceTexts(session: Session, projectId: string, sourceId: string) {
-  const { data, error } = await session.client.from(table).select(summaryColumns)
-    .eq("owner_id", session.id).eq("project_id", projectId).eq("source_id", sourceId)
-    .order("created_at", { ascending: false }).order("id");
-  if (error) throw error;
-  return data as SourceTextSummary[];
+  return readSourcePages<SourceTextSummary>(undefined, row => row.id, (_, from, to) =>
+    session.client.from(table).select(summaryColumns, { count: "exact" })
+      .eq("owner_id", session.id).eq("project_id", projectId).eq("source_id", sourceId)
+      .order("created_at", { ascending: false }).order("id").range(from, to)
+      .overrideTypes<SourceTextSummary[], { merge: false }>());
 }
 
 export async function readSourceText(session: Session, projectId: string, sourceId: string, id: string) {

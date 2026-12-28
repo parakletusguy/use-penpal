@@ -121,7 +121,10 @@ test("an accepted email code opens the protected workspace and persists on reloa
         return respond(200, url.searchParams.get("id") === "eq." + project ? [{ id: project }] : []);
       }
       if (url.pathname === "/rest/v1/research_sources") return respond(200, [{ id: user.id }]);
-      if (url.pathname === "/rest/v1/research_source_texts") return respond(200, []);
+      if (url.pathname === "/rest/v1/research_source_texts") {
+        response.setHeader("Content-Range", "*/0");
+        return respond(200, []);
+      }
       if (url.pathname === "/rest/v1/research_datasets") return respond(200, []);
     }
     respond(404, { msg: "Unknown fixture route" });

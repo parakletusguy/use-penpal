@@ -4,6 +4,7 @@ import { ModelBudgetExceeded } from "@/lib/model-budget";
 import { matrixExtractionLimit, type MatrixEdit, type MatrixEntry, type MatrixField, type MatrixSuggestionResponse } from "@/lib/matrix-fields";
 import { extractMatrixQuote } from "@/lib/matrix-extraction-provider";
 import { evidenceWritingModel } from "@/lib/openai-structured";
+import { readSourcePages } from "@/lib/repository";
 import { readSourceTexts } from "@/lib/source-texts";
 import { writer, type getSession } from "@/lib/supabase";
 import type { EvidencePassage } from "@/lib/workflow";
@@ -21,17 +22,12 @@ function matrixEntry({ passage, ...entry }: MatrixRow): MatrixEntry {
 }
 
 export async function readMatrix(session: Session, projectId: string) {
-  const entries: MatrixEntry[] = [];
-  const pageSize = 500;
-  for (let offset = 0; ; offset += pageSize) {
-    const { data, error } = await session.client.from(table).select(columns)
+  const rows = await readSourcePages<MatrixRow>(undefined, row => row.source_id + ":" + row.field, (_, from, to) =>
+    session.client.from(table).select(columns, { count: "exact" })
       .eq("owner_id", session.id).eq("project_id", projectId)
-      .order("source_id").order("field").range(offset, offset + pageSize - 1)
-      .overrideTypes<MatrixRow[], { merge: false }>();
-    if (error) throw error;
-    entries.push(...data.map(matrixEntry));
-    if (data.length < pageSize) return entries;
-  }
+      .order("source_id").order("field").range(from, to)
+      .overrideTypes<MatrixRow[], { merge: false }>());
+  return rows.map(matrixEntry);
 }
 
 export async function saveMatrixField(session: Session, projectId: string, input: MatrixEdit) {
