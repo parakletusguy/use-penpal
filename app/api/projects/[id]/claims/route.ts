@@ -1,9 +1,9 @@
 import { withEttaRequest } from "@/lib/etta-run";
 import { NextResponse } from "next/server";
-import { checkClaim, correctClaimReview, listClaimAssessments } from "@/lib/claim-assessments";
+import { checkClaim, correctClaimReview, readClaimPanel } from "@/lib/claim-assessments";
 import { claimRequest } from "@/lib/claims";
 import { findEvidence } from "@/lib/evidence";
-import { getSavedSource, ownsProject } from "@/lib/repository";
+import { getProject, getSavedSource, ownsProject } from "@/lib/repository";
 import { ownsSource } from "@/lib/source-texts";
 import { getSession } from "@/lib/supabase";
 import { projectIdSchema } from "@/lib/workflow";
@@ -24,7 +24,11 @@ async function handle(request: Request, context: Context) {
     if (!await ownsProject(session, id)) return fail("Project not found.", 404);
     if (request.method === "GET") {
       const source = new URL(request.url).searchParams.get("abstract");
-      if (source === null) return json({ assessments: await listClaimAssessments(session, id) });
+      if (source === null) {
+        const project = await getProject(session, id);
+        if (!project) return fail("Project not found.", 404);
+        return json(await readClaimPanel(session, project));
+      }
       if (!projectIdSchema.safeParse(source).success) return fail("Source not found.", 404);
       const record = await getSavedSource(session, id, source);
       return record?.abstract?.trim() ? json({ abstract: record.abstract }) : fail("No saved abstract for this source.", 404);

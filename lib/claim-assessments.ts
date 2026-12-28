@@ -2,7 +2,10 @@ import "server-only";
 import { modelBudget } from "@/lib/account-usage";
 import { ModelBudgetExceeded } from "@/lib/model-budget";
 import { assessClaimEvidence } from "@/lib/claim-provider";
-import { claimAssessmentVersion, metadataOnlyConsent, readClaimSpan, type ClaimAssessment, type ClaimAssessmentInput, type ClaimReviewInput, type PriorClaim } from "@/lib/claims";
+import { claimAssessmentVersion, indexClaimParagraphs, locateClaim, metadataOnlyConsent, readClaimSpan, type ClaimAssessment, type ClaimAssessmentInput, type ClaimReviewInput, type PriorClaim } from "@/lib/claims";
+import { groupReassessments, reassessmentIndex, type RemovalMarker } from "@/lib/claim-reassessment";
+import type { PendingReassessment } from "@/lib/claims";
+import { citedSourceIds, type Draft, type Project } from "@/lib/workflow";
 import { readEvidencePassage } from "@/lib/evidence";
 import { evidenceWritingModel } from "@/lib/openai-structured";
 import { getProject, getSavedSource, readSourcePages } from "@/lib/repository";
@@ -11,7 +14,7 @@ import { writer, type getSession } from "@/lib/supabase";
 
 type Session = NonNullable<Awaited<ReturnType<typeof getSession>>>;
 const table = "research_claim_assessments";
-const columns = "id,source_id,draft_version,paragraph_no,span_start,span_end,claim,text_id,passage_no,evidence_access,status,rationale,excerpt,model,assessment_version,reviewer_status,reviewer_note,review_version,created_at";
+const columns = "id,source_id,draft_version,paragraph_no,span_start,span_end,claim,text_id,passage_no,evidence_access,status,rationale,excerpt,model,assessment_version,reviewer_status,reviewer_note,review_version,created_at,reassesses";
 
 export async function listClaimAssessments(session: Session, projectId: string, { draftVersion, limit = 50 }: { draftVersion?: number; limit?: number } = {}) {
   return readSourcePages<ClaimAssessment>(undefined, row => row.id, (_, from, to) => {
@@ -21,6 +24,54 @@ export async function listClaimAssessments(session: Session, projectId: string, 
     return filtered.order("created_at", { ascending: false }).order("id").range(from, to)
       .overrideTypes<ClaimAssessment[], { merge: false }>();
   }, limit);
+}
+
+// Read removals *after* assessments. If a deletion commits between reads the
+// older assessments cannot clear the new marker. A missing migration or a
+// missing original revision must never be interpreted as an empty review.
+export async function requiredReassessments(session: Session, project: Project, assessments: ClaimAssessment[], source?: string) {
+  const cited = new Set(source ? [source] : citedSourceIds(project.draft));
+  if (!cited.size) return [];
+  const markers = await readSourcePages<RemovalMarker>(undefined, row => row.id, (_, from, to) => {
+    const query = session.client.from("research_claim_reassessments")
+      .select("id,source_id,draft_version,paragraph_no,span_start,span_end,requires_reviewer", { count: "exact" })
+      .eq("owner_id", session.id).eq("project_id", project.id);
+    const filtered = source ? query.eq("source_id", source) : query;
+    return filtered.order("draft_version").order("id").range(from, to)
+      .overrideTypes<RemovalMarker[], { merge: false }>();
+  });
+  if (!markers.length) return [];
+  const match = reassessmentIndex(project.draft, project.draft_version, assessments);
+  const pending: PendingReassessment[] = [];
+  // Ordered by revision so only one historical manuscript is held at a time.
+  let previous: { version: number; document: Draft } | undefined;
+  for (const marker of markers) {
+    if (!cited.has(marker.source_id)) continue;
+    if (previous?.version !== marker.draft_version) {
+      if (marker.draft_version === project.draft_version) {
+        previous = { version: project.draft_version, document: project.draft };
+      } else {
+        const { data, error } = await session.client.from("research_project_revisions").select("version,document")
+          .eq("project_id", project.id).eq("owner_id", session.id).eq("version", marker.draft_version)
+          .single<{ version: number; document: Draft }>();
+        if (error || !data) throw error ?? new Error("Original revision unavailable.");
+        previous = data;
+      }
+    }
+    pending.push(...match(marker, previous.document));
+  }
+  return pending;
+}
+
+export async function readClaimPanel(session: Session, project: Project) {
+  // The recent checks view includes older drafts. Use the same 100-check
+  // window as Review when deciding whether a current claim still needs work.
+  const [assessments, current] = await Promise.all([
+    listClaimAssessments(session, project.id),
+    listClaimAssessments(session, project.id, { draftVersion: project.draft_version, limit: 100 }),
+  ]);
+  const pending = await requiredReassessments(session, project, current);
+  return { assessments, reassessments: groupReassessments(pending) };
 }
 
 // Earlier checks are only leads for review. Bound both searches independently of current checks.
@@ -80,6 +131,16 @@ export async function checkClaim(session: Session, projectId: string, input: Cla
 
   // A stale editor must never turn a local "not assessed" save into a provider request.
   if (input.consent === metadataOnlyConsent && (input.passage || source.abstract?.trim())) return "stale" as const;
+  // Snapshot the exact removal IDs before loading evidence or calling Etta.
+  // A check already in flight when another text disappears cannot clear it.
+  const removed = input.consent === metadataOnlyConsent ? [] :
+    await requiredReassessments(session, project, [], input.sourceId);
+  const reassessed = removed.length ? locateClaim(indexClaimParagraphs(project.draft), {
+    claim: claim.text, paragraph_no: input.span.paragraph, span_start: input.span.from, span_end: input.span.to,
+    source_id: input.sourceId, draft_version: input.draftVersion,
+  }, input.draftVersion) : null;
+  const reassesses = removed.filter(item => item.paragraph_no === input.span.paragraph
+    && item.span_start === reassessed?.span.from && item.claim === claim.text).map(item => item.id);
   let body = source.abstract;
   let access: ClaimAssessment["evidence_access"] = body?.trim() ? "abstract" : "metadata-only";
   if (input.passage) {
@@ -118,7 +179,7 @@ export async function checkClaim(session: Session, projectId: string, input: Cla
     ...assessment, id: input.id, owner_id: session.id, project_id: projectId, source_id: input.sourceId,
     draft_version: input.draftVersion, paragraph_no: input.span.paragraph, span_start: input.span.from, span_end: input.span.to,
     text_id: input.passage?.text_id ?? null, passage_no: input.passage?.passage_no ?? null, claim: claim.text,
-    evidence_access: access, assessment_version: claimAssessmentVersion,
+    evidence_access: access, assessment_version: claimAssessmentVersion, reassesses,
   }).select(columns).single<ClaimAssessment>();
   if (error?.code === "23503") return "invalid-evidence" as const;
   if (error?.code === "23505") {

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { auditCitations, toAuditSource, type DoiCheck } from "./citation-audit.ts";
-import { citedClaimLocator, claimParagraph, markFootnotes, readClaimSpan, type ClaimAssessment, type PriorClaim } from "./claims.ts";
+import { citedClaimLocator, claimParagraph, markFootnotes, readClaimSpan, type ClaimAssessment, type PendingReassessment, type PriorClaim } from "./claims.ts";
 import { checkManuscriptAlignment } from "./manuscript-alignment.ts";
 import type { ResearchProfile } from "./research-profile.ts";
 import type { ReviewClaim, ReviewFinding, ReviewLocation } from "./review-model.ts";
@@ -187,7 +187,7 @@ function internalOverlap(rows: Row[]) {
   return { findings, limited: false };
 }
 
-type ClaimHistory = { version: number; earlier: PriorClaim[]; rechecks: PriorClaim[] };
+type ClaimHistory = { version: number; earlier: PriorClaim[]; rechecks: PriorClaim[]; pending?: PendingReassessment[] };
 
 function earlierWarnings(document: Draft, rows: Row[], sources: Map<string, SavedSource>,
   current: ClaimAssessment[], history: ClaimHistory): Candidate[] {
@@ -272,6 +272,19 @@ export function reviewManuscript(document: Draft, profile: ResearchProfile, mode
       rationale: claim.reviewer_note ?? claim.rationale, fix: "Revise the claim to the scope of the evidence or choose a source that supports it.",
       claim: { id, review_version, source_id, span_start, span_end, text_id, passage_no, evidence_access },
       location: location(row, claim.claim), ...(source ? { source: { id: source.id, title: source.title } } : {}) });
+  }
+  for (const item of history?.pending ?? []) {
+    const source = byId.get(item.source_id);
+    const row = rows[item.paragraph_no];
+    findings.push({ category: "evidence", severity: "critical", reassessment: true,
+      reassessmentSpan: { from: item.span_start, to: item.span_end },
+      title: "Reassess this claim after evidence removal",
+      rationale: "Evidence used for this claim was deleted. This wording still cites the same source.",
+      fix: "In Write, recheck the claim against a saved passage or abstract." +
+        (item.requires_reviewer ? " Review the new check and confirm support." : "") +
+        " You can also revise the claim or replace the citation.",
+      ...(row ? { location: location(row, item.claim) } : {}),
+      ...(source ? { source: { id: source.id, title: source.title } } : {}) });
   }
   if (history) findings.push(...earlierWarnings(document, rows, byId, validatedChecks, history));
   const overlap = internalOverlap(rows);

@@ -679,42 +679,8 @@ test("preview email codes open the workspace and authenticate citation and datas
     assert.deepEqual(await unchanged.json(), [{ draft, draft_version: version + 1 }]);
   });
 
-  await t.test("two confirmed writing requests compete for the final shared model attempt", async () => {
-    // Only the disposable loopback database is permitted by this suite.
-    const owner = JSON.parse(Buffer.from(userAuthorization.split(".")[1], "base64url")).sub;
-    const authorization = "Bearer " + process.env.SUPABASE_SECRET_KEY;
-    const url = databaseOrigin + "/research_evidence_model_usage?owner_id=eq." + owner
-      + "&usage_day=eq." + new Date().toISOString().slice(0, 10);
-    const seeded = await fetch(url, { method: "PATCH", headers: { Authorization: authorization,
-      "Content-Type": "application/json", Prefer: "return=representation" },
-      body: JSON.stringify({ attempts: 59, last_started_at: new Date(Date.now() - 15_000).toISOString() }) });
-    assert.equal(seeded.status, 200);
-    assert.equal((await seeded.json()).length, 1);
-    const quote = await request(writingApi, writingPreview);
-    assert.equal(quote.status, 200, quote.html);
-    const { disclosure, quote: before } = JSON.parse(quote.html);
-    assert.equal(before.allowance.attempts, 1);
-    assert.equal(before.allowance.warning, "attempts");
-    assert.equal(before.allowance.blocked, null);
-    const sent = writingRequests.length;
-    const submit = () => request(writingApi, { ...writingPreview, action: "generate", id: randomUUID(),
-      fingerprint: disclosure.fingerprint, consent: "selected-writing-v2" });
-    const responses = await Promise.all([submit(), submit()]);
-    assert.deepEqual(responses.map(r => r.status).sort(), [200, 429]);
-    const winner = JSON.parse(responses.find(r => r.status === 200).html).suggestion;
-    const refused = responses.find(r => r.status === 429);
-    assert.equal(JSON.parse(refused.headers.get("x-penpal-etta")).limit, "attempts");
-    assert.equal(writingRequests.length, sent + 1);
-    const after = JSON.parse((await request(writingApi, writingPreview)).html).quote;
-    assert.equal(after.allowance.attempts, 0);
-    assert.equal(after.allowance.blocked, "attempts");
-    assert.equal(after.allowance.day, before.allowance.day - 12);
-    const settings = await request("/app/settings");
-    assert.equal(settings.status, 200, settings.html);
-    assert.match(settings.html, /Etta request limit reached/);
-    assert.equal((await request(writingApi, { action: "reject", id: winner.id })).status, 200);
-  });
-
+  // Let the writing request's cooldown elapse while the non-model workflows run.
+  const nextClaimAt = performance.now() + 10_000;
   const protectedDownloads = [];
   await t.test("ClamAV checks source files before they become searchable evidence", async (scan) => {
     const path = projectApi + "/sources/" + source.id + "/text";
@@ -974,7 +940,7 @@ test("preview email codes open the workspace and authenticate citation and datas
     protectedDownloads.push(path, selected);
   });
 
-  await t.test("both verified-ready exports preserve the corrected revision and distinguish same-year references", async () => {
+  await t.test("both verified-ready exports preserve the corrected revision and distinguish same-year references", async (study) => {
     const manuscriptId = await createResearchProject(site, "Household protection and recovery study", { pathway: "paper", mode: "completed" });
     const api = `/api/projects/${manuscriptId}`;
     const citationSource = await request(api, save);
@@ -1010,7 +976,7 @@ test("preview email codes open the workspace and authenticate citation and datas
     }
 
     const overstatement = "The comparison proves that protective barriers led to faster recovery.";
-    const correction = "Households reported using protective barriers. This comparison does not establish causation.";
+    const correction = claimText + ". This comparison does not establish causation.";
     const initial = await saveManuscript(overstatement, 0);
     const reviewed = await request(api + "/review");
     assert.equal(reviewed.status, 200, reviewed.html);
@@ -1076,6 +1042,119 @@ test("preview email codes open the workspace and authenticate citation and datas
     } finally { await pdf.loadingTask.destroy(); }
     assert.equal((await preview(initial)).readiness.eligible, false);
 
+    await study.test("deleting reviewed evidence requires a fresh supported review before verified-ready export", async () => {
+      const claims = api + "/claims";
+      const textPath = api + "/sources/" + cited.id + "/text";
+      const claim = claimText;
+      const owner = await select("research_projects", "id=eq." + manuscriptId + "&select=owner_id");
+      assert.equal(owner.status, 200);
+      const projects = await owner.json();
+      assert.equal(projects.length, 1);
+      const [{ owner_id }] = projects;
+
+      async function attachExcerpt(sourceId, quotation) {
+        const textId = randomUUID();
+        const attached = await request(api + "/sources/" + sourceId + "/text", {
+          id: textId, kind: "excerpt", locator: "Synthetic evidence", body: quotation,
+          origin: { kind: "pasted" }, originUrl: null, rightsBasis: "owner", rightsNote: null, attestation: "source-text-v1",
+        });
+        assert.equal(attached.status, 201, attached.html);
+        return textId;
+      }
+      // Seed only the earlier and unrelated checks. The replacement goes through
+      // the signed-in claim API, which must discover the removal on its own.
+      async function seedCheck(sourceId, paragraph, wording, quotation) {
+        const textId = await attachExcerpt(sourceId, quotation), checkId = randomUUID();
+        const seeded = await fetch(databaseOrigin + "/research_claim_assessments", {
+          method: "POST", headers: { Authorization: "Bearer " + process.env.SUPABASE_SECRET_KEY, "Content-Type": "application/json" },
+          body: JSON.stringify({ id: checkId, owner_id, project_id: manuscriptId, source_id: sourceId, draft_version: revised,
+            paragraph_no: paragraph, span_start: 0, span_end: wording.length, claim: wording, text_id: textId, passage_no: 1,
+            evidence_access: "excerpt", status: "supported", rationale: "The excerpt supports this statement.",
+            excerpt: quotation, model: "fixture-model", assessment_version: "claim-support-v1" }),
+        });
+        assert.equal(seeded.status, 201);
+        return { textId, checkId };
+      }
+      async function confirm(checkId, note) {
+        const reviewed = await request(claims, { action: "review", id: checkId, version: 0, status: "supported", note });
+        assert.equal(reviewed.status, 200, reviewed.html);
+        assert.equal(JSON.parse(reviewed.html).assessment.reviewer_status, "supported");
+      }
+
+      const original = await seedCheck(cited.id, 2, claim, "Synthetic original survey recorded household barrier use.");
+      await confirm(original.checkId, "Private review of the original survey.");
+      const prior = await preview(revised);
+      assert.equal(prior.readiness.eligible, true);
+      const deletedPath = textPath + "?text=" + original.textId;
+      assert.equal((await site.newClient().request(deletedPath, undefined, "DELETE")).status, 401);
+      const removed = await request(deletedPath, undefined, "DELETE");
+      assert.equal(removed.status, 200, removed.html);
+      assert.equal((await request(deletedPath)).status, 404);
+      const pending = await request(claims);
+      assert.equal(pending.status, 200, pending.html);
+      assert.doesNotMatch(pending.html, /Synthetic original survey|Private review of the original survey/);
+      const { assessments, reassessments } = JSON.parse(pending.html);
+      assert.deepEqual(assessments, []);
+      assert.equal(reassessments.length, 1);
+      const marker = reassessments[0];
+      assert.ok(marker.id);
+      assert.equal(marker.claim, claim);
+      assert.equal(marker.requires_reviewer, true);
+      assert.equal(marker.source_id, cited.id);
+      assert.equal(marker.draft_version, revised);
+      assert.deepEqual([marker.paragraph_no, marker.span_start, marker.span_end], [2, 0, claim.length]);
+      protectedDownloads.push(claims);
+
+      const review = await request(api + "/review");
+      assert.equal(review.status, 200, review.html);
+      const finding = JSON.parse(review.html).report.findings.find(item => item.reassessment);
+      assert.equal(finding?.severity, "critical");
+      const decision = { draftVersion: revised, version: 0, findingKey: finding.key, note: "Reviewed this warning." };
+      assert.equal((await request(api + "/review", { ...decision, state: "resolved" }, "PATCH")).status, 422);
+      assert.equal((await request(api + "/review", { ...decision, state: "acknowledged" }, "PATCH")).status, 200);
+      const held = await preview(revised);
+      assert.equal(held.readiness.eligible, false);
+      for (const format of ["readiness", "docx", "pdf"]) {
+        const path = api + "/export?version=" + revised + "&format=" + format + "&ready=1&preview=";
+        assert.equal((await request(path + prior.fingerprint)).status, 409);
+        assert.equal((await request(path + held.fingerprint)).status, 422);
+      }
+
+      const unrelated = await seedCheck(second.id, 3, "The fieldwork included river observations", "Observers recorded river conditions.");
+      await confirm(unrelated.checkId, "The field record supports the separate statement.");
+      assert.equal((await preview(revised)).readiness.eligible, false);
+
+      const replacementText = await attachExcerpt(cited.id, evidenceQuote);
+      const recheck = {
+        action: "assess", id: randomUUID(), sourceId: cited.id, draftVersion: revised, consent: "claim-evidence-v1",
+        span: { paragraph: 2, from: 0, to: claim.length }, passage: { text_id: replacementText, passage_no: 1 },
+      };
+      const remaining = Math.ceil(nextClaimAt - performance.now());
+      if (remaining > 0) await delay(remaining);
+      const before = claimRequests.length;
+      const checked = await request(claims, recheck);
+      assert.equal(checked.status, 200, checked.html);
+      assert.equal(JSON.parse(checked.headers.get("x-penpal-etta")).state, "reported");
+      const replacement = JSON.parse(checked.html).assessment;
+      assert.equal(replacement.id, recheck.id);
+      assert.equal(replacement.status, "supported");
+      assert.equal(replacement.text_id, replacementText);
+      assert.deepEqual(replacement.reassesses, [marker.id]);
+      const retried = await request(claims, recheck);
+      assert.equal(retried.status, 200, retried.html);
+      assert.equal(retried.headers.get("x-penpal-etta"), null);
+      assert.deepEqual(JSON.parse(retried.html).assessment, replacement);
+      assert.equal(claimRequests.length, before + 1);
+      assert.equal((await preview(revised)).readiness.eligible, false, "Model support cannot replace a reviewer decision");
+      await confirm(replacement.id, "The replacement survey supports the claim.");
+      const cleared = await request(claims);
+      assert.equal(cleared.status, 200, cleared.html);
+      assert.deepEqual(JSON.parse(cleared.html).reassessments, []);
+      const restored = await preview(revised);
+      assert.equal(restored.readiness.eligible, true, JSON.stringify(restored.readiness));
+      assert.equal((await request(api + "/export?version=" + revised + "&format=readiness&ready=1&preview=" + restored.fingerprint)).status, 200);
+    });
+
     // The same manuscript must surface both missing DOI links even with a one-row provider cap.
     rowCap.projectId = manuscriptId;
     try {
@@ -1128,6 +1207,42 @@ test("preview email codes open the workspace and authenticate citation and datas
       rowCap.projectId = null;
       rowCap.secondPages.clear();
     }
+  });
+
+  await t.test("two confirmed writing requests compete for the final shared model attempt", async () => {
+    // Only the disposable loopback database is permitted by this suite.
+    const owner = JSON.parse(Buffer.from(userAuthorization.split(".")[1], "base64url")).sub;
+    const authorization = "Bearer " + process.env.SUPABASE_SECRET_KEY;
+    const url = databaseOrigin + "/research_evidence_model_usage?owner_id=eq." + owner
+      + "&usage_day=eq." + new Date().toISOString().slice(0, 10);
+    const seeded = await fetch(url, { method: "PATCH", headers: { Authorization: authorization,
+      "Content-Type": "application/json", Prefer: "return=representation" },
+      body: JSON.stringify({ attempts: 59, last_started_at: new Date(Date.now() - 15_000).toISOString() }) });
+    assert.equal(seeded.status, 200);
+    assert.equal((await seeded.json()).length, 1);
+    const quote = await request(writingApi, writingPreview);
+    assert.equal(quote.status, 200, quote.html);
+    const { disclosure, quote: before } = JSON.parse(quote.html);
+    assert.equal(before.allowance.attempts, 1);
+    assert.equal(before.allowance.warning, "attempts");
+    assert.equal(before.allowance.blocked, null);
+    const sent = writingRequests.length;
+    const submit = () => request(writingApi, { ...writingPreview, action: "generate", id: randomUUID(),
+      fingerprint: disclosure.fingerprint, consent: "selected-writing-v2" });
+    const responses = await Promise.all([submit(), submit()]);
+    assert.deepEqual(responses.map(r => r.status).sort(), [200, 429]);
+    const winner = JSON.parse(responses.find(r => r.status === 200).html).suggestion;
+    const refused = responses.find(r => r.status === 429);
+    assert.equal(JSON.parse(refused.headers.get("x-penpal-etta")).limit, "attempts");
+    assert.equal(writingRequests.length, sent + 1);
+    const after = JSON.parse((await request(writingApi, writingPreview)).html).quote;
+    assert.equal(after.allowance.attempts, 0);
+    assert.equal(after.allowance.blocked, "attempts");
+    assert.equal(after.allowance.day, before.allowance.day - 12);
+    const settings = await request("/app/settings");
+    assert.equal(settings.status, 200, settings.html);
+    assert.match(settings.html, /Etta request limit reached/);
+    assert.equal((await request(writingApi, { action: "reject", id: winner.id })).status, 200);
   });
 
   await t.test("mapped Word imports preserve citations and history across every pathway and study mode", async (pathways) => {

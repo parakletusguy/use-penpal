@@ -13,6 +13,8 @@ export type ReviewClaim = Pick<ClaimAssessment, "id" | "review_version" | "sourc
 export type ReviewFinding = {
   reportedResult?: { ordinal: number; page: number };
   claim?: ReviewClaim & { ordinal: number };
+  reassessment?: boolean;
+  reassessmentSpan?: { from: number; to: number };
   key: string; category: keyof typeof reviewCategories; severity: keyof typeof reviewSeverity; title: string;
   rationale: string; fix: string; location?: ReviewLocation; earlier?: ReviewLocation; source?: { id: string; title: string };
 };

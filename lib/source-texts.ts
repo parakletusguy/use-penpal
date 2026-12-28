@@ -55,7 +55,9 @@ export async function addSourceText(session: Session, projectId: string, sourceI
 }
 
 export async function deleteSourceText(session: Session, projectId: string, sourceId: string, id: string) {
-  const { error } = await writer().from(table).delete()
-    .eq("owner_id", session.id).eq("project_id", projectId).eq("source_id", sourceId).eq("id", id);
-  if (error) throw error;
+  // Never fall back to direct deletion when the marker migration is unavailable.
+  const { data, error } = await writer().rpc("delete_research_source_text", {
+    p_owner_id: session.id, p_project_id: projectId, p_source_id: sourceId, p_text_id: id,
+  });
+  if (error || data !== true) throw error ?? new Error("Evidence removal could not be confirmed.");
 }

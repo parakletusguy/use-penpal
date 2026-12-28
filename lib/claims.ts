@@ -37,7 +37,11 @@ export type ClaimAssessment = {
   claim: string; text_id: string | null; passage_no: number | null; evidence_access: keyof typeof claimAccessLabels;
   status: ClaimStatus; rationale: string; excerpt: string | null; model: string | null; assessment_version: string;
   reviewer_status: ClaimStatus | null; reviewer_note: string | null; review_version: number; created_at: string;
+  reassesses?: string[];
 };
+
+export type PendingReassessment = Pick<ClaimAssessment, "id" | "draft_version" | "paragraph_no" | "span_start"
+  | "span_end" | "claim" | "source_id"> & { requires_reviewer: boolean };
 
 // Earlier review only needs the claim, its source and the human decision.
 export type PriorClaim = Pick<ClaimAssessment, "id" | "source_id" | "draft_version" | "claim" | "text_id"
@@ -102,7 +106,7 @@ export function citedClaimLocator(draft: Draft) {
   const paragraphs = indexClaimParagraphs(draft);
   const words = new Intl.Segmenter("und", { granularity: "word" });
   const boundaries = new Map<number, Set<number>>();
-  return ({ claim, source_id }: Pick<ClaimAssessment, "claim" | "source_id">) => {
+  return ({ claim, source_id }: Pick<ClaimAssessment, "claim" | "source_id">, onMatch?: (span: ClaimSpan) => void) => {
     if (!claim || claim.includes("\uFFFC")) return null;
     let span: ClaimSpan | undefined;
     let count = 0;
@@ -120,6 +124,7 @@ export function citedClaimLocator(draft: Draft) {
         const to = from + claim.length;
         if (!edges.has(from) || !edges.has(to)) continue;
         span ??= { paragraph, from, to };
+        onMatch?.({ paragraph, from, to });
         count++;
       }
     }

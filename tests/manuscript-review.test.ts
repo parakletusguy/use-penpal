@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import { vector } from "@electric-sql/pglite-pgvector";
@@ -189,7 +189,7 @@ test("causal overstatements block readiness until the saved wording is corrected
     "A proven method caused few delays."]) assert.equal(flagged(sentence), false, sentence);
 });
 
-test("review decisions are private, version checked and idempotent", async (t) => {
+async function reviewDatabase(t: TestContext) {
   const db = new PGlite({ extensions: { pg_trgm, vector } });
   t.after(() => db.close());
   await db.exec(`create role anon; create role authenticated; create role service_role bypassrls;
@@ -201,6 +201,74 @@ test("review decisions are private, version checked and idempotent", async (t) =
   for (const name of (await readdir(folder)).filter((file) => file.endsWith(".sql")).sort()) {
     await db.exec(await readFile(new URL(name, folder), "utf8"));
   }
+  return db;
+}
+
+test("removing a passage keeps only an owner-scoped reassessment marker and preserves unrelated evidence", async (t) => {
+  const db = await reviewDatabase(t);
+  const owner = id(21), other = id(22), project = id(23), source = id(24);
+  const removed = id(25), retained = id(26);
+  const claim = "Households reported protective barriers.";
+  const draft = { type: "doc", content: [paragraph(claim, source)] };
+  await db.query("insert into auth.users values ($1),($2)", [owner, other]);
+  await db.exec("set role service_role");
+  await db.query(`insert into public.research_projects(id,owner_id,title,pathway,mode,consent_version,draft)
+    values ($1,$2,'Evidence retention','paper','completed','research-discovery-v1',$3)`, [project, owner, draft]);
+  await db.query(`insert into public.research_sources(id,project_id,owner_id,provider_work_id,source_key,record,verification)
+    values ($1,$2,$3,'W123',repeat('a',64),'{}','unresolved')`, [source, project, owner]);
+  for (const [textId, assessment] of [[removed, id(27)], [retained, id(28)]]) {
+    await db.query(`insert into public.research_source_texts
+      (id,source_id,project_id,owner_id,kind,locator,body,origin,rights_basis,attestation)
+      values ($1,$2,$3,$4,'excerpt','Results','Synthetic supporting passage.','pasted','owner','source-text-v1')`,
+    [textId, source, project, owner]);
+    await db.query(`insert into public.research_claim_assessments
+      (id,owner_id,project_id,source_id,draft_version,paragraph_no,span_start,span_end,claim,text_id,passage_no,
+       evidence_access,status,rationale,excerpt,model,assessment_version)
+      values ($1,$2,$3,$4,0,0,0,$5,$6,$7,1,'excerpt','supported','Private rationale.',
+        'Synthetic supporting passage.','fixture-model','claim-support-v1')`,
+    [assessment, owner, project, source, claim.length, claim, textId]);
+  }
+  const remove = async (who: string) => (await db.query<{ removed: boolean }>(
+    "select public.delete_research_source_text($1,$2,$3,$4) as removed", [who, project, source, removed])).rows[0].removed;
+  assert.equal(await remove(other), false);
+  assert.equal(await remove(owner), true);
+  assert.equal(await remove(owner), true, "A retried removal cannot create a second marker");
+  for (const scope of [project, null]) {
+    const snapshot = await db.query<{ pending: Record<string, unknown>[] }>(
+      "select public.read_research_privacy_snapshot($1,$2) #> '{data,projects,0,claimReassessments}' as pending",
+      [owner, scope]);
+    assert.equal(snapshot.rows[0].pending.length, 1);
+    assert.equal(snapshot.rows[0].pending[0].source_id, source);
+    assert.doesNotMatch(JSON.stringify(snapshot.rows[0].pending), /Private rationale|Synthetic supporting passage/);
+  }
+  await assert.rejects(db.query("update public.research_claim_assessments set reassesses = '{}'"), { code: "42501" });
+  await db.exec("reset role; set role authenticated");
+  await db.query("select set_config('request.jwt.claim.sub',$1,false)", [other]);
+  const markers = "select * from public.research_claim_reassessments";
+  assert.deepEqual((await db.query(markers)).rows, []);
+  await db.query("select set_config('request.jwt.claim.sub',$1,false)", [owner]);
+  assert.deepEqual((await db.query("select id from public.research_source_texts")).rows, [{ id: retained }]);
+  assert.deepEqual((await db.query("select text_id from public.research_evidence_passages")).rows, [{ text_id: retained }]);
+  assert.deepEqual((await db.query("select id from public.research_claim_assessments")).rows, [{ id: id(28) }]);
+  const rows = (await db.query<Record<string, unknown>>(markers)).rows;
+  assert.equal(rows.length, 1);
+  // An allowlist prevents storing the deleted quote, reviewer notes, text IDs or fingerprints here.
+  const { id: marker, removed_at, ...location } = rows[0];
+  assert.ok(marker && removed_at);
+  assert.deepEqual(location, { owner_id: owner, project_id: project, source_id: source, draft_version: 0,
+    paragraph_no: 0, span_start: 0, span_end: claim.length, requires_reviewer: false });
+  await assert.rejects(remove(owner), { code: "42501" });
+  await assert.rejects(db.query("delete from public.research_claim_reassessments"), { code: "42501" });
+  await db.exec("reset role; set role anon");
+  await assert.rejects(db.query(markers), { code: "42501" });
+  await db.exec("reset role");
+  // Removing the parent must also cascade through the other still-linked assessment.
+  await db.query("delete from public.research_projects where id=$1", [project]);
+  assert.deepEqual((await db.query(markers)).rows, []);
+});
+
+test("review decisions are private, version checked and idempotent", async (t) => {
+  const db = await reviewDatabase(t);
   const owner = id(11), other = id(12), project = id(13);
   await db.query("insert into auth.users values ($1),($2)", [owner, other]);
   await db.exec("set role service_role");

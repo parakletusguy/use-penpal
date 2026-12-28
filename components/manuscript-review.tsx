@@ -51,7 +51,9 @@ function DecisionDialog({ projectId, reportVersion, finding, prior, onClose, onS
   return <Modal title="Record review decision" onClose={onClose} dismissible={!busy}>
     <p>{finding.title}</p>
     {finding.claim && <p>{reviewClaimLabel(finding.claim)}</p>}
-    {finding.severity === "critical" && <p className="notice warning">Correct this issue in the manuscript or source record and refresh the review. Acknowledging it keeps it in the critical queue.</p>}
+    {finding.reassessment ? <p className="notice warning">A review decision cannot replace missing evidence.
+      Recheck the claim in Write or revise the manuscript, then refresh the review.</p>
+      : finding.severity === "critical" && <p className="notice warning">Correct this issue in the manuscript or source record and refresh the review. Acknowledging it keeps it in the critical queue.</p>}
     {error && <p className="notice warning" role="alert">{error}</p>}
     <form className="form-stack" onSubmit={(event) => { event.preventDefault(); if (!busy) void save(); }}>
       <div className="field">
@@ -61,7 +63,7 @@ function DecisionDialog({ projectId, reportVersion, finding, prior, onClose, onS
           if (value) setState(value);
         }}>
           <option value="open">Open</option><option value="acknowledged">Acknowledged</option>
-          {finding.severity !== "critical" && <option value="resolved">Resolved</option>}
+          {finding.severity !== "critical" && !finding.reassessment && <option value="resolved">Resolved</option>}
         </select>
       </div>
       <div className="field">
@@ -187,6 +189,8 @@ export function ManuscriptReview({ projectId, projectTitle }: { projectId: strin
             {decision && decision.state !== "open" && <span className="badge neutral">{states[decision.state]}</span>}
           </div>
           <h2 id={filterId + "-finding-" + index} tabIndex={-1}>{finding.title}</h2><p>{finding.rationale}</p><p><strong>Suggested fix</strong> · {finding.fix}</p>
+          {finding.reassessment && <p className="notice warning">In Write, open <strong>Saved claim checks</strong> and choose
+            {" "}<strong>Recheck this wording</strong> for the affected paragraph. Return here and refresh the review after checking the replacement evidence.</p>}
           {finding.location && <FindingLocation projectId={projectId} version={report.version} location={finding.location} />}
           {finding.earlier && <FindingLocation projectId={projectId} version={report.version} location={finding.earlier} earlier />}
           {finding.reportedResult && <Link className="inline-link" prefetch={false}
@@ -198,7 +202,7 @@ export function ManuscriptReview({ projectId, projectTitle }: { projectId: strin
             source_id: claim.source_id, text_id: claim.text_id, passage_no: claim.passage_no,
           })}>Open passage {claim.passage_no} for claim check {claim.ordinal}{source && " · " + source.title}</Link>
             : source && <Link className="inline-link" href={sourcePath(projectId, source.id)}>
-              Open source{claim && " for claim check " + claim.ordinal} · {source.title}
+              {finding.reassessment ? "Open source to attach evidence" : "Open source"}{claim && " for claim check " + claim.ordinal} · {source.title}
             </Link>}
           {decision?.note && <p className="preparation-text">{decision.note}</p>}
           <div className="project-action-buttons"><button className="button secondary" type="button" onClick={() => select(finding)} disabled={loading || Boolean(error)}>

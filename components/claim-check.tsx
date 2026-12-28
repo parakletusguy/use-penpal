@@ -8,7 +8,7 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "rea
 import type { RunListener } from "@/lib/etta-receipt";
 import { requestJson } from "@/lib/api-client";
 import { claimAccessLabels, claimConsent, metadataOnlyConsent, claimLabels, claimStatuses, indexClaimParagraphs, locateClaim, markFootnotes,
-  type ClaimAssessment, type ClaimSpan, type ClaimStatus } from "@/lib/claims";
+  type ClaimAssessment, type ClaimSpan, type ClaimStatus, type PendingReassessment } from "@/lib/claims";
 import { passagePath, sourcePath, type Draft, type EvidenceResult } from "@/lib/workflow";
 import { Modal } from "@/components/primitives";
 import { ClaimPublicationStatus } from "@/components/publication-status";
@@ -145,7 +145,39 @@ function AssessmentDetails({ path, projectId, assessment, title, currentVersion,
   </article>;
 }
 
-export function ClaimCheck({ projectId, selected, citations, sources, abstractSourceIds, claimsAvailable, currentVersion, draft, onJump, onClose }: {
+function ReassessmentCard({ entry, index, currentVersion, citation, projectId, onJump, onStart }: {
+  entry: PendingReassessment; index: ClaimIndex | null; currentVersion: number | null; citation?: Citation;
+  projectId: string; onJump: JumpToClaim; onStart?: (entry: PendingReassessment, span: ClaimSpan) => void;
+}) {
+  const span = { paragraph: entry.paragraph_no, from: entry.span_start, to: entry.span_end };
+  const paragraph = index?.[span.paragraph];
+  const matches = entry.draft_version === currentVersion && paragraph?.sources.has(entry.source_id)
+    && span.from >= 0 && span.to <= paragraph.text.length && paragraph.text.slice(span.from, span.to).trim() === entry.claim;
+  const context = (from: number, to: number) => paragraph
+    ? markFootnotes(paragraph.text.slice(from, to), paragraph.footnoteOffsets, from).replaceAll("\uFFFC", " [citation] ") : "";
+  return <article className="panel detail-panel claim-assessment">
+    <h4>{citation?.title ?? "Saved source"}</h4>
+    <p>Revision {entry.draft_version + 1} · Paragraph {span.paragraph + 1}</p>
+    <blockquote className="supplied-text-body">{matches && paragraph
+      ? <>{span.from > 48 && "…"}{context(Math.max(0, span.from - 48), span.from)}
+        <strong>{entry.claim}</strong>{context(span.to, span.to + 48)}{paragraph.text.length > span.to + 48 && "…"}</>
+      : entry.claim}</blockquote>
+    {entry.requires_reviewer && <p>A researcher must also review the new assessment and confirm support.</p>}
+    {!matches && <p className="notice warning">{currentVersion === null
+      ? "Save your edits and reopen Saved claim checks."
+      : "The saved wording or citation changed. Reload the draft before checking this claim."}</p>}
+    {matches && !citation && <p className="notice warning">Check the cited source in your library before trying again.</p>}
+    <div className="citation-audit-actions">
+      {matches && citation && <button type="button" className="button secondary" disabled={!onStart}
+        onClick={() => onStart?.(entry, span)}>Recheck this wording<span className="sr-only"> in paragraph {span.paragraph + 1} with {citation.title}</span></button>}
+      {matches && <button type="button" className="text-button inline-link" onClick={() => onJump(span)}>
+        Select wording in paragraph {span.paragraph + 1}</button>}
+      <Link className="inline-link" href={sourcePath(projectId, entry.source_id)}>Open source to attach evidence</Link>
+    </div>
+  </article>;
+}
+
+export function ClaimCheck({ projectId, selected: initialSelection, citations, sources, abstractSourceIds, claimsAvailable, currentVersion, draft, onJump, onClose }: {
   projectId: string; selected: SelectedClaim | null; citations: Citation[]; currentVersion: number | null; onClose: () => void;
   draft?: Draft; onJump: JumpToClaim;
   abstractSourceIds: string[]; claimsAvailable: boolean;
@@ -154,9 +186,12 @@ export function ClaimCheck({ projectId, selected, citations, sources, abstractSo
   const path = "/api/projects/" + projectId + "/claims";
   const index = useMemo(() => draft ? indexClaimParagraphs(draft) : null, [draft]);
   const sourceInput = useId();
+  const dialogTitle = useRef<HTMLSpanElement>(null);
   const selectedEvidence = useRef<HTMLDivElement | null>(null);
   const searchInput = useRef<HTMLInputElement | null>(null);
   const [usage, recordUsage] = useEttaUsage();
+  const [recheck, setRecheck] = useState<SelectedClaim | null>(null);
+  const selected = recheck ?? initialSelection;
   const [sourceId, setSourceId] = useState(selected?.sourceIds[0] ?? "");
   const [comparing, setComparing] = useState(false);
   const [unsavedNote, setUnsavedNote] = useState(false);
@@ -165,6 +200,10 @@ export function ClaimCheck({ projectId, selected, citations, sources, abstractSo
   const [passages, setPassages] = useState<EvidenceResult[] | null>(null);
   const [passage, setPassage] = useState<EvidenceResult | null>(null);
   const [assessments, setAssessments] = useState<ClaimAssessment[] | null>(null);
+  const [latest, setLatest] = useState<ClaimAssessment | null>(null);
+  const [reassessments, setReassessments] = useState<PendingReassessment[]>([]);
+  const [loading, setLoading] = useState(!initialSelection);
+  const [loadError, setLoadError] = useState("");
   const [pending, setPending] = useState<"find" | "assess" | null>(null);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -172,19 +211,49 @@ export function ClaimCheck({ projectId, selected, citations, sources, abstractSo
   const last = useRef<{ key: string; id: string } | null>(null);
   useEffect(() => () => active.current?.abort(), []);
   useEffect(() => {
-    if (selected) return;
+    if (initialSelection && !attempt) return;
     const controller = new AbortController();
-    void requestJson<{ assessments: ClaimAssessment[] }>(path, { signal: controller.signal }).then((result) => {
-      if (!controller.signal.aborted) setAssessments(result.assessments);
+    void requestJson<{ assessments: ClaimAssessment[]; reassessments: PendingReassessment[] }>(path, {
+      cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
+    }).then((result) => {
+      if (controller.signal.aborted) return;
+      setAssessments(result.assessments);
+      setReassessments(result.reassessments ?? []);
     }).catch((failure: unknown) => {
-      if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Could not load saved claim checks.");
-    });
+      if (!controller.signal.aborted) setLoadError(failure instanceof Error ? failure.message : "Could not load saved claim checks.");
+    }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [selected, path, attempt]);
+  }, [initialSelection, path, attempt]);
+
+  function refreshChecks() {
+    setLoading(true);
+    setLoadError("");
+    setAttempt(value => value + 1);
+  }
+
+  function startRecheck(entry: PendingReassessment, span: ClaimSpan) {
+    if (!draft || currentVersion !== entry.draft_version || active.current) return;
+    let sectionId: string | null = null;
+    let paragraph = 0;
+    for (const block of draft.content) {
+      if (block.type === "sectionHeading") sectionId = block.attrs.id;
+      else if (block.type === "paragraph" && paragraph++ === span.paragraph) break;
+    }
+    setSourceId(entry.source_id);
+    setRecheck({ text: entry.claim, span, sectionId, sourceIds: [entry.source_id], version: currentVersion });
+    setLatest(null);
+    changeQuery("");
+    requestAnimationFrame(() => searchInput.current?.focus());
+  }
 
   const hasAbstract = abstractSourceIds.includes(sourceId);
   const choosing = !passage && Boolean(query.trim());
   const metadataOnly = !passage && !hasAbstract;
+  const needsEvidence = Boolean(recheck && metadataOnly);
+  const outstanding = selected && reassessments.find(item => item.draft_version === selected.version &&
+    item.source_id === sourceId && item.paragraph_no === selected.span.paragraph &&
+    item.span_start === selected.span.from && item.span_end === selected.span.to && item.claim === selected.text);
+  const displayed = selected ? (latest ? [latest] : []) : assessments;
 
   useEffect(() => {
     if (passage) selectedEvidence.current?.focus();
@@ -204,7 +273,11 @@ export function ClaimCheck({ projectId, selected, citations, sources, abstractSo
   }
 
   async function run(operation: "find" | "assess") {
-    if (!selected || active.current || (operation === "assess" && (choosing || (!metadataOnly && !claimsAvailable)))) return;
+    if (!selected || active.current || (operation === "assess" && (choosing || needsEvidence || (!metadataOnly && !claimsAvailable)))) return;
+    if (selected.version !== currentVersion) {
+      setError("The draft changed. Save it and reopen the claim before checking again.");
+      return;
+    }
     const controller = new AbortController();
     active.current = controller;
     setPending(operation);
@@ -218,14 +291,19 @@ export function ClaimCheck({ projectId, selected, citations, sources, abstractSo
       } else {
         const evidence = passage && { text_id: passage.text_id, passage_no: passage.passage_no };
         const consent = metadataOnly ? metadataOnlyConsent : claimConsent;
-        const key = JSON.stringify([sourceId, evidence, consent]);
+        const key = JSON.stringify([selected.version, selected.span, sourceId, evidence, consent]);
         const id = last.current?.key === key ? last.current.id : crypto.randomUUID();
         last.current = { id, key };
         const result = await post<{ assessment: ClaimAssessment }>(path, {
           action: "assess", id, sourceId, draftVersion: selected.version,
           span: selected.span, passage: evidence, consent,
         }, controller.signal, recordUsage);
-        if (!controller.signal.aborted) setAssessments([result.assessment]);
+        if (!controller.signal.aborted) {
+          last.current = null;
+          setLatest(result.assessment);
+          refreshChecks();
+          requestAnimationFrame(() => dialogTitle.current?.focus());
+        }
       }
     } catch (failure) {
       if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Could not check this claim.");
@@ -238,18 +316,27 @@ export function ClaimCheck({ projectId, selected, citations, sources, abstractSo
   }
 
   const source = citations.find(({ id }) => id === sourceId);
-  return <Modal title={selected ? "Check claim support" : "Saved claim checks"} onClose={onClose} dismissible={!unsavedNote}>
+  return <Modal title={<span ref={dialogTitle} tabIndex={-1}>{selected ? "Check claim support" : "Saved claim checks"}</span>}
+    onClose={onClose} dismissible={!unsavedNote}>
     {selected && comparing && source && <CompareClaim projectId={projectId} sourceId={sourceId} title={source.title}
       claim={selected} passage={passage} onClose={onClose} onDirty={setUnsavedNote} onBack={() => {
         setUnsavedNote(false);
         setComparing(false);
         requestAnimationFrame(() => compare.current?.focus());
       }} />}
-    {selected && !comparing && !assessments && <div className="form-stack claim-selection">
+    {recheck && !comparing && <div className="citation-audit-actions">
+      <button type="button" className="text-button inline-link" disabled={Boolean(pending)} onClick={() => {
+        setRecheck(null); setLatest(null); changeQuery("");
+        requestAnimationFrame(() => dialogTitle.current?.focus());
+      }}>Back to saved checks</button>
+    </div>}
+    {selected && !comparing && !latest && <div className="form-stack claim-selection">
+      {recheck && <p className="notice warning">Rechecking paragraph {recheck.span.paragraph + 1}. Use a replacement passage
+        or the saved abstract. A comparison note alone cannot clear the review finding.</p>}
       <blockquote className="supplied-text-body">{selected.text}</blockquote>
       <div className="field">
         <label htmlFor={sourceInput}>Cited source</label>
-        <select id={sourceInput} value={sourceId} disabled={Boolean(pending)} onChange={(event) => {
+        <select id={sourceInput} value={sourceId} disabled={Boolean(pending) || Boolean(recheck)} onChange={(event) => {
           setSourceId(event.target.value); changeQuery("");
         }}>
           {citations.filter(({ id }) => selected.sourceIds.includes(id)).map(({ id, title }) => <option key={id} value={id}>{title}</option>)}
@@ -288,34 +375,61 @@ export function ClaimCheck({ projectId, selected, citations, sources, abstractSo
         {hasAbstract ? "Use source abstract" : passage ? "Remove selected passage" : "Clear search"}
       </button></div>}
       {choosing ? <p>Choose a passage or clear the search before continuing.</p>
+        : needsEvidence ? <p>This source has no saved abstract. Find an attached passage above or{" "}
+          <Link className="inline-link" href={sourcePath(projectId, sourceId)}>attach replacement text</Link>.</p>
         : metadataOnly ? <p>This source has no saved abstract. Choose a passage or save the claim as unassessed. Saving it sends nothing to OpenAI.</p>
         : !claimsAvailable ? <p>Automated claim checks are unavailable. Compare the evidence yourself or review saved checks.</p>
         : <p>OpenAI will receive the selected claim and {passage ? "the passage shown above" : "the saved source abstract"} for assessment.</p>}
       {!choosing && !metadataOnly && source && <button className="button secondary" type="button" ref={compare}
         disabled={Boolean(pending)} onClick={() => { setError(""); setComparing(true); }}>Compare evidence yourself</button>}
-      <button className="button primary" type="button" disabled={Boolean(pending) || choosing || !source || (!metadataOnly && !claimsAvailable)} onClick={() => void run("assess")}>
+      <button className="button primary" type="button" disabled={Boolean(pending) || choosing || needsEvidence || !source || (!metadataOnly && !claimsAvailable)} onClick={() => void run("assess")}>
         {pending === "assess" ? (metadataOnly ? "Saving…" : "Checking support…")
-          : metadataOnly && !choosing ? "Save as not assessed" : claimsAvailable ? "Send claim and check support" : "Claim check unavailable"}
+          : needsEvidence ? "Choose evidence to recheck" : metadataOnly && !choosing ? "Save as not assessed"
+          : claimsAvailable ? "Send claim and check support" : "Claim check unavailable"}
       </button>
     </div>}
     {error && <p className="notice warning" role="alert">{error}</p>}
     {!comparing && usage}
-    {!selected && assessments === null && (error
-      ? <button type="button" className="button secondary" onClick={() => { setError(""); setAttempt((value) => value + 1); }}>Retry</button>
-      : <p role="status">Loading saved claim checks…</p>)}
-    {!selected && assessments?.length === 0 && <p>No saved claim checks yet.</p>}
+    {loading && <p role="status">Loading saved claim checks…</p>}
+    {loadError && <div className="notice warning">
+      <p role="alert">{loadError} Reassessment status could not be confirmed.</p>
+      <button type="button" className="text-button inline-link" onClick={refreshChecks}>Retry loading checks</button>
+    </div>}
+    {!selected && reassessments.length > 0 && <section aria-label="Required reassessments">
+      <h3>Reassessment required</h3>
+      <p>The evidence used for these claims was removed. Check each affected passage against new evidence
+        or revise the manuscript before verified export.</p>
+      {reassessments.map(item => <ReassessmentCard
+        key={[item.id, item.paragraph_no, item.span_start, item.span_end].join(":")} entry={item}
+        index={index} currentVersion={currentVersion} projectId={projectId} onJump={onJump}
+        citation={citations.find(source => source.id === item.source_id)}
+        onStart={loading || loadError ? undefined : startRecheck} />)}
+    </section>}
+    {!selected && !reassessments.length && assessments?.length === 0 && !loading && !loadError && <p>No saved claim checks yet.</p>}
+    {selected && latest && !loading && !loadError && (outstanding
+      ? <p className="notice warning" role="status">This wording still needs reassessment.
+        {outstanding.requires_reviewer
+          ? " Choose Review assessment and mark it Supported only if the new evidence justifies it."
+          : " Check another passage or revise the claim."}</p>
+      : recheck && <p className="notice" role="status">New check saved. Refresh manuscript review to confirm readiness.</p>)}
     {!selected && Boolean(assessments?.length) && <p className="profile-field-note">
       {index ? (currentVersion === null ? "Locations include your unsaved edits. " : "")
         + "Each check applies to its original revision. Select wording to inspect it or run a new check."
         : "Locations are unavailable until the current draft can be read."}
     </p>}
-    {assessments?.map((entry) => <AssessmentDetails key={entry.id} projectId={projectId} path={path} assessment={entry}
+    {displayed?.map((entry) => <AssessmentDetails key={entry.id} projectId={projectId} path={path} assessment={entry}
       index={index} onJump={onJump}
-        status={sources.find(({ id }) => id === entry.source_id)?.publicationStatus}
+      status={sources.find(({ id }) => id === entry.source_id)?.publicationStatus}
       currentVersion={currentVersion} title={citations.find(({ id }) => id === entry.source_id)?.title ?? "Saved source"}
-      onReviewed={(reviewed) => setAssessments((previous) => previous?.map((item) => item.id === reviewed.id ? reviewed : item) ?? [reviewed])} />)}
-    {selected && assessments && <div className="dialog-actions">
-      <button className="button secondary" type="button" onClick={() => setAssessments(null)}>Check another passage</button>
+      onReviewed={(reviewed) => {
+        if (selected) setLatest(reviewed);
+        setAssessments(previous => previous?.map(item => item.id === reviewed.id ? reviewed : item) ?? [reviewed]);
+        refreshChecks();
+      }} />)}
+    {selected && latest && <div className="dialog-actions">
+      <button className="button secondary" type="button" onClick={() => {
+        setLatest(null); changeQuery(""); requestAnimationFrame(() => searchInput.current?.focus());
+      }}>Check another passage</button>
       <button className="button primary" type="button" onClick={onClose}>Done</button>
     </div>}
   </Modal>;

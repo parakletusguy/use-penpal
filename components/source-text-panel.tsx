@@ -1,9 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useId, useRef, useState } from "react";
 import { ExternalLink, Plus } from "lucide-react";
 import { requestJson } from "@/lib/api-client";
-import { sourceTextRights, type EvidencePassage, type SourceTextSummary } from "@/lib/workflow";
+import { projectPath, sourceTextRights, type EvidencePassage, type SourceTextSummary } from "@/lib/workflow";
 import { Modal } from "@/components/primitives";
 import { SourceTextForm } from "@/components/source-text-form";
 
@@ -125,8 +126,9 @@ export function SourceTextPanel({ projectId, sourceId, linkedPassage }: {
     <h3>Supplied text</h3>
     <div role="status" aria-atomic="true" className={notice ? undefined : "sr-only"}>
       {notice === "saved" && <p>Source text saved.</p>}
-      {notice === "removed" && <p className="notice warning">Source text removed. Any claim checks linked to it were deleted.
-        Matrix details remain without their passage links. Recheck affected claims before exporting.</p>}
+      {notice === "removed" && <p className="notice warning">Source text removed. Matrix details remain without their passage links.
+        {" "}Attach replacement text here or use the saved abstract. In{" "}
+        <Link className="inline-link" href={projectPath(projectId, "write")}>Write</Link>, open Saved claim checks to reassess affected claims.</p>}
     </div>
     {(linkedPassage === null || (linkedPassage && texts && !texts.some((entry) => entry.id === linkedPassage.text_id))) &&
       <p className="notice">This passage is no longer available in the saved source.</p>}
@@ -152,8 +154,9 @@ export function SourceTextPanel({ projectId, sourceId, linkedPassage }: {
     }} />}
     {remove && <Modal title="Remove source text?" onClose={() => setRemove(null)}>
       <p>Remove the text for “{remove.locator}” from this project. The saved source and its citations will still be available.</p>
-      <p id={removalWarningId} className="notice warning">Removing this text also deletes any claim checks linked to it.
-        Matrix details will remain without their passage links. Recheck affected claims before exporting.</p>
+      <p id={removalWarningId} className="notice warning">Removing this text also deletes its linked claim checks.
+        Matrix details will remain without their passage links. Affected claims still in the draft need new evidence checks
+        before verified export. You can still download a draft.</p>
       {removeError && <p className="notice warning" role="alert">{removeError}</p>}
       <div className="dialog-actions">
         <button type="button" className="button secondary" disabled={removing} onClick={() => setRemove(null)}>Cancel</button>
