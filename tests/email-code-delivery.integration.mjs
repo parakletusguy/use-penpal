@@ -1100,6 +1100,7 @@ test("preview email codes open the workspace and authenticate citation and datas
       assert.ok(marker.id);
       assert.equal(marker.claim, claim);
       assert.equal(marker.requires_reviewer, true);
+      assert.equal(marker.reviewId, undefined);
       assert.equal(marker.source_id, cited.id);
       assert.equal(marker.draft_version, revised);
       assert.deepEqual([marker.paragraph_no, marker.span_start, marker.span_end], [2, 0, claim.length]);
@@ -1114,6 +1115,12 @@ test("preview email codes open the workspace and authenticate citation and datas
       assert.equal((await request(api + "/review", { ...decision, state: "acknowledged" }, "PATCH")).status, 200);
       const held = await preview(revised);
       assert.equal(held.readiness.eligible, false);
+      const blockers = held.readiness.blockers;
+      assert.equal(blockers.current, true);
+      assert.equal(blockers.items[0].reassessment, true);
+      assert.equal(blockers.items[0].recheck, [revised, 3, cited.id, 0, claim.length].join("."));
+      assert.equal(JSON.stringify(blockers).includes(claim), false);
+      assert.doesNotMatch(JSON.stringify(blockers), /Synthetic original survey|Private review|Reviewed this warning/);
       for (const format of ["readiness", "docx", "pdf"]) {
         const path = api + "/export?version=" + revised + "&format=" + format + "&ready=1&preview=";
         assert.equal((await request(path + prior.fingerprint)).status, 409);
@@ -1146,12 +1153,19 @@ test("preview email codes open the workspace and authenticate citation and datas
       assert.deepEqual(JSON.parse(retried.html).assessment, replacement);
       assert.equal(claimRequests.length, before + 1);
       assert.equal((await preview(revised)).readiness.eligible, false, "Model support cannot replace a reviewer decision");
-      await confirm(replacement.id, "The replacement survey supports the claim.");
+      const reopened = await request(claims);
+      assert.equal(reopened.status, 200, reopened.html);
+      const panel = JSON.parse(reopened.html);
+      assert.equal(panel.reassessments[0].reviewId, replacement.id);
+      assert.equal(panel.assessments.filter(item => item.id === replacement.id).length, 1);
+      await confirm(panel.reassessments[0].reviewId, "The replacement survey supports the claim.");
+      assert.equal(claimRequests.length, before + 1, "Reviewing a saved assessment must not call the provider again");
       const cleared = await request(claims);
       assert.equal(cleared.status, 200, cleared.html);
       assert.deepEqual(JSON.parse(cleared.html).reassessments, []);
       const restored = await preview(revised);
       assert.equal(restored.readiness.eligible, true, JSON.stringify(restored.readiness));
+      assert.equal(restored.readiness.blockers.total, 0);
       assert.equal((await request(api + "/export?version=" + revised + "&format=readiness&ready=1&preview=" + restored.fingerprint)).status, 200);
     });
 

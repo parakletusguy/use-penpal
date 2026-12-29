@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { readBoundedUpload } from "@/lib/bounded-upload";
 import { readDoiChecks } from "@/lib/citation-links";
-import { assessExportReadiness, formatReadinessReport } from "@/lib/export-readiness";
+import { assessExportReadiness, formatReadinessReport, previewBlockers } from "@/lib/export-readiness";
 import { defaultExportSettings, exportFilename, exportFormats, exportSettingsSchema, type ExportSettings } from "@/lib/export-settings";
 import { docxContentType, renderManuscriptDocx } from "@/lib/manuscript-docx";
 import { formatExportWarnings, normalizeManuscript, prepareManuscriptExport } from "@/lib/manuscript-export";
@@ -74,7 +74,8 @@ async function runExport(request: Request, { params }: Context, settings: Export
         }
       }
       return reply({ version, savedAt, style, title, filename, outline, referenceCount, warnings, pageSize, fingerprint, pdfAvailable,
-        tableCount, figureCount, footnoteCount, readiness: { eligible, profileVersion, checks: checklist } });
+        tableCount, figureCount, footnoteCount, readiness: { eligible, profileVersion, checks: checklist,
+          blockers: previewBlockers(version, project.draft_version, review) } });
     }
     if (query.get("preview") !== fingerprint) {
       return reply({ error: "The export preview has changed. Refresh the preview before downloading." }, 409);

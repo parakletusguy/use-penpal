@@ -194,7 +194,7 @@ export function ManuscriptReview({ projectId, projectTitle }: { projectId: strin
             {recheck ? <Link className="inline-link" prefetch={false} href={recheck}>
               Open required check in Write<span className="sr-only"> for paragraph {finding.location?.paragraph}, finding {index + 1} · {source?.title}</span>
             </Link> : <>In Write, open <strong>Saved claim checks</strong></>}
-            {" "}and choose <strong>Recheck this wording</strong>. Refresh the review after checking replacement evidence.</p>}
+            {" "}to review a saved assessment or choose <strong>Recheck this wording</strong> for new evidence. Refresh the review when done.</p>}
           {finding.location && <FindingLocation projectId={projectId} version={report.version} location={finding.location} />}
           {finding.earlier && <FindingLocation projectId={projectId} version={report.version} location={finding.earlier} earlier />}
           {finding.reportedResult && <Link className="inline-link" prefetch={false}

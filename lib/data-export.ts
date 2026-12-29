@@ -65,6 +65,32 @@ function validateScope(data: DataSnapshot, ownerId: string, projectId: string | 
   return originals;
 }
 
+// A legacy snapshot without marker history cannot establish that no evidence was removed.
+// These records can outlive a successful recheck. Only Review calculates pending work.
+export function dataExportInventory(data: DataSnapshot) {
+  const missingReassessmentProjectIds: string[] = [];
+  let reassessments = 0;
+  let notes = 0;
+  let originalFiles = 0;
+  for (const entry of data.projects) {
+    const { id, owner_id } = entry.project;
+    if (!Array.isArray(entry.notes)) throw new Error("Missing project export notes.");
+    notes += entry.notes.length;
+    originalFiles += entry.manuscriptImports.length + entry.datasets.length;
+    const markers = entry.claimReassessments;
+    if (markers === undefined) missingReassessmentProjectIds.push(id);
+    else {
+      if (!Array.isArray(markers) || markers.some(row => row?.owner_id !== owner_id || row?.project_id !== id)) {
+        throw new Error("Invalid reassessment history.");
+      }
+      reassessments += markers.length;
+    }
+  }
+  return { projects: data.projects.length, notes, originalFiles,
+    claimReassessments: missingReassessmentProjectIds.length ? null : reassessments,
+    missingReassessmentProjectIds };
+}
+
 export function packageDataExport(
   result: Extract<DataSnapshotResult, { status: "ready" }>,
   session: { id: string; email: string },
@@ -95,6 +121,7 @@ export function packageDataExport(
   archive["penpal-data.json"] = strToU8(JSON.stringify({
     ...data,
     account: data.account ? { ...data.account, email: session.email } : null,
+    inventory: dataExportInventory(data),
     originalFiles: manifest,
   }));
   return zipSync(archive, { level: 3, mtime: new Date(2020, 0, 1) });

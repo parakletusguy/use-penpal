@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { groupReassessments, reassessmentIndex, type RemovalMarker } from "../lib/claim-reassessment.ts";
+import { groupReassessments, reassessmentIndex, savedClaimPanel, type RemovalMarker } from "../lib/claim-reassessment.ts";
 import { validClaimText, type ClaimAssessment } from "../lib/claims.ts";
 import { reviewManuscript } from "../lib/manuscript-review.ts";
 import { startingProfile } from "../lib/research-profile.ts";
@@ -57,6 +57,38 @@ test("removed human decisions require new reviewer support even with positive mo
   assert.equal(reassessmentIndex(original, 4, [bound])(reviewed, original).length, 1);
   const confirmed = { ...bound, reviewer_status: "supported" as const, review_version: 1, reviewer_note: "Checked." };
   assert.equal(reassessmentIndex(original, 4, [confirmed])(reviewed, original).length, 0);
+});
+
+test("a saved replacement awaiting a person reopens even outside recent history", () => {
+  const pending = reassessmentIndex(original, 4, [fresh])({ ...marker, requires_reviewer: true }, original);
+  const recent = Array.from({ length: 50 }, (_, i) => ({ ...fresh, id: "older-" + i, draft_version: 3 }));
+  const { assessments, reassessments } = savedClaimPanel(original, 4, recent, [fresh], pending);
+  assert.equal(assessments.length, 51);
+  assert.equal(assessments.at(-1), fresh);
+  assert.equal(reassessments[0].reviewId, fresh.id);
+  assert.equal(Object.hasOwn(pending[0], "reviewId"), false);
+  assert.equal(savedClaimPanel(original, 4, [fresh], [fresh], pending).assessments.length, 1);
+  assert.equal(savedClaimPanel(original, 4, [], [fresh], []).reassessments.length, 0);
+});
+
+test("resuming requires the exact cited occurrence and every outstanding removal", () => {
+  const pending = reassessmentIndex(original, 4, [])({ ...marker, requires_reviewer: true }, original);
+  const second = prefix.length + text.length + 2;
+  for (const change of [
+    { draft_version: 3 }, { claim: "Other text" }, { source_id: other }, { evidence_access: "metadata-only" },
+    { reassesses: [] }, { reassesses: [other] }, { reviewer_status: "partial" }, { review_version: 1 },
+    { span_start: second, span_end: second + text.length },
+  ] as Partial<ClaimAssessment>[]) {
+    const result = savedClaimPanel(original, 4, [], [{ ...fresh, ...change }], pending);
+    assert.equal(result.reassessments[0].reviewId, undefined);
+    assert.deepEqual(result.assessments, []);
+  }
+  const both = [...pending, { ...pending[0], id: other }];
+  assert.equal(savedClaimPanel(original, 4, [], [fresh], both).reassessments[0].reviewId, undefined);
+  const bound = { ...fresh, span_start: prefix.length - 1, reassesses: [other, marker.id] };
+  assert.equal(savedClaimPanel(original, 4, [], [bound], both).reassessments[0].reviewId, fresh.id);
+  const decision = { ...bound, id: other, reviewer_status: "unsupported" as const, review_version: 1 };
+  assert.equal(savedClaimPanel(original, 4, [], [decision, bound], both).reassessments[0].reviewId, undefined);
 });
 
 test("restored or moved wording follows the cited source and each repeated occurrence", () => {

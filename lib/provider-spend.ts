@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { benchmarkId } from "./benchmark-deployment.ts";
 import { ettaPlans, type ModelTask } from "./etta-policy.ts";
 import type { ModelUsage } from "./model-budget.ts";
 
@@ -20,11 +21,24 @@ const settings = z.strictObject({
 const textRate = z.strictObject({ input: positive, cachedInput: amount, output: positive });
 const embeddingRate = z.strictObject({ input: positive });
 
-export function providerPolicy(task: ModelTask, config: string | undefined, rates: string | undefined) {
+const reviewDatabase = "rftwytllryzfxpjihhmh.supabase.co";
+const reviewLimitMicros = 20_000_000;
+type Target = { deployment?: string; databaseUrl?: string };
+
+export function providerPolicy(task: ModelTask, config: string | undefined, rates: string | undefined,
+  target: Target = {}) {
   if (!config || !rates || !Object.hasOwn(ettaPlans, task)) return null;
   try {
     const policy = settings.parse(JSON.parse(config));
     if (!policy.tasks.includes(task)) return null;
+    // Use the server's deployment and the same database URL as the reservation writer.
+    // Neither a missing half of the pair nor a broader task list can open the review budget.
+    const benchmark = benchmarkId(target.deployment);
+    const database = target.databaseUrl ? new URL(target.databaseUrl) : null;
+    if (benchmark || database?.hostname.replace(/\.$/, "") === reviewDatabase) {
+      if (!benchmark || database?.href !== "https://" + reviewDatabase + "/" ||
+          task !== "claim-check" || policy.tasks.length !== 1 || policy.monthlyUsd > reviewLimitMicros) return null;
+    }
     const model = ettaPlans[task].model;
     const table = JSON.parse(rates);
     if (!Object.hasOwn(table, model)) return null;

@@ -5,7 +5,7 @@ import { folderLabels, projectFolders } from "@/lib/project-management";
 
 type Project = { id: string; title: string; lifecycle: string };
 type ExportState = { status: "idle" | "working" } | { status: "failed"; error: string }
-  | { status: "ready"; url: string; name: string; project: Project | null };
+  | { status: "ready"; url: string; name: string; project: Project | null; historyIncluded: boolean };
 
 function projectLabel(project: Project, picker = false) {
   const folder = projectFolders.find(item => item === project.lifecycle);
@@ -19,9 +19,11 @@ export function AccountDataExport({ projects }: { projects: Project[] | null }) 
   const [state, setState] = useState<ExportState>({ status: "idle" });
   const current = projects?.find(project => project.id === selected) ?? projects?.[0];
   const active = useRef<AbortController | null>(null);
+  const trigger = useRef<HTMLButtonElement | null>(null);
   useEffect(() => () => active.current?.abort(), []);
 
-  async function prepare(project: Project | null) {
+  async function prepare(project: Project | null, button: HTMLButtonElement) {
+    trigger.current = button;
     active.current?.abort();
     const operation = new AbortController();
     active.current = operation;
@@ -41,6 +43,7 @@ export function AccountDataExport({ projects }: { projects: Project[] | null }) 
       // The download belongs to this request and expires when its scope changes.
       signal.addEventListener("abort", () => URL.revokeObjectURL(url), { once: true });
       setState({ status: "ready", url, project,
+        historyIncluded: response.headers.get("X-PenPal-Reassessment-History") === "included",
         name: project ? `penpal-project-${project.id}.zip` : "penpal-account-data.zip" });
     } catch (error) {
       if (signal.aborted) return;
@@ -52,7 +55,15 @@ export function AccountDataExport({ projects }: { projects: Project[] | null }) 
   return <section className="panel detail-panel form-stack" aria-labelledby="data-export-title">
     <div>
       <h2 id="data-export-title">Export your data</h2>
-      <p>Download a ZIP with research records in JSON and original manuscript and dataset files saved in PenPal.</p>
+      <p>Save this ZIP somewhere private. It can contain notes, draft revisions, source text and original manuscript and dataset files.</p>
+      <details className="export-details">
+        <summary>What does each ZIP contain?</summary>
+        <p>A project ZIP covers the selected project. An account ZIP includes stored projects in Archive and Trash,
+          your sign-in email, usage and any saved feedback, pilot or billing records.</p>
+        <p>Open penpal-data.json to check the inventory and original file list. Reassessment records mark where evidence was removed.
+          A record can remain after a new check. Open Review to see which claims still need attention.</p>
+        <p>Deleting a project or account leaves copies you have already downloaded on your device.</p>
+      </details>
     </div>
     {projects === null ? <p className="notice warning">The project list is unavailable. Reload to try again.</p>
       : projects.length > 0 && <label className="field form-stack">Project
@@ -66,16 +77,24 @@ export function AccountDataExport({ projects }: { projects: Project[] | null }) 
       </label>}
     <div className="heading-actions">
       {current && <button type="button" className="button" disabled={working}
-        onClick={() => void prepare(current)}>Prepare project export</button>}
-      <button type="button" className="button secondary" disabled={working} onClick={() => void prepare(null)}>Prepare account export</button>
+        onClick={(event) => void prepare(current, event.currentTarget)}>Prepare project export</button>}
+      <button type="button" className="button secondary" disabled={working} onClick={(event) => void prepare(null, event.currentTarget)}>Prepare account export</button>
     </div>
     <div role="status">
       {working && <p>Preparing your archive…</p>}
       {state.status === "ready" && (!state.project || state.project.id === current?.id) && <div className="form-stack">
         <p>{state.project ? projectLabel(state.project) : "This ZIP includes your account records and all stored projects."}</p>
-        <div><a className="button" href={state.url} download={state.name}>
+        {!state.historyIncluded && <p className="notice warning">Reassessment history could not be confirmed for every project.
+          Check the inventory in penpal-data.json before relying on this copy.</p>}
+        <div className="heading-actions"><a className="button" href={state.url} download={state.name}>
           {state.project ? "Download project ZIP" : "Download account ZIP"}
-        </a></div>
+        </a>
+          <button type="button" className="button secondary" onClick={() => {
+            active.current?.abort();
+            setState({ status: "idle" });
+            trigger.current?.focus();
+          }}>Clear download link</button>
+        </div>
       </div>}
       {state.status === "failed" && <p className="notice warning">{state.error}</p>}
     </div>

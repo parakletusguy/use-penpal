@@ -28,6 +28,48 @@ test("an Etta key alone cannot authorize any provider task", () => {
   }
 });
 
+const reviewTarget = {
+  deployment: "penpal-academic-benchmark-123456789-example-team.vercel.app",
+  databaseUrl: "https://rftwytllryzfxpjihhmh.supabase.co",
+};
+
+test("the academic benchmark permits only a claim-only policy up to the review ceiling", () => {
+  const review = (overrides: object) => JSON.stringify({ ...config, ...overrides });
+  assert.deepEqual(providerPolicy("claim-check", settings, rates, reviewTarget), policy);
+  const exact = providerPolicy("claim-check", review({ monthlyUsd: 20 }), rates, reviewTarget);
+  assert.equal(exact?.limit, 20_000_000);
+  assert.equal(exact?.project, config.project);
+  for (const change of [{ monthlyUsd: 20.000001 }, { monthlyUsd: 30 }, { alertUsd: [] }, { alertUsd: [2.5] },
+    { tasks: ["claim-check", "synthesis"] }, { tasks: ["writing-suggestion", "claim-check"] }]) {
+    assert.equal(providerPolicy("claim-check", review(change), rates, reviewTarget), null);
+  }
+  assert.equal(providerPolicy("claim-check", undefined, rates, reviewTarget), null);
+  assert.equal(providerPolicy("claim-check", settings, undefined, reviewTarget), null);
+  assert.equal(providerPolicy("claim-check", settings, "{}", reviewTarget), null);
+  for (const task of Object.keys(ettaPlans) as ModelTask[]) {
+    if (task === "claim-check") continue;
+    const table = JSON.stringify({ [ettaPlans[task].model]: task === "evidence-search" ? { input: 1 } : rate });
+    assert.equal(providerPolicy(task, review({ tasks: [task] }), table, reviewTarget), null);
+  }
+});
+
+test("a partial or mismatched benchmark target cannot dispatch and other installations retain their own policy", () => {
+  const { databaseUrl, deployment } = reviewTarget;
+  assert.deepEqual(providerPolicy("claim-check", settings, rates, { deployment, databaseUrl: databaseUrl + "/" }), policy);
+  for (const target of [{ deployment }, { databaseUrl }, { deployment, databaseUrl: "invalid" },
+    { deployment, databaseUrl: "https://another.supabase.co" }, { deployment, databaseUrl: databaseUrl + "/other" },
+    { deployment, databaseUrl: databaseUrl.replace("https:", "http:") },
+    { deployment: "use-penpal-example.vercel.app", databaseUrl },
+    { deployment: "penpal-academic-benchmark-git-main-example.vercel.app", databaseUrl }]) {
+    assert.equal(providerPolicy("claim-check", settings, rates, target), null);
+  }
+  const standard = JSON.stringify({ ...config, monthlyUsd: 30, tasks: ["claim-check", "writing-suggestion"] });
+  for (const target of [{}, { databaseUrl: "http://127.0.0.1:54321" },
+    { deployment: "use-penpal-example.vercel.app", databaseUrl: "https://another.supabase.co" }]) {
+    assert.equal(providerPolicy("writing-suggestion", standard, rates, target)?.limit, 30_000_000);
+  }
+});
+
 test("reserves at the highest exact-model rate and only reconciles consistent usage", () => {
   assert.equal(policy.limit, 2_500_000);
   assert.deepEqual(policy.alerts, [50_000, 2_000_000]);

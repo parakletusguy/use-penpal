@@ -95,6 +95,26 @@ test("privacy exports and project and account deletions preserve isolation, rece
     assert.throws(() => packageDataExport({ ...account, data: duplicate }, session, null), /export project/);
   });
 
+  await t.test("the inventory distinguishes missing reassessment history from an empty list and retained records", () => {
+    const extract = (input: typeof account) => {
+      const files = unzipSync(packageDataExport(input, session, null));
+      return JSON.parse(new TextDecoder().decode(files["penpal-data.json"])).inventory;
+    };
+    const updated = structuredClone(account);
+    updated.data.projects[0].claimReassessments = [];
+    assert.deepEqual(extract(updated), { projects: 2, notes: 1, originalFiles: 2,
+      claimReassessments: null, missingReassessmentProjectIds: [trashed] });
+    updated.data.projects[1].claimReassessments = [];
+    assert.equal(extract(updated).claimReassessments, 0);
+    const marker = { id: uuid(30), project_id: trashed, owner_id: owner, requires_reviewer: true };
+    updated.data.projects[1].claimReassessments = [marker];
+    assert.equal(extract(updated).claimReassessments, 1);
+    for (const malformed of [null, marker, [{ ...marker, owner_id: other }], [{ id: marker.id }]]) {
+      updated.data.projects[1].claimReassessments = malformed;
+      assert.throws(() => extract(updated), /reassessment history|export record/);
+    }
+  });
+
   await t.test("each original must match exactly one exported file record", () => {
     const [dataset, manuscript] = account.files;
     const pack = (...files: typeof account.files) => packageDataExport({ ...account, files }, session, null);

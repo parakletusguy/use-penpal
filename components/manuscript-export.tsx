@@ -16,8 +16,9 @@ function contentCount(count: number | undefined, label: string) {
   return count ? " · " + count + " " + label + (count === 1 ? "" : "s") : "";
 }
 
-export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClose }: {
+export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClose, onRecheck }: {
   projectId: string; version: number; pendingEdits: boolean; onClose: () => void;
+  onRecheck?: (target: string) => void;
 }) {
   const path = "/api/projects/" + projectId + "/export?version=" + version;
   const optionsId = useId();
@@ -35,6 +36,13 @@ export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClo
   const [applied, setApplied] = useState(defaultExportSettings);
   const settingsBody = JSON.stringify(applied);
   const settingsChanged = JSON.stringify(settings) !== settingsBody;
+  const customSettings = settingsChanged || settingsBody !== JSON.stringify(defaultExportSettings);
+  const blockers = preview?.readiness.blockers;
+  const canLeave = !busy && !pendingEdits && !changed;
+  function confirmLeaving() {
+    return canLeave && (!customSettings || window.confirm(
+      "Leave export? Your page settings, author line, AI-use statement and appendix choice will reset."));
+  }
   const verified = Boolean(preview?.readiness.eligible && confirmed && !changed && !settingsChanged);
   const downloadDisabled = Boolean(busy) || changed || settingsChanged;
   const previewMessage = preview ? `Export preview ready for revision ${preview.version + 1}. ${verified ? "Verified ready." : "Draft."}` :
@@ -163,6 +171,7 @@ export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClo
           }}>Update preview</button></div>
         </div>
       </details>
+      {customSettings && <p className="profile-field-note">Closing export resets your page and appendix options, including the author line and AI-use statement.</p>}
       {preview && <>
         <p>{exportPageSizes[preview.pageSize].label} · 1-inch margins</p>
         {preview.outline.length > 0 && <details className="panel detail-panel export-details" open>
@@ -173,6 +182,30 @@ export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClo
           <summary>{preview.warnings.length} {preview.warnings.length === 1 ? "export warning" : "export warnings"}</summary>
           <ul>{preview.warnings.map(({ title, message }, index) => <li key={index}><strong>{title}</strong><p>{message}</p></li>)}</ul>
         </details> : <p>No citation or formatting warnings were detected for this export.</p>}
+        {!changed && blockers && blockers.total > 0 && <details className="panel detail-panel export-details" open>
+          <summary>Findings blocking verified export ({blockers.total})</summary>
+          {!blockers.current && <p>This is an earlier revision. Open the current review to check what still needs work.</p>}
+          <ul>{blockers.items.map(({ category, severity, paragraph, reassessment, recheck, reportedResult, claimOrdinal }, index) =>
+            <li key={index}>
+              <strong>{category}{paragraph && " · Paragraph " + paragraph}</strong>
+              <p>{reassessment ? "Evidence was removed. Recheck the claim or revise the wording."
+                : reportedResult ? "Compare result " + reportedResult.ordinal + " with the saved analysis."
+                : claimOrdinal ? "Review the evidence for claim check " + claimOrdinal + "."
+                : severity === "critical" ? "Correct this finding and refresh manuscript review."
+                : "Review the finding and record a decision."}</p>
+              {blockers.current && canLeave && recheck && onRecheck &&
+                <button className="text-button inline-link" type="button"
+                  onClick={() => { if (confirmLeaving()) onRecheck(recheck); }}>
+                  Open required check {index + 1}<span className="sr-only"> in paragraph {paragraph}</span>
+                </button>}
+              {blockers.current && canLeave && reportedResult && <Link className="inline-link" prefetch={false}
+                href={projectPath(projectId, "review") + "&tab=results&resultPage=" + reportedResult.page + "#reported-result-" + reportedResult.ordinal}
+                onNavigate={event => { if (!confirmLeaving()) event.preventDefault(); }}>
+                Compare reported result {reportedResult.ordinal}
+              </Link>}
+            </li>)}</ul>
+          {blockers.total > blockers.items.length && <p>The readiness report lists all {blockers.total} blocking findings.</p>}
+        </details>}
         <details className="panel detail-panel export-details" open>
           <summary>Readiness checklist</summary>
           <ul>{preview.readiness.checks.map(({ label, detail, passed }) => <li key={label}>
@@ -181,7 +214,9 @@ export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClo
           {preview.readiness.eligible ? <label className="export-confirmation">
             <input type="checkbox" checked={confirmed && !settingsChanged} disabled={downloadDisabled} onChange={(event) => setConfirmed(event.target.checked)} />
             I reviewed the checklist for this saved revision.
-          </label> : <p className="export-confirmation"><Link className="inline-link" href={projectPath(projectId, "review")}>Open current manuscript review</Link></p>}
+          </label> : canLeave && <p className="export-confirmation"><Link className="inline-link" prefetch={false}
+            onNavigate={event => { if (!confirmLeaving()) event.preventDefault(); }}
+            href={projectPath(projectId, "review")}>Open current manuscript review</Link></p>}
           <p className="profile-field-note">Readiness reflects PenPal’s manuscript checks.</p>
         </details>
       </>}

@@ -890,7 +890,14 @@ function WritingEditor({ id, title, document: savedDocument, version, initialCit
           setExportVersion(selected);
         }} />}
       {exportVersion !== null && <ManuscriptExportDialog key={exportVersion} projectId={id} version={exportVersion}
-        pendingEdits={status !== "saved"} onClose={() => setExportVersion(null)} />}
+        pendingEdits={status !== "saved"} onClose={() => setExportVersion(null)}
+        onRecheck={editor && status === "saved" && exportVersion === savedRevision ? target => {
+          setExportVersion(null);
+          // Allow the export dialog to restore focus before opening Saved claim checks.
+          window.requestAnimationFrame(() => {
+            if (!editor.isDestroyed && draftVersion.current === exportVersion) openSavedChecks(target);
+          });
+        } : undefined} />}
       {footnoteEdit && <ManuscriptFootnoteDialog edit={footnoteEdit} onClose={() => setFootnoteEdit(undefined)} onSave={saveFootnote} />}
       {tableEdit && <ManuscriptTableDialog initial={tableEdit.table} startFigure={tableEdit.startFigure} onClose={() => setTableEdit(undefined)} onSave={saveTable} />}
       {alignmentVersion !== null && <ManuscriptAlignmentDialog key={alignmentVersion} projectId={id} version={alignmentVersion}

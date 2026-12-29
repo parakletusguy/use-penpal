@@ -45,10 +45,15 @@ function recheckLocation(version: number, paragraph: number, sourceId: string, f
   return [version, paragraph, sourceId, from, to].join(".");
 }
 
-export function reviewRecheckPath(id: string, finding: ReviewFinding, version: number) {
+export function reviewRecheckTarget(finding: ReviewFinding, version: number) {
   const { location, source, reassessmentSpan: span } = finding;
   if (!finding.reassessment || !location?.paragraph || !source || !span) return;
-  return projectPath(id, "write") + "&recheck=" + recheckLocation(version, location.paragraph, source.id, span.from, span.to);
+  return requestedRecheck(recheckLocation(version, location.paragraph, source.id, span.from, span.to));
+}
+
+export function reviewRecheckPath(id: string, finding: ReviewFinding, version: number) {
+  const target = reviewRecheckTarget(finding, version);
+  return target ? projectPath(id, "write") + "&recheck=" + target : undefined;
 }
 
 export function requestedRecheck(value: unknown) {

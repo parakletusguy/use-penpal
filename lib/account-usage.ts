@@ -37,7 +37,9 @@ const reservation = z.strictObject({
   alerts: z.array(z.int().positive()).max(10),
 });
 function configuredPolicy(task: ModelTask) {
-  return providerPolicy(task, process.env.PENPAL_ETTA_PROVIDER_BUDGET, process.env.PENPAL_ETTA_RATES_USD_PER_MILLION);
+  return providerPolicy(task, process.env.PENPAL_ETTA_PROVIDER_BUDGET, process.env.PENPAL_ETTA_RATES_USD_PER_MILLION, {
+    deployment: process.env.VERCEL_URL, databaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL,
+  });
 }
 export async function enabledModelTask(task: ModelTask) {
   return Boolean(process.env.OPENAI_API_KEY?.trim() && configuredPolicy(task)) && await providerDatabaseReady("etta");

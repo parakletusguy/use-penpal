@@ -1,5 +1,6 @@
 import type { ExportWarning, ManuscriptExport } from "./manuscript-export.ts";
-import { reviewCategories, reviewClaimLabel, reviewSeverity, type ReviewReport } from "./review-model.ts";
+import { reviewCategories, reviewClaimLabel, reviewRecheckTarget, reviewSeverity, type ReviewReport } from "./review-model.ts";
+import { reviewQueue } from "./review-queue.ts";
 
 type Check = { label: string; detail: string; passed: boolean };
 export type ExportReadiness = {
@@ -47,6 +48,28 @@ export function assessExportReadiness(version: number, report: ReviewReport | nu
   checks.push({ label: "Export checks", passed: attention === 0, detail: attention === 0 ? "No export warnings require correction."
     : `${attention} export ${attention === 1 ? "warning needs" : "warnings need"} correction.` });
   return { eligible: checks.every(({ passed }) => passed), profileVersion: matching?.profileVersion ?? null, checks, findings };
+}
+
+// Summarize the same blocking queue as Review. Never copy manuscript text,
+// finding titles, source names, fixes, review notes or finding IDs into the preview.
+export function previewBlockers(version: number, currentVersion: number, report: ReviewReport | null) {
+  const current = version === currentVersion;
+  const { visible } = reviewQueue(report?.version === version ? report : undefined,
+    { filter: "blocking", decisionFilter: "", category: "", section: "" });
+  const priority = (item: typeof visible[number]) => item.reassessment ? 0 : item.severity === "critical" ? 1 : 2;
+  const items = visible.sort((a, b) => priority(a) - priority(b) ||
+    (a.location?.paragraph ?? 0) - (b.location?.paragraph ?? 0) ||
+    (a.reassessmentSpan?.from ?? 0) - (b.reassessmentSpan?.from ?? 0)).slice(0, 3).map(item => {
+    const recheck = current && reviewRecheckTarget(item, version);
+    const result = item.reportedResult;
+    return {
+      category: reviewCategories[item.category], severity: item.severity, paragraph: item.location?.paragraph ?? null,
+      reassessment: Boolean(item.reassessment), ...(recheck && { recheck }),
+      ...(item.claim && { claimOrdinal: item.claim.ordinal }),
+      ...(result && { reportedResult: { ordinal: result.ordinal, page: result.page } }),
+    };
+  });
+  return { current, total: visible.length, items };
 }
 
 export function formatReadinessReport(manuscript: ManuscriptExport, readiness: ExportReadiness, confirmed: boolean) {

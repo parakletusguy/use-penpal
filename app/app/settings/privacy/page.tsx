@@ -67,7 +67,7 @@ export default async function PrivacySettings() {
             dataset ID, revision and file checksum to a separate analysis worker. Remove participant identifiers before uploading.</p>
         </details>
       </section>
-      <AccountDataExport projects={projects} />
+      <AccountDataExport key={session.id} projects={projects} />
       <ProjectDeletion projects={projects} initialReceipts={receipts} />
       {accountDeletionEnabled() && <AccountDeletionControl key={session.id} ownerId={session.id} />}
       <PrivateFeedback />

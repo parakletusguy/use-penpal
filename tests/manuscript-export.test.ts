@@ -3,7 +3,7 @@ import test from "node:test";
 import { strFromU8, unzipSync } from "fflate";
 import { SaxesParser } from "saxes";
 import { extractText, getDocumentProxy } from "unpdf";
-import { assessExportReadiness, formatReadinessReport } from "../lib/export-readiness.ts";
+import { assessExportReadiness, formatReadinessReport, previewBlockers } from "../lib/export-readiness.ts";
 import { defaultExportSettings, exportFilename } from "../lib/export-settings.ts";
 import { renderManuscriptDocx } from "../lib/manuscript-docx.ts";
 import { formatExportWarnings, normalizeManuscript, prepareManuscriptExport } from "../lib/manuscript-export.ts";
@@ -196,6 +196,41 @@ test("a critical finding blocks readiness after acknowledgement while draft expo
   assert.match(formatReadinessReport(exported, readiness, true), /Revision 4 · Saved .* · Draft/);
   assert.match(formatReadinessReport(exported, readiness, false), /Source missing · Citation risk · acknowledged · Local context · Paragraph 1/);
   assert.ok(unzipSync(renderManuscriptDocx(exported))["word/document.xml"]);
+});
+
+test("export previews prioritize required checks without sharing private review details or stale targets", () => {
+  const finding: ReviewFinding = { key: "PrivateKey", category: "evidence", severity: "critical",
+    title: "PrivateTitle", rationale: "PrivateRationale", fix: "PrivateFix",
+    location: { section: { id: "methods", title: "PrivateSection" }, paragraph: 2, excerpt: "PrivateExcerpt" },
+    source: { id: verifiedId, title: "PrivateSource" } };
+  const check = (from: number) => ({ ...finding, key: "check-" + from, reassessment: true,
+    reassessmentSpan: { from, to: from + 10 } });
+  const major: ReviewFinding = { ...finding, key: "major", severity: "major" };
+  const review: ReviewReport = { version: 3, profileVersion: 2, limited: false,
+    findings: [{ ...major, key: "handled" }, major, { ...finding, reportedResult: { ordinal: 4, page: 1 } },
+      check(30), check(5), { ...major, severity: "suggestion", key: "advice" }],
+    decisions: ["handled", "check-5"].map(finding_key => ({
+      finding_key, state: "acknowledged", note: "PrivateNote", version: 1, updated_at: date,
+    })) };
+  const before = JSON.stringify(review);
+  const blockers = previewBlockers(3, 3, review);
+  assert.equal(blockers.current, true);
+  assert.equal(blockers.total, 4);
+  assert.equal(blockers.items.length, 3);
+  assert.doesNotMatch(JSON.stringify(blockers), /Private/);
+  assert.deepEqual(blockers.items.map(item => item.recheck), [
+    "3.2." + verifiedId + ".5.15", "3.2." + verifiedId + ".30.40", undefined,
+  ]);
+  assert.deepEqual(blockers.items[2].reportedResult, { ordinal: 4, page: 1 });
+  assert.equal(JSON.stringify(review), before);
+  const historical = previewBlockers(3, 4, review);
+  assert.equal(historical.current, false);
+  assert.equal(historical.total, 4);
+  assert.ok(historical.items.every(item => !item.recheck));
+  assert.doesNotMatch(JSON.stringify(historical), /Private|recheck/);
+  assert.equal(previewBlockers(4, 4, review).total, 0);
+  assert.equal(previewBlockers(3, 3, null).total, 0);
+  assert.equal(previewBlockers(3, 3, { ...review, findings: [review.findings[0]] }).total, 0);
 });
 
 test("readiness is revision-bound and calls for confirmation only after complete checks", () => {

@@ -1,7 +1,7 @@
 import { auditCitations, toAuditSource, type DoiCheck } from "./citation-audit.ts";
 import { formatCitations } from "./citations.ts";
 import { referenceOrder } from "./citation-labels.ts";
-import type { ExportReadiness } from "./export-readiness.ts";
+import type { ExportReadiness, previewBlockers } from "./export-readiness.ts";
 import { defaultExportSettings, type ExportSettings } from "./export-settings.ts";
 import { listCounter, type ListMarker } from "./list-marker.ts";
 import { barRatios, manuscriptTableBlock } from "./manuscript-table.ts";
@@ -32,7 +32,8 @@ export type ManuscriptExport = {
   referenceCount: number; warnings: ExportWarning[]; blocks: ExportBlock[];
 };
 export type ManuscriptExportPreview = Omit<ManuscriptExport, "blocks"> & {
-  fingerprint: string; readiness: Omit<ExportReadiness, "findings">; pdfAvailable: boolean;
+  fingerprint: string; pdfAvailable: boolean;
+  readiness: Omit<ExportReadiness, "findings"> & { blockers: ReturnType<typeof previewBlockers> };
   tableCount?: number; figureCount?: number; footnoteCount?: number;
 };
 

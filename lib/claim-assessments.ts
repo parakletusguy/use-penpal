@@ -3,7 +3,7 @@ import { modelBudget } from "@/lib/account-usage";
 import { ModelBudgetExceeded } from "@/lib/model-budget";
 import { assessClaimEvidence } from "@/lib/claim-provider";
 import { claimAssessmentVersion, indexClaimParagraphs, locateClaim, metadataOnlyConsent, readClaimSpan, type ClaimAssessment, type ClaimAssessmentInput, type ClaimReviewInput, type PriorClaim } from "@/lib/claims";
-import { groupReassessments, reassessmentIndex, type RemovalMarker } from "@/lib/claim-reassessment";
+import { reassessmentIndex, savedClaimPanel, type RemovalMarker } from "@/lib/claim-reassessment";
 import type { PendingReassessment } from "@/lib/claims";
 import { citedSourceIds, type Draft, type Project } from "@/lib/workflow";
 import { readEvidencePassage } from "@/lib/evidence";
@@ -71,7 +71,7 @@ export async function readClaimPanel(session: Session, project: Project) {
     listClaimAssessments(session, project.id, { draftVersion: project.draft_version, limit: 100 }),
   ]);
   const pending = await requiredReassessments(session, project, current);
-  return { assessments, reassessments: groupReassessments(pending) };
+  return savedClaimPanel(project.draft, project.draft_version, assessments, current, pending);
 }
 
 // Earlier checks are only leads for review. Bound both searches independently of current checks.

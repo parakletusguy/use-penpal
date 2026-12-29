@@ -1,5 +1,5 @@
 import { streamExport } from "@/lib/analysis-export";
-import { packageDataExport, type DataSnapshotResult } from "@/lib/data-export";
+import { dataExportInventory, packageDataExport, type DataSnapshotResult } from "@/lib/data-export";
 import { getSession, writer } from "@/lib/supabase";
 import { projectIdSchema } from "@/lib/workflow";
 
@@ -27,8 +27,10 @@ export async function GET(request: Request) {
       : "This account exceeds the interactive export limit. Try exporting individual projects.", 413);
     if (snapshot?.status !== "ready") return unavailable();
     const archive = packageDataExport(snapshot, session, id);
+    const { claimReassessments } = dataExportInventory(snapshot.data);
     const name = id ? `penpal-project-${id}.zip` : "penpal-account-data.zip";
     return new Response(streamExport(archive), { headers: {
+      "X-PenPal-Reassessment-History": claimReassessments === null ? "unavailable" : "included",
       ...headers, "Content-Type": "application/zip", "Content-Disposition": `attachment; filename="${name}"`,
     } });
   } catch {
