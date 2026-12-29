@@ -185,7 +185,7 @@ export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClo
         {!changed && blockers && blockers.total > 0 && <details className="panel detail-panel export-details" open>
           <summary>Findings blocking verified export ({blockers.total})</summary>
           {!blockers.current && <p>This is an earlier revision. Open the current review to check what still needs work.</p>}
-          <ul>{blockers.items.map(({ category, severity, paragraph, reassessment, recheck, reportedResult, claimOrdinal }, index) =>
+          <ul>{blockers.items.map(({ category, severity, paragraph, reassessment, recheck, reportedResult, claimOrdinal, target }, index) =>
             <li key={index}>
               <strong>{category}{paragraph && " · Paragraph " + paragraph}</strong>
               <p>{reassessment ? "Evidence was removed. Recheck the claim or revise the wording."
@@ -202,6 +202,11 @@ export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClo
                 href={projectPath(projectId, "review") + "&tab=results&resultPage=" + reportedResult.page + "#reported-result-" + reportedResult.ordinal}
                 onNavigate={event => { if (!confirmLeaving()) event.preventDefault(); }}>
                 Compare reported result {reportedResult.ordinal}
+              </Link>}
+              {blockers.current && canLeave && target && <Link className="inline-link" prefetch={false}
+                href={projectPath(projectId, "review") + "#" + target}
+                onNavigate={event => { if (!confirmLeaving()) event.preventDefault(); }}>
+                Open review finding {index + 1}<span className="sr-only"> · {category}{paragraph && " · Paragraph " + paragraph}</span>
               </Link>}
             </li>)}</ul>
           {blockers.total > blockers.items.length && <p>The readiness report lists all {blockers.total} blocking findings.</p>}

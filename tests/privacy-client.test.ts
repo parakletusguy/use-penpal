@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readReceipts, requestDeletion, submitAction } from "../lib/privacy-client.ts";
+import { expireExport, privacyScope, readReceipts, requestDeletion, submitAction } from "../lib/privacy-client.ts";
 
 const id = "2e1a73a8-eb93-47f1-81f9-ff7ca376ef19";
 const other = "600fbdbd-a840-4b2c-9bc7-c7e20db2f107";
@@ -56,4 +56,50 @@ test("feedback and retry each require a readable confirmation for the right acti
   await assert.rejects(submitAction(retry, received),/confirm/);
   await assert.rejects(submitAction(feedback,async () => new Response("{",{status:201})),/confirm/);
   await assert.rejects(submitAction(retry,async () => Response.json({status:"completed"},{status:503})),/confirm/);
+});
+
+test("deletion hides only the matching project version while the receipt is being confirmed or retried", () => {
+  const sibling = { ...project, id: other };
+  const replacement = { ...project, created_at: receipt.requested_at };
+  const projects = [project, sibling, replacement];
+  for (const scope of [
+    privacyScope(projects, [], project),
+    privacyScope(projects, null, project),
+    privacyScope(projects, [receipt], null),
+    privacyScope(projects, [{ ...receipt, last_failed_at: receipt.requested_at }], null),
+  ]) {
+    assert.deepEqual(scope.available, [sibling, replacement]);
+    assert.ok(scope.accountBlocked);
+  }
+  const done = privacyScope(projects, [{ ...receipt, completed_at: receipt.requested_at }], null);
+  assert.deepEqual(done.available, [sibling, replacement]);
+  assert.equal(done.accountBlocked, false);
+  assert.notEqual(done.accountRevision, privacyScope(projects, [], null).accountRevision);
+});
+
+test("a deletion aborts account and affected project ZIPs but preserves an unrelated project export", async () => {
+  const sibling = { ...project, id: other };
+  const scope = privacyScope([project, sibling], [], project);
+  for (const target of [null, project, sibling]) {
+    const controller = new AbortController();
+    let revoked = 0;
+    controller.signal.addEventListener("abort", () => revoked++, { once: true });
+    const late = Promise.resolve().then(() => controller.signal.aborted ? "discarded" : "ready");
+    const current = scope.available?.find(item => item.id === target?.id);
+    const operation = { controller, project: target, revision: "" };
+    assert.equal(expireExport(operation, current, scope.accountBlocked, scope.accountRevision), target !== sibling);
+    assert.equal(revoked, target === sibling ? 0 : 1);
+    assert.equal(await late, target === sibling ? "ready" : "discarded");
+  }
+});
+
+test("a newly discovered completed receipt expires an old account ZIP and reused IDs never inherit a project ZIP", () => {
+  const controller = new AbortController();
+  const account = { controller, project: null, revision: "" };
+  assert.equal(expireExport(account, project, false, ""), false);
+  assert.ok(expireExport(account, project, false, receipt.id));
+  assert.ok(controller.signal.aborted);
+  const single = { controller: new AbortController(), project, revision: "" };
+  assert.ok(expireExport(single, { ...project, created_at: receipt.requested_at }, false, receipt.id));
+  assert.ok(single.controller.signal.aborted);
 });

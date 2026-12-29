@@ -1,3 +1,4 @@
+import { readRecordPages as readSourcePages } from "@/lib/record-pages";
 import "server-only";
 import { createHash } from "node:crypto";
 import { getSession, writer } from "@/lib/supabase";
@@ -112,45 +113,7 @@ function toSource(row: SourceRow): SavedSource {
     reference: row.reference, verifiedAt: row.verified_at, publicationStatus: row.publication_status ?? undefined };
 }
 
-// The editor needs the whole library. Saved revisions need only their cited IDs.
-// A PostgREST cap can be smaller than either requested range. Advance by the
-// rows actually returned and never present a truncated page as a complete audit.
-export async function readSourcePages<Row>(ids: string[] | undefined, idOf: (row: Row) => string,
-  page: (batch: string[] | undefined, from: number, to: number) =>
-    PromiseLike<{ data: Row[] | null; count: number | null; error: unknown }>,
-  maximum = Infinity) {
-  const rows: Row[] = [];
-  const seen = new Set<string>();
-  const unique = ids && [...new Set(ids)];
-  // Keep the IN filter short enough for a request URL.
-  const batchSize = 80;
-  for (let start = 0; start < (unique?.length ?? 1); start += batchSize) {
-    const batch = unique?.slice(start, start + batchSize);
-    // Claim reviews intentionally read one extra row to detect a bounded review.
-    const remaining = maximum - rows.length;
-    if (remaining <= 0) break;
-    let offset = 0;
-    let total: number | undefined;
-    do {
-      const end = Math.min(offset + (batch?.length ?? 250), remaining);
-      const { data, count, error } = await page(batch, offset, end - 1);
-      if (error) throw error;
-      if (!data || offset + data.length > end || count === null || !Number.isSafeInteger(count) || count < offset + data.length ||
-          (total !== undefined && total !== count) || (!data.length && offset < count)) {
-        throw new Error("Incomplete source list. Reload the project to try again.");
-      }
-      total = count;
-      for (const row of data) {
-        const id = idOf(row);
-        if (seen.has(id) || (batch && !batch.includes(id))) throw new Error("Source list changed during reading.");
-        seen.add(id);
-        rows.push(row);
-      }
-      offset += data.length;
-    } while (offset < Math.min(total, remaining));
-  }
-  return rows;
-}
+export { readSourcePages };
 
 async function sourceRows(session: Session, projectId: string, ids?: string[]) {
   return readSourcePages<SourceRow>(ids, row => row.id, (batch, from, to) => {

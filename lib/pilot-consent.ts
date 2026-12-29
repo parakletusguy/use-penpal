@@ -10,3 +10,16 @@ export type PilotEnrollment = {
   rating: number | null;
   canRate: boolean;
 };
+
+export type PilotProject = { id: string; title: string };
+
+export function practiceProject(projects: PilotProject[] | null, selection: string | null) {
+  if (!projects) return null;
+  if (selection === null) return projects.length === 1 ? projects[0] : null;
+  return projects.find(({ id }) => id === selection) ?? null;
+}
+
+// The reporting window is 168 elapsed hours, even across a clock change.
+export function pilotFirstWeekEnd(consentedAt: string, closesAt: string) {
+  return new Date(Math.min(Date.parse(consentedAt) + 168 * 3_600_000, Date.parse(closesAt))).toISOString();
+}

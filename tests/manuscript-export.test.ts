@@ -3,7 +3,7 @@ import test from "node:test";
 import { strFromU8, unzipSync } from "fflate";
 import { SaxesParser } from "saxes";
 import { extractText, getDocumentProxy } from "unpdf";
-import { assessExportReadiness, formatReadinessReport, previewBlockers } from "../lib/export-readiness.ts";
+import { assessExportReadiness, exportFindingTargets, formatReadinessReport, previewBlockers } from "../lib/export-readiness.ts";
 import { defaultExportSettings, exportFilename } from "../lib/export-settings.ts";
 import { renderManuscriptDocx } from "../lib/manuscript-docx.ts";
 import { formatExportWarnings, normalizeManuscript, prepareManuscriptExport } from "../lib/manuscript-export.ts";
@@ -222,6 +222,7 @@ test("export previews prioritize required checks without sharing private review 
     "3.2." + verifiedId + ".5.15", "3.2." + verifiedId + ".30.40", undefined,
   ]);
   assert.deepEqual(blockers.items[2].reportedResult, { ordinal: 4, page: 1 });
+  assert.ok(blockers.items.every(item => !item.target));
   assert.equal(JSON.stringify(review), before);
   const historical = previewBlockers(3, 4, review);
   assert.equal(historical.current, false);
@@ -231,6 +232,30 @@ test("export previews prioritize required checks without sharing private review 
   assert.equal(previewBlockers(4, 4, review).total, 0);
   assert.equal(previewBlockers(3, 3, null).total, 0);
   assert.equal(previewBlockers(3, 3, { ...review, findings: [review.findings[0]] }).total, 0);
+});
+
+test("export links follow the exact current blocker across reordering and expire on changed revisions or decisions", () => {
+  const issue: ReviewFinding = { key: "PrivateKey", title: "PrivateTitle", category: "argument", severity: "major",
+    location: { section: null, paragraph: 3 }, rationale: "PrivateReason", fix: "PrivateFix" };
+  const critical = { ...issue, key: "PrivateCritical", severity: "critical" as const };
+  const report: ReviewReport = { version: 0, profileVersion: 4, limited: false,
+    findings: [issue, { ...issue, key: "PrivateSecond" }, critical], decisions: [] };
+  const preview = previewBlockers(0, 0, report);
+  assert.doesNotMatch(JSON.stringify(preview), /Private/);
+  const [first, second, third] = preview.items.map(item => item.target);
+  assert.ok(first && second && third);
+  assert.match(first, /^export-finding-[a-f0-9]{32}$/);
+  const reordered = exportFindingTargets({ ...report, findings: report.findings.toReversed() });
+  assert.deepEqual([reordered[first], reordered[second], reordered[third]], [0, 2, 1]);
+  assert.equal(exportFindingTargets({ ...report, version: 1 })[first], undefined);
+  assert.equal(exportFindingTargets({ ...report, profileVersion: 5 })[second], undefined);
+  assert.equal(exportFindingTargets({ ...report, findings: [critical] })[second], undefined);
+  assert.ok(previewBlockers(0, 1, report).items.every(item => !item.target));
+  const after = exportFindingTargets({ ...report, decisions: [issue, critical].map(({ key }) =>
+    ({ finding_key: key, state: "acknowledged", note: "PrivateNote", version: 1, updated_at: date })) });
+  assert.equal(after[first], 2);
+  assert.equal(after[second], undefined);
+  assert.equal(after[third], 1);
 });
 
 test("readiness is revision-bound and calls for confirmation only after complete checks", () => {

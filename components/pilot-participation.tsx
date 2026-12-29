@@ -2,11 +2,12 @@
 
 import Link from "next/link";
 import { ChevronDown } from "lucide-react";
-import { useActionState, useState, type ReactNode } from "react";
+import { useActionState, useEffect, useRef, useState, type ReactNode } from "react";
 import { projectPath } from "@/lib/workflow";
 import { savePilotDecision } from "@/app/app/settings/pilot/actions";
 import { Modal } from "@/components/primitives";
-import { pilotCohorts, pilotConsentVersion, type PilotEnrollment } from "@/lib/pilot-consent";
+import { pilotCohorts, pilotConsentVersion, pilotFirstWeekEnd, practiceProject,
+  type PilotEnrollment, type PilotProject } from "@/lib/pilot-consent";
 
 const date = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
 const showDate = (value: string) => date.format(new Date(value)) + " UTC";
@@ -68,42 +69,38 @@ function WithdrawPilot({ ownerId }: { ownerId: string }) {
 
 export function PilotTaskGuide({ cohort, projects }: {
   cohort: PilotEnrollment["cohort"];
-  projects: { id: string; title: string }[] | null;
+  projects: PilotProject[] | null;
 }) {
-  const [selection, setSelection] = useState("");
-  const project = projects?.find(({ id }) => id === selection) ?? (projects?.length === 1 ? projects[0] : null);
-  return <section className="panel detail-panel form-stack" aria-labelledby="pilot-tasks">
-    <div>
-      <h2 id="pilot-tasks">Find and cite a paper</h2>
-      <p>Within seven days of joining, create a project for your assigned practice topic.
-        Use the same project for the search, evidence and draft.</p>
-      <p>Taking part in an observed session? Wait for the facilitator to start. Observation needs your separate consent.</p>
-    </div>
-    <div className="literature-source-actions">
-      <Link className={projects?.length ? "button secondary" : "button primary"} href="/app/new">New project</Link>
-      <Link className="button secondary" href="/app">Your projects</Link>
-    </div>
+  const [selection, setSelection] = useState(() => practiceProject(projects, null)?.id ?? "");
+  const project = practiceProject(projects, selection);
+  return <>
     {projects === null ? <p className="notice warning" role="status">Project shortcuts are unavailable. Open Your projects to continue.</p>
       : projects.length > 0 && <div className="field">
         <label htmlFor="pilot-project">Active projects created since you joined</label>
         <span className="select-wrap">
           <select id="pilot-project" value={project?.id ?? ""} onChange={event => setSelection(event.target.value)}>
-            {projects.length > 1 && <option value="">Choose your practice project</option>}
+            {(!project || projects.length > 1) && <option value="">Choose your practice project</option>}
             {projects.map(({ id, title }) => <option key={id} value={id}>{title}</option>)}
           </select>
           <ChevronDown size={17} aria-hidden="true" />
         </span>
       </div>}
+    {project && <div className="literature-source-actions">
+      <Link className="button primary" href={projectPath(project.id, "literature")} prefetch={false}>Open Literature</Link>
+      <Link className="button secondary" href={projectPath(project.id, "write")} prefetch={false}>Open draft</Link>
+    </div>}
+    {projects?.length === 0 && <p>Create a project for your assigned topic. Review the separate permission to share
+      search terms with OpenAlex. On the project overview, choose <strong>Find sources with Etta</strong>.</p>}
+    <div className="literature-source-actions">
+      <Link className={projects?.length === 0 ? "button primary" : "button secondary"} href="/app/new">New project</Link>
+      <Link className={projects === null ? "button primary" : "button secondary"} href="/app">Your projects</Link>
+    </div>
     <div>
       <p><strong>Literature.</strong> Search for your topic with Etta. Save a paper with a DOI and check for “Metadata verified”.
         Read the source and attach an excerpt you have permission to store.</p>
       <p><strong>Write.</strong> Cite the paper in a sentence the excerpt supports. Wait for the draft to save,
         then reopen it and check that the citation links to the same DOI.</p>
     </div>
-    {project && <div className="literature-source-actions">
-      <Link className="button primary" href={projectPath(project.id, "literature")} prefetch={false}>Open Literature</Link>
-      <Link className="button secondary" href={projectPath(project.id, "write")} prefetch={false}>Open draft</Link>
-    </div>}
     {cohort === "trca-february" && project && <details className="project-details">
       <summary>February follow-up tasks</summary>
       <div className="form-stack">
@@ -120,13 +117,19 @@ export function PilotTaskGuide({ cohort, projects }: {
       <p>Need help? Ask your facilitator or <Link href="/app/settings/privacy#private-feedback-title" prefetch={false}>send feedback</Link>.
         Describe where you got stuck without sharing private research.</p>
     </div>
-  </section>;
+  </>;
 }
 
 export function PilotParticipation({ ownerId, enrollment, enabled, children }: {
   ownerId: string; enrollment: PilotEnrollment; enabled: boolean; children?: ReactNode;
 }) {
   const { status, consentedAt, opensAt, closesAt } = enrollment;
+  const taskHeading = useRef<HTMLHeadingElement>(null);
+  const previousStatus = useRef(status);
+  useEffect(() => {
+    if (previousStatus.current === "invited" && status === "participating") taskHeading.current?.focus();
+    previousStatus.current = status;
+  }, [status]);
   const statusLabel = {
     upcoming: `Your invitation opens ${showDate(opensAt)}.`,
     invited: enabled ? "You’ve been invited to join." : "Joining is temporarily paused.",
@@ -143,7 +146,15 @@ export function PilotParticipation({ ownerId, enrollment, enabled, children }: {
       {enabled && status === "invited" && <JoinPilot ownerId={ownerId} />}
       {consentedAt && status !== "withdrawn" && <WithdrawPilot ownerId={ownerId} />}
     </section>
-    {children}
+    {enabled && status === "participating" && consentedAt && <section className="panel detail-panel form-stack" aria-labelledby="pilot-tasks">
+      <div>
+        <h2 id="pilot-tasks" tabIndex={-1} ref={taskHeading}>Find and cite a paper</h2>
+        <p>First-week goal by {showDate(pilotFirstWeekEnd(consentedAt, closesAt))} · Create a practice project,
+          run a search that returns results and save a paper. Keep the evidence and draft in that same project.</p>
+        <p>Taking part in an observed session? Wait for the facilitator to start. Observation needs your separate consent.</p>
+      </div>
+      {children}
+    </section>}
     {enabled && status === "participating" && (enrollment.canRate
       ? <PilotRating ownerId={ownerId} rating={enrollment.rating} />
       : <p>Complete a literature search with results to rate Etta’s help.</p>)}

@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { folderLabels, projectFolders } from "@/lib/project-management";
+import { type ActiveExport, expireExport, sameProject } from "@/lib/privacy-client";
 
-type Project = { id: string; title: string; lifecycle: string };
-type ExportState = { status: "idle" | "working" } | { status: "failed"; error: string }
+type Project = { id: string; title: string; lifecycle: string; created_at: string };
+type ExportState = { status: "idle" | "working" | "expired" } | { status: "failed"; error: string }
   | { status: "ready"; url: string; name: string; project: Project | null; historyIncluded: boolean };
 
 function projectLabel(project: Project, picker = false) {
@@ -14,19 +15,29 @@ function projectLabel(project: Project, picker = false) {
   return project.title + " · " + location + " · ID ending in " + project.id.slice(-8);
 }
 
-export function AccountDataExport({ projects }: { projects: Project[] | null }) {
-  const [selected, setSelected] = useState(projects?.[0]?.id ?? "");
+export function AccountDataExport({ projects, accountBlocked, accountRevision }: {
+  projects: Project[] | null; accountBlocked: boolean; accountRevision: string;
+}) {
+  const [selected, setSelected] = useState<Project | null>(projects?.[0] ?? null);
   const [state, setState] = useState<ExportState>({ status: "idle" });
-  const current = projects?.find(project => project.id === selected) ?? projects?.[0];
-  const active = useRef<AbortController | null>(null);
+  const current = selected && projects?.find(project => sameProject(project, selected));
+  const active = useRef<ActiveExport | null>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
-  useEffect(() => () => active.current?.abort(), []);
+  useLayoutEffect(() => () => active.current?.controller.abort(), []);
+  useLayoutEffect(() => {
+    const operation = active.current;
+    if (!operation) return;
+    if (expireExport(operation, current, accountBlocked, accountRevision)) {
+      active.current = null;
+      setState({ status: "expired" });
+    }
+  }, [current, accountBlocked, accountRevision]);
 
   async function prepare(project: Project | null, button: HTMLButtonElement) {
     trigger.current = button;
-    active.current?.abort();
+    active.current?.controller.abort();
     const operation = new AbortController();
-    active.current = operation;
+    active.current = { controller: operation, project, revision: accountRevision };
     const { signal } = operation;
     setState({ status: "working" });
     try {
@@ -47,6 +58,7 @@ export function AccountDataExport({ projects }: { projects: Project[] | null }) 
         name: project ? `penpal-project-${project.id}.zip` : "penpal-account-data.zip" });
     } catch (error) {
       if (signal.aborted) return;
+      active.current = null;
       setState({ status: "failed", error: error instanceof Error ? error.message : "The archive could not be prepared." });
     }
   }
@@ -68,19 +80,23 @@ export function AccountDataExport({ projects }: { projects: Project[] | null }) 
     {projects === null ? <p className="notice warning">The project list is unavailable. Reload to try again.</p>
       : projects.length > 0 && <label className="field form-stack">Project
         <select value={current?.id ?? ""} onChange={(event) => {
-          active.current?.abort();
+          active.current?.controller.abort();
+          active.current = null;
           setState({ status: "idle" });
-          setSelected(event.target.value);
+          setSelected(projects.find(item => item.id === event.target.value) ?? null);
         }}>
+          {!current && <option value="">Choose a project</option>}
           {projects.map((project) => <option key={project.id} value={project.id}>{projectLabel(project, true)}</option>)}
         </select>
       </label>}
     <div className="heading-actions">
       {current && <button type="button" className="button" disabled={working}
         onClick={(event) => void prepare(current, event.currentTarget)}>Prepare project export</button>}
-      <button type="button" className="button secondary" disabled={working} onClick={(event) => void prepare(null, event.currentTarget)}>Prepare account export</button>
+      <button type="button" className="button secondary" disabled={working || accountBlocked} onClick={(event) => void prepare(null, event.currentTarget)}>Prepare account export</button>
     </div>
     <div role="status">
+      {state.status === "expired" && <p>Project deletion changed this export. Prepare a new ZIP to download your data.</p>}
+      {accountBlocked && <p>Account exports are paused until project deletion is resolved. Check deletion status below.</p>}
       {working && <p>Preparing your archive…</p>}
       {state.status === "ready" && (!state.project || state.project.id === current?.id) && <div className="form-stack">
         <p>{state.project ? projectLabel(state.project) : "This ZIP includes your account records and all stored projects."}</p>
@@ -90,7 +106,8 @@ export function AccountDataExport({ projects }: { projects: Project[] | null }) 
           {state.project ? "Download project ZIP" : "Download account ZIP"}
         </a>
           <button type="button" className="button secondary" onClick={() => {
-            active.current?.abort();
+            active.current?.controller.abort();
+            active.current = null;
             setState({ status: "idle" });
             trigger.current?.focus();
           }}>Clear download link</button>

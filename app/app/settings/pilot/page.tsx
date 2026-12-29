@@ -4,7 +4,8 @@ import { Suspense } from "react";
 import { PilotParticipation, PilotTaskGuide } from "@/components/pilot-participation";
 import { AppHeader } from "@/components/shell";
 import { pilotEnabled, readPilotEnrollment } from "@/lib/pilot";
-import type { PilotEnrollment } from "@/lib/pilot-consent";
+import type { PilotEnrollment, PilotProject } from "@/lib/pilot-consent";
+import { readSourcePages } from "@/lib/repository";
 import { getSession } from "@/lib/supabase";
 
 export const metadata = { title: "TRCA pilot" };
@@ -14,10 +15,13 @@ async function ParticipantTasks({ session, cohort, since }: {
   cohort: PilotEnrollment["cohort"];
   since: string;
 }) {
-  const { data, error } = await session.client.from("research_projects").select("id,title")
-    .eq("owner_id", session.id).eq("lifecycle", "active").gte("created_at", since)
-    .order("updated_at", { ascending: false }).order("id");
-  return <PilotTaskGuide cohort={cohort} projects={error ? null : data} />;
+  // A capped response must not turn several possible projects into a single shortcut.
+  const projects = await readSourcePages<PilotProject>(undefined, row => row.id, (_, from, to) =>
+    session.client.from("research_projects").select("id,title", { count: "exact" })
+      .eq("owner_id", session.id).eq("lifecycle", "active").gte("created_at", since)
+      .order("updated_at", { ascending: false }).order("id").range(from, to)
+  ).catch(() => null);
+  return <PilotTaskGuide cohort={cohort} projects={projects} />;
 }
 
 export default async function PilotSettings() {

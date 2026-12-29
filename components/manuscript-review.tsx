@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { EttaAvatar, Modal } from "@/components/primitives";
 import { requestJson } from "@/lib/api-client";
 import { reviewCategories, reviewClaimLabel, reviewRecheckPath, reviewSeverity, reviewWritingPath, type ReviewDecision, type ReviewFinding,
@@ -80,6 +80,7 @@ const filters = { all: "All severities", blocking: "Blocks verified export", cri
 export function ManuscriptReview({ projectId, projectTitle }: { projectId: string; projectTitle: string }) {
   const path = `/api/projects/${projectId}/review`;
   const filterId = useId();
+  const arrival = useRef<string | null>(null);
   const [report, setReport] = useState<ReviewReport>();
   const [filter, setFilter] = useState<keyof typeof filters>("all");
   const [decisionFilter, setDecisionFilter] = useState("");
@@ -96,12 +97,35 @@ export function ManuscriptReview({ projectId, projectTitle }: { projectId: strin
 
   useEffect(() => {
     const controller = new AbortController();
-    void requestJson<{ report: ReviewReport }>(path, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(18_000)]) })
-      .then((value) => { if (!controller.signal.aborted) setReport(value.report); })
+    void requestJson<{ report: ReviewReport; exportTargets?: Record<string, number> }>(path,
+      { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(18_000)]) })
+      .then(({ report, exportTargets }) => {
+        if (controller.signal.aborted) return;
+        setReport(report);
+        const fragment = window.location.hash.slice(1);
+        if (refresh || !fragment.startsWith("export-finding-")) return;
+        const index = exportTargets?.[fragment];
+        if (index !== undefined && report.findings[index]) {
+          arrival.current = filterId + "-finding-" + index;
+        } else {
+          setNotice("That export finding changed or no longer blocks this revision. Check the current review below.");
+          arrival.current = filterId + "-notice";
+        }
+      })
       .catch((fault: unknown) => { if (!controller.signal.aborted) setError(message(fault)); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [path, refresh]);
+  }, [path, refresh, filterId]);
+
+  useEffect(() => {
+    if (loading || !arrival.current) return;
+    const target = document.getElementById(arrival.current);
+    arrival.current = null;
+    // Don't pull the researcher away if they tabbed elsewhere while the review loaded.
+    if (!target || (document.activeElement instanceof HTMLElement && document.activeElement.tabIndex >= 0)) return;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: "center" });
+  }, [loading]);
 
   const { decisions, findings, sections, categories, visible, blocking, hidden, critical, resolved, pendingCount, correctionList } =
     reviewQueue(report, { filter, decisionFilter, category, section });
@@ -118,7 +142,7 @@ export function ManuscriptReview({ projectId, projectTitle }: { projectId: strin
     </header>
     {loading && <p role="status">Checking the saved manuscript…</p>}
     {error && <p className="notice warning" role="alert">{error}</p>}
-    {notice && <p className="notice" role="status">{notice}</p>}
+    {notice && <p id={filterId + "-notice"} tabIndex={-1} className="notice" role="status">{notice}</p>}
     {report && <>
       <section className="panel detail-panel form-stack" aria-label="Review summary">
         <h2 className="review-summary-heading"><EttaAvatar />Review summary</h2>

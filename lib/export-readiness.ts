@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { ExportWarning, ManuscriptExport } from "./manuscript-export.ts";
 import { reviewCategories, reviewClaimLabel, reviewRecheckTarget, reviewSeverity, type ReviewReport } from "./review-model.ts";
 import { reviewQueue } from "./review-queue.ts";
@@ -50,12 +51,32 @@ export function assessExportReadiness(version: number, report: ReviewReport | nu
   return { eligible: checks.every(({ passed }) => passed), profileVersion: matching?.profileVersion ?? null, checks, findings };
 }
 
+// A fragment is a navigation hint, never a decision key. Bind it to both
+// revisions so a changed report cannot silently redirect to another finding.
+function findingTarget(version: number, profileVersion: number, key: string) {
+  return "export-finding-" + createHash("sha256").update(JSON.stringify([version, profileVersion, key])).digest("hex").slice(0, 32);
+}
+
+function blockingFindings(report: ReviewReport) {
+  return reviewQueue(report, { filter: "blocking", decisionFilter: "", category: "", section: "" }).visible;
+}
+
+export function exportFindingTargets(report: ReviewReport) {
+  const blocking = new Set(blockingFindings(report));
+  const targets: Record<string, number> = {};
+  report.findings.forEach((item, index) => {
+    if (blocking.has(item) && !item.reportedResult && !reviewRecheckTarget(item, report.version)) {
+      targets[findingTarget(report.version, report.profileVersion, item.key)] = index;
+    }
+  });
+  return targets;
+}
+
 // Summarize the same blocking queue as Review. Never copy manuscript text,
 // finding titles, source names, fixes, review notes or finding IDs into the preview.
 export function previewBlockers(version: number, currentVersion: number, report: ReviewReport | null) {
   const current = version === currentVersion;
-  const { visible } = reviewQueue(report?.version === version ? report : undefined,
-    { filter: "blocking", decisionFilter: "", category: "", section: "" });
+  const visible = report?.version === version ? blockingFindings(report) : [];
   const priority = (item: typeof visible[number]) => item.reassessment ? 0 : item.severity === "critical" ? 1 : 2;
   const items = visible.sort((a, b) => priority(a) - priority(b) ||
     (a.location?.paragraph ?? 0) - (b.location?.paragraph ?? 0) ||
@@ -65,6 +86,7 @@ export function previewBlockers(version: number, currentVersion: number, report:
     return {
       category: reviewCategories[item.category], severity: item.severity, paragraph: item.location?.paragraph ?? null,
       reassessment: Boolean(item.reassessment), ...(recheck && { recheck }),
+      ...(current && report && !recheck && !result && { target: findingTarget(version, report.profileVersion, item.key) }),
       ...(item.claim && { claimOrdinal: item.claim.ordinal }),
       ...(result && { reportedResult: { ordinal: result.ordinal, page: result.page } }),
     };

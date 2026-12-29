@@ -8,6 +8,7 @@ import { groupReassessments } from "@/lib/claim-reassessment";
 import { earlierClaimChecks, listClaimAssessments, requiredReassessments } from "@/lib/claim-assessments";
 import { normalizeManuscript } from "@/lib/manuscript-export";
 import { reviewManuscript } from "@/lib/manuscript-review";
+import { readReviewDecisions } from "@/lib/review-decisions";
 import { listCitedSources } from "@/lib/repository";
 import { profileBaseline, readProfileRevision } from "@/lib/research-profiles";
 import type { ReviewDecision, ReviewDecisionInput, ReviewReport } from "@/lib/review-model";
@@ -45,16 +46,11 @@ export async function buildReview(session: Session, project: Project, evidence?:
 
 export async function readReviewReport(session: Session, project: Project, evidence?: ReviewEvidence): Promise<ReviewReport> {
   const report = await buildReview(session, project, evidence);
-  const batches: string[][] = [];
-  const keys = report.findings.map(({ key }) => key);
-  for (let offset = 0; offset < keys.length; offset += 36) batches.push(keys.slice(offset, offset + 36));
-  const decisions = await Promise.all(batches.map(async (batch) => {
-    const { data, error } = await session.client.from("research_review_decisions").select("finding_key,state,note,version,updated_at")
-      .eq("project_id", project.id).eq("owner_id", session.id).eq("draft_version", report.version).in("finding_key", batch);
-    if (error) throw error;
-    return data as ReviewDecision[];
-  }));
-  return { ...report, decisions: decisions.flat() };
+  const decisions = await readReviewDecisions(report.findings.map(({ key }) => key), (keys, from, to) =>
+    session.client.from("research_review_decisions").select("finding_key,state,note,version,updated_at", { count: "exact" })
+      .eq("project_id", project.id).eq("owner_id", session.id).eq("draft_version", report.version)
+      .in("finding_key", keys).order("finding_key").range(from, to));
+  return { ...report, decisions };
 }
 
 export async function saveReviewDecision(session: Session, projectId: string, input: ReviewDecisionInput) {

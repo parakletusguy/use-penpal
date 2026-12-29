@@ -1,7 +1,6 @@
 import Link from "next/link";
 import { AccountDeletionControl } from "@/components/account-deletion";
-import { AccountDataExport } from "@/components/account-data-export";
-import { PrivateFeedback, ProjectDeletion } from "@/components/privacy-requests";
+import { PrivateFeedback, ProjectPrivacy } from "@/components/privacy-requests";
 import { AppHeader } from "@/components/shell";
 import { readDeletionReceipts } from "@/lib/privacy-requests";
 import { accountDeletionEnabled } from "@/lib/account-deletion";
@@ -67,8 +66,7 @@ export default async function PrivacySettings() {
             dataset ID, revision and file checksum to a separate analysis worker. Remove participant identifiers before uploading.</p>
         </details>
       </section>
-      <AccountDataExport key={session.id} projects={projects} />
-      <ProjectDeletion projects={projects} initialReceipts={receipts} />
+      <ProjectPrivacy key={session.id} projects={projects} initialReceipts={receipts} />
       {accountDeletionEnabled() && <AccountDeletionControl key={session.id} ownerId={session.id} />}
       <PrivateFeedback />
     </main>

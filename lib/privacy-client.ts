@@ -10,6 +10,35 @@ const statusError = "Deletion status is temporarily unavailable. Refresh the sta
 type Send = typeof fetch;
 type Target = { id: string; created_at: string };
 
+type Receipt = z.infer<typeof receiptList>["receipts"][number];
+
+export function sameProject(a: Target, b: Target) {
+  return a.id === b.id && a.created_at === b.created_at;
+}
+
+// A request can be accepted before its receipt can be read. Keep that project
+// out of new downloads until status is known, including after a lost response.
+export function privacyScope<T extends Target>(projects: T[] | null, receipts: Receipt[] | null, submitting: Target | null) {
+  const removed = new Set(receipts?.map(item => item.project_id + ":" + item.project_created_at));
+  if (submitting) removed.add(submitting.id + ":" + submitting.created_at);
+  return {
+    available: projects?.filter(item => !removed.has(item.id + ":" + item.created_at)) ?? null,
+    accountBlocked: !!submitting || !!receipts?.some(item => !item.completed_at),
+    accountRevision: receipts?.map(item => item.id).join(",") ?? "unknown",
+  };
+}
+
+export type ActiveExport = { controller: AbortController; project: Target | null; revision: string };
+
+export function expireExport(operation: ActiveExport, current: Target | null | undefined,
+  accountBlocked: boolean, accountRevision: string) {
+  const stale = operation.project
+    ? !current || !sameProject(operation.project, current)
+    : accountBlocked || operation.revision !== accountRevision;
+  if (stale) operation.controller.abort();
+  return stale;
+}
+
 export async function readReceipts(signal?: AbortSignal, send: Send = fetch) {
   try {
     const response = await send(endpoint, { cache: "no-store", signal });

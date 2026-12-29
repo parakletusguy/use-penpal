@@ -1,10 +1,11 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
+import { AccountDataExport } from "@/components/account-data-export";
 import { Modal } from "@/components/primitives";
 import type { DeletionReceipt } from "@/lib/privacy-requests";
 import { folderLabels, projectFolders } from "@/lib/project-management";
-import { readReceipts, requestDeletion, submitAction } from "@/lib/privacy-client";
+import { privacyScope, readReceipts, requestDeletion, sameProject, submitAction } from "@/lib/privacy-client";
 
 const date = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
 
@@ -15,12 +16,13 @@ function projectIdentity(project: Project, picker = false) {
   return (folder ? folderLabels[folder] : "Unknown folder") + (picker ? " · ID …" : " · ID ending in ") + project.id.slice(-8);
 }
 
-export function ProjectDeletion({ projects, initialReceipts }: {
+export function ProjectPrivacy({ projects, initialReceipts }: {
   projects: Project[] | null;
   initialReceipts: DeletionReceipt[] | null;
 }) {
   const [receipts, setReceipts] = useState(initialReceipts);
-  const [selected, setSelected] = useState("");
+  const [selected, setSelected] = useState<Project | null>(null);
+  const [submitting, setSubmitting] = useState<Project | null>(null);
   const [confirmation, setConfirmation] = useState<{ project: Project; operationId: string } | null>(null);
   const [phrase, setPhrase] = useState("");
   const [busy, setBusy] = useState(false);
@@ -47,18 +49,21 @@ export function ProjectDeletion({ projects, initialReceipts }: {
     };
   }, [pending, busy]);
 
-  const requested = new Set(receipts?.map((receipt) => receipt.project_id + receipt.project_created_at));
-  const available = projects?.filter((project) => !requested.has(project.id + project.created_at)) ?? [];
-  const current = available.find((project) => project.id === selected);
+  const scope = privacyScope(projects, receipts, submitting);
+  const available = scope.available ?? [];
+  const current = selected && available.find(project => sameProject(project, selected));
+  const canConfirm = confirmation && (submitting || current && sameProject(confirmation.project, current));
 
   async function queue() {
-    if (busy || !confirmation || phrase !== "DELETE") return;
+    if (busy || !canConfirm || !confirmation || phrase !== "DELETE") return;
+    setSubmitting(confirmation.project);
     setBusy(true);
     setError("");
     try {
       const next = await requestDeletion(confirmation.project, confirmation.operationId);
       setConfirmation(null);
-      setSelected("");
+      setSelected(null);
+      if (next) setSubmitting(null);
       setNotice("Deletion request saved.");
       setReceipts(next);
     } catch (error) {
@@ -72,15 +77,18 @@ export function ProjectDeletion({ projects, initialReceipts }: {
     try {
       if (requestId) await submitAction({ action: "retry-deletion", requestId });
       setReceipts(await readReceipts());
+      setSubmitting(null);
     } catch (error) {
       setError(error instanceof Error ? error.message : "Deletion status is temporarily unavailable.");
     } finally { setBusy(false); }
   }
 
-  return <section className="panel detail-panel form-stack" aria-labelledby="project-deletion-title">
+  return <>
+  <AccountDataExport projects={scope.available} accountBlocked={scope.accountBlocked} accountRevision={scope.accountRevision} />
+  <section className="panel detail-panel form-stack" aria-labelledby="project-deletion-title">
     <div><h2 id="project-deletion-title">Delete a project</h2>
       <p>Download anything you want to keep before requesting permanent deletion.</p></div>
-    {available.length > 0 && receipts && <form className="form-stack" onSubmit={(event) => {
+    {available.length > 0 && receipts && !submitting && <form className="form-stack" onSubmit={(event) => {
       event.preventDefault();
       if (busy || !current) return;
       setNotice("");
@@ -89,7 +97,7 @@ export function ProjectDeletion({ projects, initialReceipts }: {
       setConfirmation({ project: current, operationId: crypto.randomUUID() });
     }}>
       <div className="field form-stack"><label htmlFor={pickerId}>Project to delete</label>
-        <select id={pickerId} value={current?.id ?? ""} required disabled={busy} onChange={(event) => setSelected(event.target.value)}>
+        <select id={pickerId} value={current?.id ?? ""} required disabled={busy} onChange={(event) => setSelected(available.find(item => item.id === event.target.value) ?? null)}>
           <option value="">Choose a project</option>
           {available.map((project) => <option key={project.id} value={project.id}>{projectIdentity(project, true)} · {project.title}</option>)}
         </select></div>
@@ -109,11 +117,11 @@ export function ProjectDeletion({ projects, initialReceipts }: {
       </ul>
       <p>Backup copies may remain until the backups expire. Projects you duplicated are separate copies.</p>
     </div>}
-    {(receipts === null || pending || error || receipts.some(item => item.last_failed_at && !item.completed_at)) && <div><button className="button secondary" type="button" disabled={busy}
+    {(receipts === null || submitting || pending || error || receipts.some(item => item.last_failed_at && !item.completed_at)) && <div><button className="button secondary" type="button" disabled={busy}
       onClick={() => void review()}>Refresh deletion status</button></div>}
     <div role="status">{notice && <p>{notice}</p>}</div>
     {error && !confirmation && <p className="notice warning" role="alert">{error}</p>}
-    {confirmation && <Modal title={`Delete ${confirmation.project.title}?`} onClose={() => setConfirmation(null)} dismissible={!busy}>
+    {confirmation && canConfirm && <Modal title={`Delete ${confirmation.project.title}?`} onClose={() => setConfirmation(null)} dismissible={!busy}>
       <form className="form-stack" onSubmit={(event) => { event.preventDefault(); void queue(); }}>
         <p><strong>{projectIdentity(confirmation.project)}</strong></p>
         <p>This permanently removes the project’s drafts, revisions, sources, notes, datasets and saved files from active PenPal data.</p>
@@ -129,7 +137,8 @@ export function ProjectDeletion({ projects, initialReceipts }: {
         </div>
       </form>
     </Modal>}
-  </section>;
+  </section>
+  </>;
 }
 
 export function PrivateFeedback() {
