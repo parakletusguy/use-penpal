@@ -22,7 +22,7 @@ create index research_claim_reassessments_project_source_idx
 alter table public.research_claim_reassessments enable row level security;
 revoke all on public.research_claim_reassessments from public, anon, authenticated, service_role;
 grant select on public.research_claim_reassessments to authenticated;
-grant select, insert on public.research_claim_reassessments to service_role;
+grant select on public.research_claim_reassessments to service_role;
 create policy "Read own claim reassessments" on public.research_claim_reassessments for select to authenticated
   using ((select auth.uid()) = owner_id and coalesce((select (auth.jwt()->>'is_anonymous')::boolean), false) = false);
 
@@ -44,8 +44,14 @@ revoke insert (reassesses), update (reassesses) on public.research_claim_assessm
 revoke update (reassesses) on public.research_claim_assessments from service_role;
 
 create function penpal_internal.remember_removed_claim_check()
-returns trigger language plpgsql security invoker set search_path = pg_catalog as $$
+-- An Auth account cascade runs as the restricted Auth administrator. Only this
+-- private trigger may record a removal. It never grants access to its caller.
+returns trigger language plpgsql security definer set search_path = pg_catalog as $$
 begin
+  if tg_relid <> 'public.research_claim_assessments'::regclass
+      or tg_op <> 'DELETE' or tg_when <> 'AFTER' or tg_level <> 'ROW' then
+    raise exception 'Unexpected reassessment trigger context';
+  end if;
   -- A whole source, project or account deletion also cascades through this
   -- table. In that case the parent is gone and no marker should be recreated.
   insert into public.research_claim_reassessments
@@ -59,7 +65,6 @@ end;
 $$;
 
 revoke all on function penpal_internal.remember_removed_claim_check() from public, anon, authenticated, service_role;
-grant execute on function penpal_internal.remember_removed_claim_check() to service_role;
 create trigger research_claim_reassess_after_delete
   after delete on public.research_claim_assessments
   for each row when (old.text_id is not null)

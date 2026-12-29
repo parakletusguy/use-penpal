@@ -204,7 +204,7 @@ async function reviewDatabase(t: TestContext) {
   return db;
 }
 
-test("removing a passage keeps only an owner-scoped reassessment marker and preserves unrelated evidence", async (t) => {
+async function reviewWithRemovedEvidence(t: TestContext) {
   const db = await reviewDatabase(t);
   const owner = id(21), other = id(22), project = id(23), source = id(24);
   const removed = id(25), retained = id(26);
@@ -232,6 +232,11 @@ test("removing a passage keeps only an owner-scoped reassessment marker and pres
     "select public.delete_research_source_text($1,$2,$3,$4) as removed", [who, project, source, removed])).rows[0].removed;
   assert.equal(await remove(other), false);
   assert.equal(await remove(owner), true);
+  return { db, owner, other, project, source, retained, claim, remove };
+}
+
+test("removing a passage keeps only an owner-scoped reassessment marker and preserves unrelated evidence", async (t) => {
+  const { db, owner, other, project, source, retained, claim, remove } = await reviewWithRemovedEvidence(t);
   assert.equal(await remove(owner), true, "A retried removal cannot create a second marker");
   for (const scope of [project, null]) {
     const snapshot = await db.query<{ pending: Record<string, unknown>[] }>(
@@ -264,6 +269,35 @@ test("removing a passage keeps only an owner-scoped reassessment marker and pres
   await db.exec("reset role");
   // Removing the parent must also cascade through the other still-linked assessment.
   await db.query("delete from public.research_projects where id=$1", [project]);
+  assert.deepEqual((await db.query(markers)).rows, []);
+});
+
+test("account deletion cleans pending reassessments and live checks without granting Auth access to research data", async (t) => {
+  const { db, owner, other, retained } = await reviewWithRemovedEvidence(t);
+  const markers = "select source_id from public.research_claim_reassessments";
+  const checks = "select text_id from public.research_claim_assessments";
+  assert.equal((await db.query(markers)).rows.length, 1);
+  assert.deepEqual((await db.query(checks)).rows, [{ text_id: retained }]);
+  await db.exec("reset role");
+  const rights = await db.query(`select
+    has_table_privilege('service_role', 'public.research_claim_reassessments', 'INSERT') as can_insert,
+    has_function_privilege('service_role', 'penpal_internal.remember_removed_claim_check()', 'EXECUTE') as can_execute`);
+  assert.deepEqual(rights.rows, [{ can_insert: false, can_execute: false }]);
+  await db.exec(`create role fixture_auth_admin;
+    grant usage on schema auth to fixture_auth_admin;
+    grant select (id) on auth.users to fixture_auth_admin;
+    grant delete on auth.users to fixture_auth_admin;
+    set role fixture_auth_admin;`);
+  await assert.rejects(db.query(markers), { code: "42501" });
+  await assert.rejects(db.query(checks), { code: "42501" });
+  await assert.rejects(db.query("select id from public.research_sources"), { code: "42501" });
+  await assert.rejects(db.query("insert into public.research_claim_reassessments default values"), { code: "42501" });
+  await db.query("delete from auth.users where id=$1", [owner]);
+  await db.exec("reset role");
+  assert.deepEqual((await db.query("select id from auth.users")).rows, [{ id: other }]);
+  assert.deepEqual((await db.query("select id from public.research_projects")).rows, []);
+  assert.deepEqual((await db.query("select id from public.research_source_texts")).rows, []);
+  assert.deepEqual((await db.query(checks)).rows, []);
   assert.deepEqual((await db.query(markers)).rows, []);
 });
 
