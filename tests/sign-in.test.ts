@@ -8,6 +8,18 @@ test("outside the pilot registration follows the configured mode and defaults to
   assert.equal(registrationMode("existing-only", false), "existing-only");
 });
 
+test("only a recognized study deployment defaults to returning accounts outside a pilot", () => {
+  const study = "penpal-academic-benchmark-82zu1toh7-example-team.vercel.app";
+  assert.equal(registrationMode(undefined, false, study), "existing-only");
+  assert.equal(registrationMode("existing-only", false, study), "existing-only");
+  assert.equal(registrationMode("open", false, study), "open");
+  assert.equal(registrationMode("open", true, study), "existing-only");
+  assert.equal(registrationMode("", false, study), "invalid");
+  for (const host of ["usepenpal.com", "use-penpal-82zu1toh7-example-team.vercel.app", study + ".invalid"]) {
+    assert.equal(registrationMode(undefined, false, host), "open");
+  }
+});
+
 test("an active pilot limits sign-in to existing accounts even with open or omitted registration", () => {
   for (const mode of [undefined, "open", "existing-only"]) {
     assert.equal(registrationMode(mode, true), "existing-only");

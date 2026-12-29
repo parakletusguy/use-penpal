@@ -4,10 +4,11 @@ import { useEttaUsage } from "@/components/etta-usage";
 import { CompareClaim } from "@/components/compare-claim";
 
 import Link from "next/link";
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type Ref } from "react";
+import { findRecheck } from "@/lib/review-model";
 import type { RunListener } from "@/lib/etta-receipt";
 import { requestJson } from "@/lib/api-client";
-import { claimAccessLabels, claimConsent, metadataOnlyConsent, claimLabels, claimStatuses, indexClaimParagraphs, locateClaim, markFootnotes,
+import { claimAccessLabels, claimConsent, metadataOnlyConsent, claimLabels, claimStatuses, indexClaimParagraphs, locateClaim, markFootnotes, validClaimText,
   type ClaimAssessment, type ClaimSpan, type ClaimStatus, type PendingReassessment } from "@/lib/claims";
 import { passagePath, sourcePath, type Draft, type EvidenceResult } from "@/lib/workflow";
 import { Modal } from "@/components/primitives";
@@ -145,18 +146,22 @@ function AssessmentDetails({ path, projectId, assessment, title, currentVersion,
   </article>;
 }
 
-function ReassessmentCard({ entry, index, currentVersion, citation, projectId, onJump, onStart }: {
+function ReassessmentCard({ entry, index, currentVersion, citation, projectId, onJump, onStart, linkedHeading }: {
+  linkedHeading?: Ref<HTMLHeadingElement>;
   entry: PendingReassessment; index: ClaimIndex | null; currentVersion: number | null; citation?: Citation;
   projectId: string; onJump: JumpToClaim; onStart?: (entry: PendingReassessment, span: ClaimSpan) => void;
 }) {
   const span = { paragraph: entry.paragraph_no, from: entry.span_start, to: entry.span_end };
+  const checkable = validClaimText(entry.claim);
   const paragraph = index?.[span.paragraph];
   const matches = entry.draft_version === currentVersion && paragraph?.sources.has(entry.source_id)
     && span.from >= 0 && span.to <= paragraph.text.length && paragraph.text.slice(span.from, span.to).trim() === entry.claim;
   const context = (from: number, to: number) => paragraph
     ? markFootnotes(paragraph.text.slice(from, to), paragraph.footnoteOffsets, from).replaceAll("\uFFFC", " [citation] ") : "";
   return <article className="panel detail-panel claim-assessment">
-    <h4>{citation?.title ?? "Saved source"}</h4>
+    <h4 ref={linkedHeading} tabIndex={linkedHeading ? -1 : undefined}>
+      {linkedHeading && <>From manuscript review · Paragraph {span.paragraph + 1}<br /></>}{citation?.title ?? "Saved source"}
+    </h4>
     <p>Revision {entry.draft_version + 1} · Paragraph {span.paragraph + 1}</p>
     <blockquote className="supplied-text-body">{matches && paragraph
       ? <>{span.from > 48 && "…"}{context(Math.max(0, span.from - 48), span.from)}
@@ -166,9 +171,11 @@ function ReassessmentCard({ entry, index, currentVersion, citation, projectId, o
     {!matches && <p className="notice warning">{currentVersion === null
       ? "Save your edits and reopen Saved claim checks."
       : "The saved wording or citation changed. Reload the draft before checking this claim."}</p>}
+    {matches && !checkable && <p className="notice warning">The spacing changed the length of this claim.
+      Edit the passage to keep it between 8 and 600 characters, save it and reopen the claim checks.</p>}
     {matches && !citation && <p className="notice warning">Check the cited source in your library before trying again.</p>}
     <div className="citation-audit-actions">
-      {matches && citation && <button type="button" className="button secondary" disabled={!onStart}
+      {matches && citation && checkable && <button type="button" className="button secondary" disabled={!onStart}
         onClick={() => onStart?.(entry, span)}>Recheck this wording<span className="sr-only"> in paragraph {span.paragraph + 1} with {citation.title}</span></button>}
       {matches && <button type="button" className="text-button inline-link" onClick={() => onJump(span)}>
         Select wording in paragraph {span.paragraph + 1}</button>}
@@ -177,7 +184,8 @@ function ReassessmentCard({ entry, index, currentVersion, citation, projectId, o
   </article>;
 }
 
-export function ClaimCheck({ projectId, selected: initialSelection, citations, sources, abstractSourceIds, claimsAvailable, currentVersion, draft, onJump, onClose }: {
+export function ClaimCheck({ projectId, selected: initialSelection, citations, sources, abstractSourceIds, claimsAvailable, currentVersion, draft, target, onJump, onClose }: {
+  target?: string;
   projectId: string; selected: SelectedClaim | null; citations: Citation[]; currentVersion: number | null; onClose: () => void;
   draft?: Draft; onJump: JumpToClaim;
   abstractSourceIds: string[]; claimsAvailable: boolean;
@@ -187,6 +195,7 @@ export function ClaimCheck({ projectId, selected: initialSelection, citations, s
   const index = useMemo(() => draft ? indexClaimParagraphs(draft) : null, [draft]);
   const sourceInput = useId();
   const dialogTitle = useRef<HTMLSpanElement>(null);
+  const linkedHeading = useRef<HTMLHeadingElement>(null);
   const selectedEvidence = useRef<HTMLDivElement | null>(null);
   const searchInput = useRef<HTMLInputElement | null>(null);
   const [usage, recordUsage] = useEttaUsage();
@@ -203,6 +212,7 @@ export function ClaimCheck({ projectId, selected: initialSelection, citations, s
   const [latest, setLatest] = useState<ClaimAssessment | null>(null);
   const [reassessments, setReassessments] = useState<PendingReassessment[]>([]);
   const [loading, setLoading] = useState(!initialSelection);
+  const [requested, setRequested] = useState(target);
   const [loadError, setLoadError] = useState("");
   const [pending, setPending] = useState<"find" | "assess" | null>(null);
   const [error, setError] = useState("");
@@ -225,6 +235,12 @@ export function ClaimCheck({ projectId, selected: initialSelection, citations, s
     return () => controller.abort();
   }, [initialSelection, path, attempt]);
 
+  const showTarget = requested && !loading && !loadError && !selected;
+  const linked = showTarget ? findRecheck(requested, currentVersion, reassessments) : undefined;
+  useEffect(() => {
+    if (showTarget) linkedHeading.current?.focus();
+  }, [showTarget, linked]);
+
   function refreshChecks() {
     setLoading(true);
     setLoadError("");
@@ -239,6 +255,7 @@ export function ClaimCheck({ projectId, selected: initialSelection, citations, s
       if (block.type === "sectionHeading") sectionId = block.attrs.id;
       else if (block.type === "paragraph" && paragraph++ === span.paragraph) break;
     }
+    setRequested(undefined);
     setSourceId(entry.source_id);
     setRecheck({ text: entry.claim, span, sectionId, sourceIds: [entry.source_id], version: currentVersion });
     setLatest(null);
@@ -395,11 +412,16 @@ export function ClaimCheck({ projectId, selected: initialSelection, citations, s
       <p role="alert">{loadError} Reassessment status could not be confirmed.</p>
       <button type="button" className="text-button inline-link" onClick={refreshChecks}>Retry loading checks</button>
     </div>}
+    {showTarget && !linked && <div className="notice warning">
+      <h3 ref={linkedHeading} tabIndex={-1}>This review link is out of date</h3>
+      <p>{currentVersion === null ? "Save your draft and refresh manuscript review." :
+        "The draft or its required checks have changed. Refresh manuscript review to see what remains."}</p>
+    </div>}
     {!selected && reassessments.length > 0 && <section aria-label="Required reassessments">
       <h3>Reassessment required</h3>
       <p>The evidence used for these claims was removed. Check each affected passage against new evidence
         or revise the manuscript before verified export.</p>
-      {reassessments.map(item => <ReassessmentCard
+      {reassessments.map(item => <ReassessmentCard linkedHeading={item === linked ? linkedHeading : undefined}
         key={[item.id, item.paragraph_no, item.span_start, item.span_end].join(":")} entry={item}
         index={index} currentVersion={currentVersion} projectId={projectId} onJump={onJump}
         citation={citations.find(source => source.id === item.source_id)}

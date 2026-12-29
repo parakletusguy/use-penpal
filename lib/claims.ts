@@ -99,6 +99,38 @@ export function locateClaim(paragraphs: ReturnType<typeof indexClaimParagraphs>,
   return span ? { span, count, cited: paragraphs[span.paragraph].sources.has(source_id) } : null;
 }
 
+// Reflow can replace a normal space with a hard break or a run of spaces.
+// Keep a mapping back to the original UTF-16 offsets used by the editor.
+function compactSpacing(text: string) {
+  if (!/\s{2}|[^\S ]/u.test(text)) return { text, offsets: null };
+  const offsets: number[] = [];
+  // Step through code units so a surrogate pair still occupies two positions.
+  let compact = "";
+  for (let i = 0; i < text.length; i++) {
+    offsets.push(i);
+    if (/\s/.test(text[i])) {
+      compact += " ";
+      while (i + 1 < text.length && /\s/.test(text[i + 1])) i++;
+    } else compact += text[i];
+  }
+  offsets.push(text.length);
+  return { text: compact, offsets };
+}
+
+type SelectionContext = { paragraph: string; from: number; to: number };
+
+// Only allow a partial word when the original selection cut that same word.
+// For example, "attendanc" selected inside "attendance" must not silently
+// disappear when the researcher saves an unrelated edit in another section.
+function wordFragments(words: Intl.Segmenter, context: SelectionContext) {
+  const { paragraph, from, to } = context;
+  const segments = words.segment(paragraph);
+  const first = segments.containing(from);
+  const last = segments.containing(to - 1);
+  return { left: first ? paragraph.slice(first.index, from) : "",
+    right: last ? paragraph.slice(to, last.index + last.segment.length) : "" };
+}
+
 // Review only. Unlike editor navigation, an earlier warning must match whole
 // words in a paragraph citing the same source. Segment each matching paragraph
 // once so scripts without spaces and UTF-16 offsets both work.
@@ -106,13 +138,20 @@ export function citedClaimLocator(draft: Draft) {
   const paragraphs = indexClaimParagraphs(draft);
   const words = new Intl.Segmenter("und", { granularity: "word" });
   const boundaries = new Map<number, Set<number>>();
-  return ({ claim, source_id }: Pick<ClaimAssessment, "claim" | "source_id">, onMatch?: (span: ClaimSpan) => void) => {
+  const compacted = new Map<number, ReturnType<typeof compactSpacing>>();
+  return ({ claim, source_id }: Pick<ClaimAssessment, "claim" | "source_id">,
+    onMatch?: (span: ClaimSpan) => void, original?: SelectionContext) => {
     if (!claim || claim.includes("\uFFFC")) return null;
     let span: ClaimSpan | undefined;
     let count = 0;
+    const needle = original ? claim.replace(/\s+/g, " ") : claim;
+    const { left, right } = original ? wordFragments(words, original) : { left: "", right: "" };
     for (const [paragraph, { text, sources }] of paragraphs.entries()) {
       if (!sources.has(source_id)) continue;
-      const first = text.indexOf(claim);
+      if (original && !compacted.has(paragraph)) compacted.set(paragraph, compactSpacing(text));
+      const mapped = original ? compacted.get(paragraph) : undefined;
+      const search = mapped?.text ?? text;
+      const first = search.indexOf(needle);
       if (first === -1) continue;
       let edges = boundaries.get(paragraph);
       if (!edges) {
@@ -120,9 +159,11 @@ export function citedClaimLocator(draft: Draft) {
         for (const { index } of words.segment(text)) edges.add(index);
         boundaries.set(paragraph, edges);
       }
-      for (let from = first; from >= 0; from = text.indexOf(claim, from + 1)) {
-        const to = from + claim.length;
-        if (!edges.has(from) || !edges.has(to)) continue;
+      for (let index = first; index >= 0; index = search.indexOf(needle, index + 1)) {
+        const from = mapped?.offsets?.[index] ?? index;
+        const to = mapped?.offsets?.[index + needle.length] ?? index + needle.length;
+        if (!edges.has(from) && !(left && edges.has(from - left.length) && text.endsWith(left, from))) continue;
+        if (!edges.has(to) && !(right && edges.has(to + right.length) && text.startsWith(right, to))) continue;
         span ??= { paragraph, from, to };
         onMatch?.({ paragraph, from, to });
         count++;
@@ -132,12 +173,22 @@ export function citedClaimLocator(draft: Draft) {
   };
 }
 
-export function readClaimSpan(draft: Draft, location: ClaimSpan) {
+export function validClaimText(text: string) {
+  return text.length <= 600 && Array.from(text).length >= 8 && text.isWellFormed() && !/[\u0000\uFFFC]/.test(text);
+}
+
+export function readClaimSelection(draft: Draft, location: ClaimSpan) {
   const nodes = draftParagraphs(draft)[location.paragraph]?.content;
   if (!nodes) return null;
   const { text: paragraph, sources } = claimParagraph(nodes);
   if (location.from >= location.to || location.to > paragraph.length) return null;
   const text = paragraph.slice(location.from, location.to).trim();
-  if (Array.from(text).length < 8 || text.length > 600 || !text.isWellFormed() || /[\u0000\uFFFC]/.test(text)) return null;
-  return { text, sources: [...sources] };
+  if (!validClaimText(text)) return null;
+  const from = paragraph.indexOf(text, location.from);
+  return { text, sources: [...sources], context: { paragraph, from, to: from + text.length } };
+}
+
+export function readClaimSpan(draft: Draft, location: ClaimSpan) {
+  const selection = readClaimSelection(draft, location);
+  return selection && { text: selection.text, sources: selection.sources };
 }

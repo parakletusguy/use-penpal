@@ -45,7 +45,7 @@ export async function signIn(state: SignInState, form: FormData): Promise<SignIn
     redirect(signInPath(form.get("destination")));
   }
 
-  const mode = registrationMode(process.env.PENPAL_REGISTRATION_MODE, pilotEnabled());
+  const mode = registrationMode(process.env.PENPAL_REGISTRATION_MODE, pilotEnabled(), process.env.VERCEL_URL);
   if (mode === "invalid") {
     const message = "New codes are temporarily unavailable. You can still use a code you already have.";
     return state?.step === "code" ? { ...codeStep, message } : { step: "email", message };

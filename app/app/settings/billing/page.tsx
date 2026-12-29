@@ -4,7 +4,7 @@ import { formatBillingAmount, formatBillingDate, readAccountBilling } from "@/li
 import { requireSession } from "@/lib/supabase";
 import { providerDatabaseReady } from "@/lib/provider-readiness";
 import { checkoutOffer, latestPaidTrial, pendingCheckout } from "@/lib/paystack-trials";
-import { testSettings } from "@/lib/paystack";
+import { approvedCheckout, testSettings } from "@/lib/paystack";
 import { readPilotEnrollment } from "@/lib/pilot";
 
 export const metadata = { title: "Billing" };
@@ -22,7 +22,8 @@ export default async function BillingSettings({ searchParams }: {
   const sameAttempt = trial && trial.reference === "pp-" + sandbox?.checkoutId?.replaceAll("-", "");
   const pending = eligible && trial !== undefined
     ? await pendingCheckout(sandbox, session.id, trial?.id).catch(() => undefined) : false;
-  const offer = eligible && pending === false && billing !== undefined && trial !== undefined && (!trial || !sameAttempt);
+  const candidate = eligible && pending === false && billing !== undefined && trial !== undefined && !sameAttempt;
+  const offer = candidate && approvedCheckout(sandbox, trial);
   const checkoutReady = offer && !billing?.accessUntil && await providerDatabaseReady("checkout");
   const checkRenewal = (await searchParams).renewal === "check";
   return <>
@@ -59,6 +60,7 @@ export default async function BillingSettings({ searchParams }: {
           </form>
           <p>If you closed checkout or the status stays pending, <Link href="/app/settings/privacy#private-feedback-title" prefetch={false}>report a pending test checkout</Link>. Include the approximate time and time zone. Leave out card details, codes and checkout links.</p>
         </div>}
+        {candidate && !offer && <p role="status">{trial ? "Test plan changes are paused." : "This test rate is unavailable."}</p>}
         {offer && <>
           <p>{trial ? "Next available test plan" : "Monthly test plan"} · {formatBillingAmount(sandbox.amount, "NGN")} per month for Researcher access.</p>
           {billing?.accessUntil ? <p>Switch after renewal has stopped and the current period has ended.</p> :
@@ -70,7 +72,7 @@ export default async function BillingSettings({ searchParams }: {
               <button className="button primary" type="submit" aria-describedby="test-payment-data">{trial ? "Check eligibility and switch test plan" : "Open test checkout"}</button>
             </form>}
         </>}
-        {pending === false && <p>Return here after checkout. Refresh to see the latest payment confirmation.</p>}
+        {checkoutReady && <p>Return here after checkout. Refresh to see the latest payment confirmation.</p>}
       </section>}
       {billing ? <>
         <section className="panel detail-panel form-stack" aria-labelledby="billing-access">

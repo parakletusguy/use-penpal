@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import test from "node:test";
 import { startEmailCodeSite } from "./support/email-code-site.mjs";
 
-const amount = 120000, merchant = 34567, plan = "PLN_fixture";
+const amount = 100000, merchant = 34567, plan = "PLN_fixture";
 const secret = "sk_test_" + randomUUID(), signing = "whsec_" + randomUUID();
 const owner = "owner@example.test", other = "other@example.test";
 const checkout = "https://checkout.paystack.com/offline-test";
@@ -215,6 +215,15 @@ test("test checkout binds a synthetic owner before redirect and accepts only sig
     await billingPage(approved, false);
     await attempt(404);
     process.env.PENPAL_PAYSTACK_TEST_CHECKOUT = randomUUID();
+    // Even a matching plan and rate from the provider cannot become an unapproved first offer.
+    process.env.PENPAL_PAYSTACK_TEST_PLAN = secondPlan;
+    process.env.PENPAL_PAYSTACK_TEST_AMOUNT_KOBO = String(secondAmount);
+    await billingPage(approved, false);
+    await attempt(404, approved, { origin }, "offer=unapproved");
+    assert.deepEqual(calls, []);
+    assert.deepEqual(subscriptions, []);
+    process.env.PENPAL_PAYSTACK_TEST_PLAN = plan;
+    process.env.PENPAL_PAYSTACK_TEST_AMOUNT_KOBO = String(amount);
     await billingPage(approved, true);
     await billingPage(outsider, false);
     await attempt(403, approved, { origin: "https://different.example.test" });

@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import test from "node:test";
 import { billingProviderKey, ingestBillingDelivery } from "../lib/billing-delivery.ts";
-import { bindingKey, paystackApi, startCheckout, testSettings, type PaystackRequest } from "../lib/paystack.ts";
+import { approvedCheckout, bindingKey, paystackApi, startCheckout, testSettings, type PaystackRequest } from "../lib/paystack.ts";
 import { paystackAdapter } from "../lib/paystack-events.ts";
 
 const env = {
   APP_URL: "http://localhost:3012", NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:54321",
   PENPAL_PAYSTACK_TEST_OWNER_ID: "b7d3d4e5-24c6-4232-a28b-b4a0657f02fa",
   PENPAL_PAYSTACK_TEST_CHECKOUT: "746bc61d-3e97-4464-a838-1ad67221622a", PENPAL_PAYSTACK_TEST_PLAN: "PLN_mock",
-  PENPAL_PAYSTACK_TEST_INTEGRATION_ID: "931", PENPAL_PAYSTACK_TEST_AMOUNT_KOBO: "20000",
+  PENPAL_PAYSTACK_TEST_INTEGRATION_ID: "931", PENPAL_PAYSTACK_TEST_AMOUNT_KOBO: "100000",
   PENPAL_PAYSTACK_TEST_SECRET: "sk_test_" + "x".repeat(36),
   PENPAL_PAYSTACK_TEST_WEBHOOK_SECRET: "whsec_" + "y".repeat(36),
 };
@@ -53,15 +53,38 @@ test("only an isolated test account can start a configured monthly checkout", as
       ref = (body as { reference: string }).reference;
       assert.equal(ref, "pp-746bc61d3e974464a8381ad67221622a");
       assert.deepEqual(body, { email: ref + "@example.test", reference: ref, channels: ["card"], currency: "NGN",
-        amount: "20000", plan: "PLN_mock", callback_url: s.origin + "/app/settings/billing" });
+        amount: "100000", plan: "PLN_mock", callback_url: s.origin + "/app/settings/billing" });
       return response({ reference: ref, authorization_url: url });
     }, async row => {
       assert.deepEqual(row, { provider: billingProviderKey(s), owner_id: s.owner, external_key: bindingKey(s, ref),
-        currency: "NGN", amount_minor: 20000 });
+        currency: "NGN", amount_minor: 100000 });
       bound = true;
     });
     assert.equal(bound, url.endsWith("/right"));
     assert.equal(result, bound ? url : null);
+  }
+});
+
+test("benchmark checkout accepts only the approved initial rate and keeps subscription management separate", async () => {
+  const benchmark = { ...env, APP_URL: "https://penpal-academic-benchmark-fixture.vercel.app",
+    NEXT_PUBLIC_SUPABASE_URL: "https://rftwytllryzfxpjihhmh.supabase.co" };
+  const first = testSettings(benchmark)!;
+  const previous = { plan: "PLN_earlier" };
+  const never = async () => assert.fail("A paused checkout may not contact Paystack or bind a subscription");
+  assert.equal(approvedCheckout(first, null), true);
+  assert.equal(await startCheckout(first, first.owner, never, never, previous), null);
+  assert.equal(testSettings({ ...benchmark, APP_URL: env.APP_URL }), null);
+  assert.equal(testSettings({ ...env, APP_URL: benchmark.APP_URL }), null);
+  for (const amount of ["99999", "100001", "120000"]) {
+    const mispriced = testSettings({ ...benchmark, PENPAL_PAYSTACK_TEST_AMOUNT_KOBO: amount });
+    assert.ok(mispriced, "Refunds and cancellation still need the test settings");
+    assert.equal(mispriced.canStart, false);
+    assert.equal(await startCheckout(mispriced, first.owner, never, never), null);
+    assert.equal(await startCheckout(mispriced, first.owner, never, never, previous), null);
+    const fixture = testSettings({ ...env, PENPAL_PAYSTACK_TEST_AMOUNT_KOBO: amount })!;
+    assert.equal(await startCheckout(fixture, fixture.owner, never, never), null);
+    assert.equal(approvedCheckout(fixture, { plan: fixture.plan }), false);
+    assert.equal(approvedCheckout(fixture, previous), true);
   }
 });
 
@@ -104,7 +127,7 @@ test("signed charges, invoices, cancellations and refunds reconcile to the same 
     if (path === "/transaction/verify/" + reference) return response(charge);
     if (path === "/transaction/verify/tx-2") return response(renewal);
     if (path === "/subscription/SUB_trial") return response(subscription);
-    if (path.startsWith("/refund?transaction=64&")) return response([5000, 15000].map((amount, i) => ({
+    if (path.startsWith("/refund?transaction=64&")) return response([5000, 95000].map((amount, i) => ({
       domain: "test", status: "processed", integration: 931, currency: "NGN", amount,
       transaction: 64, id: 91 + i, refunded_at: "2026-03-05T03:00:00Z" })));
     return assert.fail();
@@ -120,11 +143,11 @@ test("signed charges, invoices, cancellations and refunds reconcile to the same 
   assert.equal(await deliver("subscription.not_renew", subscription,
     async () => response({ ...subscription, status: "non-renewing" }), record), "recorded");
   assert.equal(log[3].p_cancel_at, subscription.next_payment_date);
-  const refund = { integration: 931, domain: "test", transaction_reference: "tx-2", amount: "15000",
+  const refund = { integration: 931, domain: "test", transaction_reference: "tx-2", amount: "95000",
     currency: "NGN", status: "processed" };
   assert.equal(await deliver("refund.processed", refund, api, record), "recorded");
   assert.equal(await deliver("refund.processed", { ...refund, amount: "5000" }, api, record), "duplicate");
-  assert.equal(log[4].p_amount_minor, 20000);
+  assert.equal(log[4].p_amount_minor, 100000);
   assert.equal(log[4].p_payment_key, "64");
   assert.deepEqual(log.map(x => x.p_kind), ["paid", "failed", "paid", "cancel", "refund"]);
 });

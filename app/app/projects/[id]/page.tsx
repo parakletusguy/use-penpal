@@ -8,6 +8,7 @@ import { enabledModelTask } from "@/lib/account-usage";
 import { Writing } from "@/components/writing";
 import { SavedSections } from "@/components/saved-sections";
 import { readRevision } from "@/lib/revisions";
+import { requestedRecheck } from "@/lib/review-model";
 import { ResearchProfileForm } from "@/components/research-profile";
 import { ProjectNotes } from "@/components/project-notes";
 import { ProjectSearchPanel } from "@/components/project-search-panel";
@@ -37,7 +38,7 @@ type Props = {
   searchParams: Promise<{
     view?: string; source?: string; text?: string; passage?: string; section?: string; review?: string;
     dataset?: string; run?: string; resultPage?: string;
-    note?: string; notePage?: string; new?: string; paragraph?: string; reviewVersion?: string; tab?: string;
+    note?: string; notePage?: string; new?: string; paragraph?: string; reviewVersion?: string; recheck?: string; tab?: string;
   }>;
 };
 
@@ -139,7 +140,8 @@ export default async function Workspace({ params, searchParams }: Props) {
               document={manuscript} version={project.draft_version} initialCitationStyle={project.citation_style}
               profileTopic={profile.profile.topic} profileReviews={pending.filter(({ area }) => area !== "analysis").map(({ area }) => reviewLabels[area])}
               requestedSection={typeof search.section === "string" ? search.section.slice(0, 72) : undefined}
-              requestedParagraph={requestedParagraph} analysis={wantsResults ? results : undefined}
+              requestedParagraph={requestedParagraph} recheck={requestedRecheck(search.recheck)}
+              analysis={wantsResults ? results : undefined}
               completedStudy={project.mode === "completed"}
               requestedAudit={search.review === "citations"}
               suggestionsAvailable={await enabledModelTask("writing-suggestion")} claimsAvailable={await enabledModelTask("claim-check")}

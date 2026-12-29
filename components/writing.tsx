@@ -161,6 +161,7 @@ function CitedReferences({ projectId, items }: { projectId: string; items: Citat
 type WritingProps = {
   id: string; ownerId: string; title: string; document: Draft; version: number;
   profileTopic: string; profileReviews: string[]; requestedSection?: string; requestedParagraph?: { paragraph: number; version: number }; requestedAudit: boolean;
+  recheck?: string;
   initialCitationStyle?: CitationStyle;
   completedStudy: boolean; analysis?: ResultsPreview | null;
   citationOptions: Record<CitationStyle, CitationOption[]>;
@@ -202,7 +203,7 @@ function WritingSession(props: WritingProps) {
 }
 
 function WritingEditor({ id, title, document: savedDocument, version, initialCitationStyle = defaultCitationStyle, citationOptions, auditSources,
-  profileTopic, profileReviews, requestedSection, requestedParagraph, requestedAudit, analysis, completedStudy, suggestionsAvailable, claimsAvailable,
+  profileTopic, profileReviews, requestedSection, requestedParagraph, requestedAudit, recheck, analysis, completedStudy, suggestionsAvailable, claimsAvailable,
   abstractSourceIds, draftSession, online }: WritingProps & { draftSession: DraftSession; online: boolean }) {
   const local = draftSession.draft;
   const document = local?.document ?? savedDocument;
@@ -225,7 +226,8 @@ function WritingEditor({ id, title, document: savedDocument, version, initialCit
   const [message, setMessage] = useState(initialConflict ? "A newer revision has been saved. Your unsaved draft is open in this tab." : "");
   const [picker, setPicker] = useState(false);
   const [auditDraft, setAuditDraft] = useState<Draft | null>(null);
-  const [claimCheck, setClaimCheck] = useState<{ selection: SelectedClaim | null; draft?: Draft; snapshot?: EditorNode } | null>(null);
+  const savedChecks = useRef<HTMLButtonElement>(null);
+  const [claimCheck, setClaimCheck] = useState<{ selection: SelectedClaim | null; draft?: Draft; snapshot?: EditorNode; target?: string } | null>(null);
   const [writingReview, setWritingReview] = useState<{ selection: SelectedWriting; saved?: WritingSuggestion } | null>(null);
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   const [savedRevision, setSavedRevision] = useState(version);
@@ -518,6 +520,13 @@ function WritingEditor({ id, title, document: savedDocument, version, initialCit
     setPicker(true);
   }
 
+  function openSavedChecks(target?: string) {
+    if (!editor) return;
+    // Return keyboard focus to the same control when a linked dialog closes.
+    if (target) savedChecks.current?.focus();
+    setClaimCheck({ selection: null, draft: getCurrentDraft()?.data, snapshot: editor.state.doc, target });
+  }
+
   function openClaimCheck() {
     if (!editor) return;
     if (status !== "saved") {
@@ -734,15 +743,16 @@ function WritingEditor({ id, title, document: savedDocument, version, initialCit
   }
 
   const openRequestedLocation = useEffectEvent(() => {
-    if (requestedAudit) openCitationAudit();
+    if (recheck) openSavedChecks(recheck);
+    else if (requestedAudit) openCitationAudit();
     else if (requestedParagraph) jumpToSavedParagraph(requestedParagraph.paragraph, requestedParagraph.version);
     else if (requestedSection) goToSection(requestedSection);
   });
   useEffect(() => {
-    if (!editor || (!requestedSection && !requestedParagraph && !requestedAudit)) return;
+    if (!editor || (!requestedSection && !requestedParagraph && !requestedAudit && !recheck)) return;
     const frame = window.requestAnimationFrame(() => openRequestedLocation());
     return () => window.cancelAnimationFrame(frame);
-  }, [editor, requestedSection, requestedParagraph, requestedAudit]);
+  }, [editor, requestedSection, requestedParagraph, requestedAudit, recheck]);
 
   const filtered = citations.filter(({ title }) => title.toLowerCase().includes(filter.trim().toLowerCase()));
   const preview = filtered.find((item) => item.id === chosen);
@@ -867,8 +877,8 @@ function WritingEditor({ id, title, document: savedDocument, version, initialCit
               {unresolved === 1 ? "1 cited reference needs review" : unresolved + " cited references need review"}
             </span>}
             <button className="text-button inline-link" disabled={!editor} type="button" onClick={openCitationAudit}>Citation audit</button>
-            <button className="text-button inline-link" type="button" disabled={!editor}
-              onClick={() => setClaimCheck({ selection: null, draft: getCurrentDraft()?.data, snapshot: editor?.state.doc })}>
+            <button className="text-button inline-link" type="button" disabled={!editor} ref={savedChecks}
+              onClick={() => openSavedChecks()}>
               Saved claim checks
             </button>
           </div>
@@ -928,7 +938,7 @@ function WritingEditor({ id, title, document: savedDocument, version, initialCit
           setWritingReview(null);
         }} />}
       {claimCheck && <ClaimCheck projectId={id} claimsAvailable={claimsAvailable} selected={claimCheck.selection} citations={citations} sources={auditSources} abstractSourceIds={abstractSourceIds}
-        currentVersion={status === "saved" ? savedRevision : null} draft={claimCheck.draft}
+        currentVersion={status === "saved" ? savedRevision : null} draft={claimCheck.draft} target={claimCheck.target}
         onJump={jumpToClaim} onClose={() => setClaimCheck(null)} />}
       {auditDraft && <CitationAudit projectId={id} draft={auditDraft} sources={auditSources} saved={status === "saved"}
         onJump={jumpToCitation} onClose={() => setAuditDraft(null)} />}

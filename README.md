@@ -94,7 +94,7 @@ The account totals show reported tokens, active estimates, and estimates awaitin
 
 The billing ledger accepts normalized events from a trusted server. The Paystack test adapter verifies the raw signature and binds the subscription to the signed-in tester, merchant and configured test price before calling `record_research_billing_event`. The ledger checks the currency and amount, distinguishes duplicate delivery from a conflicting replay, and applies paid periods, failures, cancellations, resumption, and cumulative verified refunds. A full refund removes that payment’s access. The quota check falls back to the active account grant or free access when paid coverage ends.
 
-Accounts with billing records can open **Plan and usage → Billing** to see the paid-through date and download owner-scoped payment records. Account exports include the same billing summary. Hosted acceptance remains open. Each supervised test can offer one monthly NGN rate. The tester can stop renewal and switch to a separately configured rate after the previous subscription ends. Both plans use the same Researcher limits. Live payments remain disabled.
+Accounts with billing records can open **Plan and usage → Billing** to see the paid-through date and download owner-scoped payment records. Account exports include the same billing summary. Hosted acceptance remains open. The benchmark permits only the initial ₦1,000 monthly test plan. The tester can stop renewal. Plan changes remain limited to the local simulation. Live payments remain disabled.
 
 ### Paystack test mode
 
@@ -105,7 +105,7 @@ Use a dedicated sandbox merchant and a disposable tester who has no TRCA invitat
 | `PENPAL_PAYSTACK_TEST_OWNER_ID` | Auth UUID of the designated synthetic test account |
 | `PENPAL_PAYSTACK_TEST_INTEGRATION_ID` | Numeric integration ID of the isolated merchant |
 | `PENPAL_PAYSTACK_TEST_PLAN` | Monthly NGN plan code from the test dashboard |
-| `PENPAL_PAYSTACK_TEST_AMOUNT_KOBO` | Approved positive integer amount in kobo, matching that plan |
+| `PENPAL_PAYSTACK_TEST_AMOUNT_KOBO` | `100000` kobo (₦1,000) for the initial monthly test plan, matching the dashboard |
 | `PENPAL_PAYSTACK_TEST_SECRET` | Paystack test secret key beginning with `sk_test_` |
 | `PENPAL_PAYSTACK_TEST_WEBHOOK_SECRET` | Test signing secret including the `whsec_` prefix |
 | `PENPAL_PAYSTACK_TEST_CHECKOUT` | Use a fresh random version 4 UUID for one supervised test purchase with pilot enrollment disabled. Unset to pause checkout |
@@ -116,7 +116,7 @@ A test purchase uses one merchant reference across tabs. Never reuse an account 
 
 In **Billing → Stop automatic renewal**, confirm the request. PenPal looks up the single subscription matching the original synthetic customer and verifies the merchant, plan, price and test environment. Only the server handles the cancellation token. Check for the signed notification before treating the change as complete. The tester can still stop renewal while new checkout is disabled or after receiving a pilot invitation.
 
-To test a replacement, wait for paid coverage to expire and the provider to confirm the old subscription has ended. Configure a separate monthly NGN plan, matching price and fresh checkout UUID for the same merchant and tester. Use **Check eligibility and switch test plan**. Leave the original plan unchanged. Late deliveries use the original checkout's bound rate. A reversed transaction without a matching full refund stays on hold for reconciliation.
+The benchmark pauses checkout for a different price even if the dashboard agrees. Existing receipts, refunds and renewal cancellation remain available. A replacement requires separate approval and a code change before hosted use. The loopback simulation exercises **Check eligibility and switch test plan** with a distinct monthly plan, price and fresh checkout UUID after paid coverage expires and the simulated provider confirms the old subscription has ended. Leave the original plan unchanged. Late deliveries use the original checkout's bound rate. A reversed transaction without a matching full refund stays on hold for reconciliation.
 
 The designated account can select **Billing** in **Plan and usage**. Initialization uses [Paystack Checkout](https://paystack.com/docs/api/transaction/) with a synthetic customer address per checkout. Transaction verification and signed webhooks determine access. The return URL has no entitlement effect. Check renewal periods against [Paystack invoices](https://paystack.com/docs/payments/subscriptions/). Compare the tester’s cancellation request with the status in the test dashboard. Confirm [processed refunds](https://paystack.com/docs/api/refund/) agree with all pages of a transaction's refund history, including partial and reordered deliveries. Use test cards only. Confirm delivery, failed payments, duplicate handling, quota changes, receipt ownership, account export and retention with the sandbox before considering paid release.
 
@@ -142,7 +142,7 @@ Etta's model tasks are versioned in `lib/etta-policy.ts`. A request may run one 
 
 ### Registration for a closed pilot
 
-With `PENPAL_PILOT_ENABLED=1`, both the standard and pilot sign-in forms request codes for existing accounts only. This applies even if `PENPAL_REGISTRATION_MODE` is set to `open` or omitted. Set `PENPAL_REGISTRATION_MODE=existing-only` on the server to keep registration closed during a pilot pause. Outside an active pilot the default is `open`. A blank or invalid registration mode stops new requests and resends in either case. Researchers can still verify a code they already received.
+With `PENPAL_PILOT_ENABLED=1`, both the standard and pilot sign-in forms request codes for existing accounts only. This applies even if `PENPAL_REGISTRATION_MODE` is set to `open` or omitted. Set `PENPAL_REGISTRATION_MODE=existing-only` on the server to keep registration closed during a pilot pause. Outside an active pilot, a recognized `penpal-academic-benchmark` deployment defaults to `existing-only` when the mode is omitted. The server uses `VERCEL_URL` to identify that deployment. Other hosts default to `open`. Set `existing-only` explicitly if the deployment name is unavailable. A blank or invalid registration mode stops new requests and resends in either case. Researchers can still verify a code they already received.
 
 Closed sign-in shows the same neutral code step for existing and unknown addresses. The pilot link returns to `/app/settings/pilot` after sign-in. The server checks the signed-in account for an invitation. Verify Supabase registration and rate limits separately before opening a closed pilot. These app settings leave the Auth service configuration unchanged.
 

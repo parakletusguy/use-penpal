@@ -58,7 +58,7 @@ export async function requiredReassessments(session: Session, project: Project, 
         previous = data;
       }
     }
-    pending.push(...match(marker, previous.document));
+    for (const item of match(marker, previous.document)) pending.push(item);
   }
   return pending;
 }

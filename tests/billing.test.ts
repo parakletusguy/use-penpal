@@ -35,7 +35,7 @@ test("billing events reconcile duplicates and refunds without granting unpaid ac
   const subscription = "subscription-a";
   const now = Date.now();
   const days = (offset: number) => new Date(now + offset * 86_400_000).toISOString();
-  const price = 180000;
+  const price = 100000;
   await db.query("insert into auth.users values ($1), ($2)", [owner, other]);
   await db.query("insert into public.research_access_grants values ($1,'cohort',$2)", [owner,days(8)]);
 

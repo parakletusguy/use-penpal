@@ -1,4 +1,4 @@
-import { citedClaimLocator, indexClaimParagraphs, locateClaim, readClaimSpan,
+import { citedClaimLocator, indexClaimParagraphs, locateClaim, readClaimSelection,
   type ClaimAssessment, type ClaimSpan, type PendingReassessment } from "./claims.ts";
 import type { Draft } from "./workflow.ts";
 
@@ -28,13 +28,14 @@ export function reassessmentIndex(draft: Draft, version: number, assessments: Cl
   }
 
   return (marker: RemovalMarker, original: Draft): PendingReassessment[] => {
-    const selected = readClaimSpan(original, {
+    const selected = readClaimSelection(original, {
       paragraph: marker.paragraph_no, from: marker.span_start, to: marker.span_end,
     });
     if (!selected?.sources.includes(marker.source_id)) throw new Error("The original claim could not be located.");
-    const claim = selected.text;
     const pending: PendingReassessment[] = [];
     const consider = (span: ClaimSpan) => {
+      // Only a check of the exact current text can satisfy this requirement.
+      const claim = paragraphs[span.paragraph].text.slice(span.from, span.to);
       const resolved = replacements.get(marker.id)?.some(({ assessment, span: checked }) =>
         assessment.source_id === marker.source_id && assessment.claim === claim && sameSpan(checked, span)
         && (!marker.requires_reviewer || assessment.reviewer_status === "supported"));
@@ -42,12 +43,12 @@ export function reassessmentIndex(draft: Draft, version: number, assessments: Cl
         draft_version: version, paragraph_no: span.paragraph, span_start: span.from, span_end: span.to, claim });
     };
     if (marker.draft_version === version) {
-      const match = locateClaim(paragraphs, { ...marker, claim }, version);
+      const match = locateClaim(paragraphs, { ...marker, claim: selected.text }, version);
       if (!match?.cited) throw new Error("The affected claim could not be located.");
       consider(match.span);
     } else {
       // A restore or move can change both the position and the number of occurrences.
-      locate({ claim, source_id: marker.source_id }, consider);
+      locate({ claim: selected.text, source_id: marker.source_id }, consider, selected.context);
     }
     return pending;
   };

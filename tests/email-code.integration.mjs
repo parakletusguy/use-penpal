@@ -299,6 +299,35 @@ test("an accepted email code opens the protected workspace and persists on reloa
   assert.equal(signOuts, 1);
   assert.equal(refreshes, 0, "A fresh session does not require renewal");
 
+  await t.test("a benchmark without a registration setting limits requests to returning accounts", async () => {
+    const original = process.env;
+    try {
+      process.env = { ...original, VERCEL_URL: "penpal-academic-benchmark-82zu1toh7-example-team.vercel.app",
+        PENPAL_PILOT_ENABLED: "0" };
+      delete process.env.PENPAL_REGISTRATION_MODE;
+      const client = newClient();
+      const login = await client.request("/login");
+      assert.match(login.html, /limited to existing PenPal accounts/);
+      const before = otpRequests.length;
+      const unknown = "unknown@example.test";
+      const neutral = "If this address has a PenPal account, check your inbox for a six-digit code.";
+      const first = await client.submit(login, { email: unknown, shouldCreateUser: "true" });
+      assertCodeMessage(first.html, neutral, unknown);
+      assert.doesNotMatch(first.html, /Unexpected fixture email|couldn.t send a sign-in code/);
+      assert.equal((await client.request("/app")).location, "/login");
+      const changed = await client.submit(first, { email: unknown, intent: "change-email" });
+      const known = await client.submit(changed, { email });
+      assertCodeMessage(known.html, neutral);
+      const resent = await client.submit(known, { email, intent: "resend" });
+      assertCodeMessage(resent.html, neutral);
+      assert.deepEqual(otpRequests.slice(before), [[unknown, false], [email, false], [email, false]]);
+      const accepted = await client.submit(resent, { email, intent: "verify", code });
+      assert.equal(accepted.location, "/app");
+    } finally {
+      process.env = original;
+    }
+  });
+
   await t.test("an active pilot closes both login paths without looking up invitations before sign-in", async () => {
     const original = process.env;
     const readsBefore = pilotReads.length;

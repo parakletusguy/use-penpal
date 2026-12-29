@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useId, useState } from "react";
 import { EttaAvatar, Modal } from "@/components/primitives";
 import { requestJson } from "@/lib/api-client";
-import { reviewCategories, reviewClaimLabel, reviewSeverity, reviewWritingPath, type ReviewDecision, type ReviewFinding,
+import { reviewCategories, reviewClaimLabel, reviewRecheckPath, reviewSeverity, reviewWritingPath, type ReviewDecision, type ReviewFinding,
   type ReviewLocation, type ReviewReport, type ReviewState } from "@/lib/review-model";
 import { reviewQueue } from "@/lib/review-queue";
 import { downloadSheet } from "@/lib/spreadsheet-csv";
@@ -182,6 +182,7 @@ export function ManuscriptReview({ projectId, projectTitle }: { projectId: strin
       {visible.map((finding, index) => {
         const decision = decisions.get(finding.key);
         const { claim, source } = finding;
+        const recheck = reviewRecheckPath(projectId, finding, report.version);
         return <article className="panel detail-panel form-stack" key={finding.key}>
           <div className="project-action-buttons">
             <span className={"badge " + (finding.severity === "critical" ? "warning" : "neutral")}>{reviewSeverity[finding.severity]}</span>
@@ -189,8 +190,11 @@ export function ManuscriptReview({ projectId, projectTitle }: { projectId: strin
             {decision && decision.state !== "open" && <span className="badge neutral">{states[decision.state]}</span>}
           </div>
           <h2 id={filterId + "-finding-" + index} tabIndex={-1}>{finding.title}</h2><p>{finding.rationale}</p><p><strong>Suggested fix</strong> · {finding.fix}</p>
-          {finding.reassessment && <p className="notice warning">In Write, open <strong>Saved claim checks</strong> and choose
-            {" "}<strong>Recheck this wording</strong> for the affected paragraph. Return here and refresh the review after checking the replacement evidence.</p>}
+          {finding.reassessment && <p className="notice warning">
+            {recheck ? <Link className="inline-link" prefetch={false} href={recheck}>
+              Open required check in Write<span className="sr-only"> for paragraph {finding.location?.paragraph}, finding {index + 1} · {source?.title}</span>
+            </Link> : <>In Write, open <strong>Saved claim checks</strong></>}
+            {" "}and choose <strong>Recheck this wording</strong>. Refresh the review after checking replacement evidence.</p>}
           {finding.location && <FindingLocation projectId={projectId} version={report.version} location={finding.location} />}
           {finding.earlier && <FindingLocation projectId={projectId} version={report.version} location={finding.earlier} earlier />}
           {finding.reportedResult && <Link className="inline-link" prefetch={false}

@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { billingProviderKey } from "./billing-delivery.ts";
 
+// Only the initial NGN 1,000 monthly test rate has been approved for the benchmark.
+const initialAmountKobo = 100_000;
+const loopback = /^http:\/\/(127\.0\.0\.1|localhost):\d+$/;
+
 // This adapter is deliberately restricted to the isolated trial and loopback.
 const settings = z.object({
   APP_URL: z.string().url(),
@@ -20,9 +24,9 @@ export function testSettings(env: Record<string, string | undefined>) {
   const s = result.data;
   const url = new URL(s.APP_URL);
   if (s.APP_URL !== url.origin && s.APP_URL !== url.origin + "/") return null;
-  const local = /^http:\/\/(127\.0\.0\.1|localhost):\d+$/;
+  const local = loopback.test(url.origin) && loopback.test(s.NEXT_PUBLIC_SUPABASE_URL);
   const hosted = /^https:\/\/penpal-academic-benchmark(?:-[a-z0-9-]+)?\.vercel\.app$/;
-  if (!(local.test(url.origin) && local.test(s.NEXT_PUBLIC_SUPABASE_URL)) &&
+  if (!local &&
       !(hosted.test(url.origin) && s.NEXT_PUBLIC_SUPABASE_URL === "https://rftwytllryzfxpjihhmh.supabase.co")) return null;
   const attempt = z.uuidv4().safeParse(env.PENPAL_PAYSTACK_TEST_CHECKOUT);
   return {
@@ -31,11 +35,20 @@ export function testSettings(env: Record<string, string | undefined>) {
     plan: s.PENPAL_PAYSTACK_TEST_PLAN, amount: s.PENPAL_PAYSTACK_TEST_AMOUNT_KOBO,
     secret: s.PENPAL_PAYSTACK_TEST_SECRET, signingSecret: s.PENPAL_PAYSTACK_TEST_WEBHOOK_SECRET,
     checkoutId: attempt.success ? attempt.data.toLowerCase() : null,
-    canStart: attempt.success && env.PENPAL_PILOT_ENABLED !== "1",
+    // Keep historical subscriptions readable when checkout is paused.
+    canStart: attempt.success && env.PENPAL_PILOT_ENABLED !== "1" &&
+      (local || s.PENPAL_PAYSTACK_TEST_AMOUNT_KOBO === initialAmountKobo),
   };
 }
 
 export type TestSettings = NonNullable<ReturnType<typeof testSettings>>;
+
+// The server supplies the last paid trial from the signed-in owner's ledger.
+// Only matched loopback app and database fixtures may simulate a plan change.
+export function approvedCheckout(s: TestSettings, previous: { plan: string } | null) {
+  return s.canStart && (previous ? loopback.test(s.origin) && previous.plan !== s.plan : s.amount === initialAmountKobo);
+}
+
 // Next normalizes 127.0.0.1 to localhost in request.url. Keep the original Host and port exact.
 export function matchesReceiver(request: Request, origin: string) {
   const expected = new URL(origin);
@@ -90,8 +103,8 @@ const initialized = z.object({ status: z.literal(true), data: z.object({
 type Binding = { provider: string; owner_id: string; external_key: string; currency: string; amount_minor: number };
 
 export async function startCheckout(s: TestSettings, owner: string, api: PaystackRequest,
-  bind: (row: Binding) => Promise<void>) {
-  if (!s.canStart || !s.checkoutId || owner !== s.owner) return null;
+  bind: (row: Binding) => Promise<void>, previous: { plan: string } | null = null) {
+  if (!approvedCheckout(s, previous) || !s.checkoutId || owner !== s.owner) return null;
   // Paystack overrides amount with the plan price. Check the actual test plan before initialization.
   const plan = z.object({ status: z.literal(true), data: testPlan }).safeParse(await api("/plan/" + s.plan));
   if (!plan.success || !matchesPlan(s, plan.data.data)) return null;

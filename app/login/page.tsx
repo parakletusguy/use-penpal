@@ -15,7 +15,7 @@ export default async function Login({ searchParams }: {
   if (await getSession()) redirect(signInPath(destination));
   const pilot = destination === "pilot";
   const benchmark = benchmarkId(process.env.VERCEL_URL);
-  const existingOnly = registrationMode(process.env.PENPAL_REGISTRATION_MODE, pilotEnabled()) === "existing-only";
+  const existingOnly = registrationMode(process.env.PENPAL_REGISTRATION_MODE, pilotEnabled(), process.env.VERCEL_URL) === "existing-only";
   return (
     <>
       <AppHeader />

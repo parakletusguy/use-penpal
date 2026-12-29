@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { groupReassessments, reassessmentIndex, type RemovalMarker } from "../lib/claim-reassessment.ts";
-import type { ClaimAssessment } from "../lib/claims.ts";
-import type { Draft } from "../lib/workflow.ts";
+import { validClaimText, type ClaimAssessment } from "../lib/claims.ts";
+import { reviewManuscript } from "../lib/manuscript-review.ts";
+import { startingProfile } from "../lib/research-profile.ts";
+import { findRecheck, requestedRecheck, reviewRecheckPath } from "../lib/review-model.ts";
+import type { Draft, SavedSource } from "../lib/workflow.ts";
 
 const source = "28000000-0000-4000-a000-000000000001";
 const other = "28000000-0000-4000-a000-000000000002";
@@ -66,4 +69,78 @@ test("restored or moved wording follows the cited source and each repeated occur
   assert.deepEqual(reassessmentIndex(moved, 8, [first])(marker, original), required.slice(1));
   assert.deepEqual(reassessmentIndex({ type: "doc", content: [paragraph(text, other)] }, 9, [])(marker, original), []);
   assert.equal(reassessmentIndex(original, 10, [fresh])(marker, original).length, 2);
+});
+
+test("review links locate the exact saved check and ignore stale or invalid destinations", () => {
+  const pending = reassessmentIndex(original, 8, [])(marker, original);
+  const record: SavedSource = { id: source, title: "Private report", authors: ["Test Author"], year: 2026, doi: null,
+    workId: null, provider: "manual", manualType: "report", publication: "Test group", abstract: null, url: null,
+    retrievedAt: "2026-12-05T00:00:00Z", reference: null, verification: "unresolved", verifiedAt: null };
+  const { findings } = reviewManuscript(original, startingProfile("Attendance"), "proposal", [record], [], [], [],
+    { version: 8, earlier: [], rechecks: [], pending });
+  const checks = findings.filter(item => item.reassessment);
+  assert.equal(checks.length, 2);
+  for (const finding of checks) {
+    const entry = pending.find(item => item.span_start === finding.reassessmentSpan?.from)!;
+    const link = reviewRecheckPath(other, finding, 8);
+    assert.equal(link, `/app/projects/${other}?view=write&recheck=8.1.${source}.${entry.span_start}.${entry.span_end}`);
+    const target = requestedRecheck(new URL(link, "https://example.com").searchParams.get("recheck"));
+    assert.ok(target);
+    const elsewhere = [{ ...entry, source_id: other }, { ...entry, paragraph_no: 1 }, ...pending.filter(item => item !== entry)];
+    assert.equal(findRecheck(target, 8, [...elsewhere, entry]), entry);
+    assert.equal(findRecheck(target, 8, elsewhere), undefined);
+    assert.equal(findRecheck(target, null, pending), undefined);
+    assert.equal(findRecheck(target, 9, pending), undefined);
+    assert.equal(reviewRecheckPath(other, { ...finding, source: undefined }, 8), undefined);
+    assert.equal(requestedRecheck([target, target]), undefined);
+    assert.equal(requestedRecheck(target + "&claim=words"), undefined);
+  }
+});
+
+test("an unrelated save cannot drop a selection that began or ended inside a word", () => {
+  const partial = { ...marker, span_start: prefix.length + 1, span_end: prefix.length + text.length - 2 };
+  const changed: Draft = { type: "doc", content: [
+    paragraph("Other findings."), paragraph(prefix + text), paragraph("Post" + text + "s"),
+    paragraph(text, other),
+  ] };
+  const single = reassessmentIndex(changed, 5, [])(partial, original);
+  assert.deepEqual(single.map(item => [item.paragraph_no, item.span_start, item.span_end, item.claim]),
+    [[1, partial.span_start, partial.span_end, text.slice(1, -2)]]);
+  const checked = { ...fresh, ...single[0], id: fresh.id };
+  assert.deepEqual(reassessmentIndex(changed, 5, [checked])(partial, original), []);
+  assert.deepEqual(reassessmentIndex(changed, 5, [])(marker, original).map(item => item.paragraph_no), [1]);
+});
+
+test("spacing changes preserve the exact editor offsets for each current cited occurrence", () => {
+  const reformatted = text.replace(" reported ", "\u00a0reported\n  ");
+  const lead = "🧪  Findings. ";
+  const changed: Draft = { type: "doc", content: [
+    paragraph(lead + reformatted + ".  " + text), paragraph(reformatted, other),
+    { type: "paragraph", content: [{ type: "text", text: "Students " }, { type: "citation", attrs: { sourceId: source } },
+      { type: "text", text: " reported higher attendance" }] },
+  ] };
+  const pending = reassessmentIndex(changed, 5, [])(marker, original);
+  const second = lead.length + reformatted.length + 3;
+  assert.deepEqual(pending.map(item => [item.span_start, item.span_end, item.claim]),
+    [[lead.length, lead.length + reformatted.length, reformatted], [second, second + text.length, text]]);
+  const checked = { ...fresh, draft_version: 5, span_start: lead.length, span_end: lead.length + reformatted.length };
+  assert.deepEqual(reassessmentIndex(changed, 5, [checked])(marker, original), pending);
+  assert.deepEqual(reassessmentIndex(changed, 5, [{ ...checked, claim: reformatted }])(marker, original), pending.slice(1));
+  const previouslySpaced = { type: "doc" as const, content: [paragraph(reformatted)] };
+  const earlier = { ...marker, span_start: 0, span_end: reformatted.length };
+  assert.equal(reassessmentIndex(original, 6, [])(earlier, previouslySpaced).length, 2);
+});
+
+test("a reflowed claim outside the selection limits remains blocked until edited", () => {
+  const long = "A".repeat(598);
+  for (const [before, after] of [["AAA  BBB", "AAA BBB"], [long + " B", long + "  B"]]) {
+    const earlier = { ...marker, span_start: 0, span_end: before.length };
+    const saved: Draft = { type: "doc", content: [paragraph(before)] };
+    const edited: Draft = { type: "doc", content: [paragraph(after)] };
+    const pending = reassessmentIndex(edited, 5, [])(earlier, saved);
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0].claim, after);
+    assert.equal(validClaimText(before), true);
+    assert.equal(validClaimText(pending[0].claim), false);
+  }
 });

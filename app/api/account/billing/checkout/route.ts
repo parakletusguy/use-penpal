@@ -2,7 +2,7 @@ import { getSession, writer } from "@/lib/supabase";
 import { readPilotEnrollment } from "@/lib/pilot";
 import { readAccountBilling } from "@/lib/billing";
 import { providerDatabaseReady } from "@/lib/provider-readiness";
-import { matchesReceiver, paystackApi, startCheckout, testSettings } from "@/lib/paystack";
+import { approvedCheckout, matchesReceiver, paystackApi, startCheckout, testSettings } from "@/lib/paystack";
 import { readBoundedUpload } from "@/lib/bounded-upload";
 import { checkoutOffer, latestPaidTrial, pendingCheckout } from "@/lib/paystack-trials";
 import { inspectTrial } from "@/lib/paystack-subscription";
@@ -36,6 +36,7 @@ export async function POST(request: Request) {
     if (!bytes) return new Response("Use the form in Billing.", { status: 413, headers });
     const form = new URLSearchParams(bytes.toString("utf8"));
     const previous = await latestPaidTrial(config, session.id);
+    if (!approvedCheckout(config, previous)) return unavailable();
     if (form.size !== 1 || form.get("offer") !== checkoutOffer(config, previous?.id)) {
       return new Response("This test offer changed. Refresh Billing first.", { status: 409, headers });
     }
@@ -59,7 +60,7 @@ export async function POST(request: Request) {
       });
       if (error) throw error;
       if (data !== true) throw new DuplicateCheckout();
-    });
+    }, previous);
     if (location) return new Response(null, { status: 303, headers: { ...headers, Location: location } });
   } catch (error) {
     if (error instanceof DuplicateCheckout) {

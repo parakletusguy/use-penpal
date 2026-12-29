@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { claimAccessLabels, type ClaimAssessment } from "./claims.ts";
+import { claimAccessLabels, type ClaimAssessment, type PendingReassessment } from "./claims.ts";
 import { draftVersionSchema, projectPath } from "./workflow.ts";
 
 export const reviewCategories = {
@@ -37,4 +37,25 @@ export function reviewWritingPath(id: string, location: ReviewLocation, revision
   const path = projectPath(id, "write");
   if (location.paragraph !== null) return path + "&paragraph=" + location.paragraph + "&reviewVersion=" + revision;
   return location.section ? path + "&section=" + encodeURIComponent(location.section.id) : path;
+}
+
+// A link is only a pointer into the authenticated, freshly loaded list. It never
+// supplies claim text, evidence, a removal ID, or a selection for a model request.
+function recheckLocation(version: number, paragraph: number, sourceId: string, from: number, to: number) {
+  return [version, paragraph, sourceId, from, to].join(".");
+}
+
+export function reviewRecheckPath(id: string, finding: ReviewFinding, version: number) {
+  const { location, source, reassessmentSpan: span } = finding;
+  if (!finding.reassessment || !location?.paragraph || !source || !span) return;
+  return projectPath(id, "write") + "&recheck=" + recheckLocation(version, location.paragraph, source.id, span.from, span.to);
+}
+
+export function requestedRecheck(value: unknown) {
+  return typeof value === "string" && /^\d{1,10}\.[1-9]\d{0,2}\.[a-f\d-]{36}\.\d{1,6}\.\d{1,6}$/i.test(value) ? value : undefined;
+}
+
+export function findRecheck(target: string, version: number | null, pending: PendingReassessment[]) {
+  return pending.find(item => item.draft_version === version && target === recheckLocation(
+    version, item.paragraph_no + 1, item.source_id, item.span_start, item.span_end));
 }
