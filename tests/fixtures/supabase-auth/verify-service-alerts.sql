@@ -10,9 +10,9 @@ begin
   then raise exception 'Service monitor permissions failed'; end if;
 
   -- Reconcile the paid holds after the researcher has been deleted in this disposable fixture.
-  if (select count(*) from penpal_internal.etta_provider_holds where project='ci-model') <> 5
+  if (select count(*) from penpal_internal.etta_provider_holds where project='ci-model') <> 6
     or (select count(*) from penpal_internal.etta_provider_holds where project='ci-model'
-        and outcome='reported' and actual_micros is null) <> 3
+        and outcome='reported' and actual_micros is null) <> 4
     or (select count(*) from penpal_internal.etta_provider_holds where project='ci-model'
         and outcome='reported' and actual_micros=30) <> 2
     or (select sum(used_micros) from penpal_internal.etta_provider_months where project='ci-model')
@@ -22,12 +22,12 @@ begin
         and alerted_micros <> array[1]::bigint[])
   then raise exception 'Monthly provider budget differs from dispatched fixture traffic'; end if;
 
-  -- Two blocked requests failed before dispatch. Two malformed claims and a valid
-  -- claim all reported totals without a breakdown.
+  -- Two blocked requests failed before dispatch. Two malformed claims, the original
+  -- valid check and its replacement reported totals without a breakdown.
   -- Both successful writing requests supplied a breakdown. Replays and local limits are excluded.
   if (select sum(amount) from penpal_internal.etta_monitor_windows where service='model' and metric='errors') is distinct from 4
     or (select sum(amount) from penpal_internal.etta_monitor_windows where metric='estimated_usd') is distinct from 0.00006
-    or (select sum(amount) from penpal_internal.etta_monitor_windows where metric='unpriced') is distinct from 3
+    or (select sum(amount) from penpal_internal.etta_monitor_windows where metric='unpriced') is distinct from 4
     or not exists (select from penpal_internal.etta_monitor_windows where service='openalex' and metric='errors')
     or exists (select from penpal_internal.etta_monitor_windows where not triggered or service='analysis')
     or (select sum(amount) from penpal_internal.etta_monitor_windows where service='scanner') is distinct from 1
