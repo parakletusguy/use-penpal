@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { reviewManuscript } from "../lib/manuscript-review.ts";
 import { startingProfile } from "../lib/research-profile.ts";
-import type { ReviewDecision, ReviewFinding, ReviewReport } from "../lib/review-model.ts";
+import { confirmedReviewDecision, reviewDecisionLabel, type ReviewDecision, type ReviewFinding, type ReviewReport } from "../lib/review-model.ts";
 import { reviewQueue } from "../lib/review-queue.ts";
 import { csvLine } from "../lib/spreadsheet-csv.ts";
 import type { Draft } from "../lib/workflow.ts";
@@ -88,4 +88,24 @@ test("review announcements distinguish incomplete coverage from a clear revision
   assert.equal(filtered.visible.length, 0);
   assert.match(filtered.summary, /Review incomplete.*Revision 5.*1 critical · 0 to review · 1 resolved/);
   assert.doesNotMatch(filtered.summary, /Private/);
+});
+
+test("review actions distinguish repeated findings without reading excerpts or notes", () => {
+  const item = { ...finding("a", "major"), location: { section: null, paragraph: 3, excerpt: "Private excerpt" } };
+  assert.equal(reviewDecisionLabel(item, 2), "for finding 2 in paragraph 3 · a finding");
+  assert.notEqual(reviewDecisionLabel(item, 2), reviewDecisionLabel(item, 3));
+  assert.equal(reviewDecisionLabel(finding("b", "critical"), 1), "for finding 1 · b finding");
+});
+
+test("saving a review decision requires confirmation for this finding, note, status and next version", () => {
+  const saved = { ...decision("a".repeat(64), "acknowledged"), version: 3 };
+  const input = { draftVersion: 7, findingKey: saved.finding_key, state: saved.state, note: "  " + saved.note + " ", version: 2 };
+  const receipt = { status: "saved", decision: saved };
+  assert.deepEqual(confirmedReviewDecision(receipt, input), saved);
+  for (const change of [{ version: 2 }, { version: 4 }, { state: "open" }, { finding_key: "b".repeat(64) }, { note: "" }]) {
+    assert.equal(confirmedReviewDecision({ ...receipt, decision: { ...saved, ...change } }, input), null);
+  }
+  for (const invalid of [null, {}, { status: "saved" }, { ...receipt, status: "conflict" }]) {
+    assert.equal(confirmedReviewDecision(invalid, input), null);
+  }
 });

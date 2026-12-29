@@ -20,7 +20,8 @@ export default async function BillingSettings({ searchParams }: {
   const trial = tester && sandbox
     ? await latestPaidTrial(sandbox, session.id).catch(() => undefined) : null;
   const sameAttempt = trial && trial.reference === "pp-" + sandbox?.checkoutId?.replaceAll("-", "");
-  const pending = eligible && trial !== undefined
+  // A pause stops new offers. Existing bindings still need confirmation and support.
+  const pending = tester && sandbox && trial !== undefined
     ? await pendingCheckout(sandbox, session.id, trial?.id).catch(() => undefined) : false;
   const candidate = eligible && pending === false && billing !== undefined && trial !== undefined && !sameAttempt;
   const offer = candidate && approvedCheckout(sandbox, trial);
@@ -33,7 +34,7 @@ export default async function BillingSettings({ searchParams }: {
         <div><h1>Billing</h1><p>Check your subscription and download payment records.</p></div>
         <Link className="button secondary" href="/app/settings">Plan and usage</Link>
       </header>
-      {tester && sandbox && (eligible || trial !== null) && <section className="panel detail-panel form-stack" aria-labelledby="test-checkout">
+      {tester && sandbox && (eligible || trial !== null || pending !== false) && <section className="panel detail-panel form-stack" aria-labelledby="test-checkout">
         <h2 id="test-checkout">Paystack test mode</h2>
         <p>Use test cards only. No real money moves. Pilot participation remains free.</p>
         {checkRenewal && <p role="status" className="notice">Refresh Billing to check the latest confirmation from Paystack.
@@ -53,8 +54,9 @@ export default async function BillingSettings({ searchParams }: {
         </>}
         {pending && <div className="notice form-stack">
           <p role="status">A test checkout is awaiting confirmation. PenPal has paused new checkouts to prevent duplicates.</p>
-          <p>If you already submitted the payment, check its status here. If you haven’t submitted it and the original
+          {eligible ? <p>If you already submitted the payment, check its status here. If you haven’t submitted it and the original
             Paystack page is still open, you can continue there.</p>
+            : <p>Test checkout is paused. Leave the checkout page and check the status here. Do not submit another payment.</p>}
           <form method="get" action="/app/settings/billing">
             <button className="button secondary" type="submit">Refresh billing status</button>
           </form>
@@ -103,7 +105,7 @@ export default async function BillingSettings({ searchParams }: {
             </li>)}
           </ul>
         </section>}
-      </> : <p className="notice" role="status">{billing === undefined ? "Billing history is temporarily unavailable." : "You have no billing history."}</p>}
+      </> : <p className="notice" role="status">{billing === undefined ? "Billing history is temporarily unavailable." : pending ? "No confirmed payments yet." : "You have no billing history."}</p>}
     </main>
   </>;
 }

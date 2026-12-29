@@ -33,6 +33,25 @@ export const reviewDecisionInput = z.strictObject({
 });
 export type ReviewDecisionInput = z.infer<typeof reviewDecisionInput>;
 
+// Only dismiss the editor for the requested finding and the expected next version.
+// The server trims the note before saving, including on an idempotent retry.
+export function confirmedReviewDecision(value: unknown, input: ReviewDecisionInput): ReviewDecision | null {
+  const receipt = z.object({
+    status: z.literal("saved"),
+    decision: z.object({
+      finding_key: z.literal(input.findingKey), state: z.literal(input.state), note: z.literal(input.note.trim()),
+      version: z.literal(input.version + 1), updated_at: z.string().min(1),
+    }),
+  }).safeParse(value);
+  return receipt.success ? receipt.data.decision : null;
+}
+
+export function reviewDecisionLabel(finding: ReviewFinding, ordinal: number) {
+  if (finding.claim) return "for claim check " + finding.claim.ordinal;
+  const paragraph = finding.location?.paragraph;
+  return "for finding " + ordinal + (paragraph ? " in paragraph " + paragraph : "") + " · " + finding.title;
+}
+
 export function reviewWritingPath(id: string, location: ReviewLocation, revision: number) {
   const path = projectPath(id, "write");
   if (location.paragraph !== null) return path + "&paragraph=" + location.paragraph + "&reviewVersion=" + revision;

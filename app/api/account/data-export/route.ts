@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { streamExport } from "@/lib/analysis-export";
 import { dataExportInventory, packageDataExport, type DataSnapshotResult } from "@/lib/data-export";
 import { getSession, writer } from "@/lib/supabase";
@@ -30,6 +31,7 @@ export async function GET(request: Request) {
     const { claimReassessments } = dataExportInventory(snapshot.data);
     const name = id ? `penpal-project-${id}.zip` : "penpal-account-data.zip";
     return new Response(streamExport(archive), { headers: {
+      "X-PenPal-Archive-SHA256": createHash("sha256").update(archive).digest("hex"),
       "X-PenPal-Reassessment-History": claimReassessments === null ? "unavailable" : "included",
       ...headers, "Content-Type": "application/zip", "Content-Disposition": `attachment; filename="${name}"`,
     } });

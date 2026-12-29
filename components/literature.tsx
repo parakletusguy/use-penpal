@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useId, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Bookmark, BookOpen, ChevronDown, ExternalLink, Info, Plus, Search } from "lucide-react";
 import { projectRequest } from "@/lib/api-client";
+import { citationGuidance, literatureMatch } from "@/lib/literature-source";
 import { verificationLabels, discoverySubjects, hasOpenAlexOnlyFilters, projectPath, searchesCrossref, type DiscoveryRecord, type DuplicateReview, type EvidencePassage,
   type SavedSource, type SearchInput, type SourceSaveResponse } from "@/lib/workflow";
 import { openAlexCountries } from "@/lib/openalex-countries";
@@ -76,6 +77,11 @@ export function Literature({ projectId, title, initialSources, initialSource, in
   const saveBusy = useRef(false);
   const sourceHeading = useRef<HTMLHeadingElement>(null);
   const listHeading = useRef<HTMLHeadingElement>(null);
+  const checksHeading = useRef<HTMLHeadingElement>(null);
+  const saveError = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (sourceError && document.activeElement === document.body) saveError.current?.focus();
+  }, [sourceError]);
   const resultControlPrefix = useId();
   const reviewOpener = useRef<string | null>(null);
   const restoreListFocus = useRef(false);
@@ -97,10 +103,7 @@ export function Literature({ projectId, title, initialSources, initialSource, in
   const uncertainStart = failure?.recovery?.kind === "start";
   const canStart = !action && !pending && !uncertainStart;
 
-  const sameSource = (a: DiscoveryRecord, b: DiscoveryRecord) =>
-    Boolean((a.workId && a.workId === b.workId) || (a.doi && a.doi === b.doi));
-  const selectedSaved = selected ? saved.find((source) =>
-    "id" in selected ? selected.id === source.id : sameSource(source, selected)) : undefined;
+  const { saved: selectedSaved, differentDoi } = selected ? literatureMatch(selected, saved) : {};
 
   function startSearch(search: SearchInput = input) {
     if (!canStart) return;
@@ -141,7 +144,7 @@ export function Literature({ projectId, title, initialSources, initialSource, in
     setSaving(true);
     setSourceError("");
     try {
-      const input = record.workId ? { action: "save", workId: record.workId } : { action: "save-doi", doi: record.doi };
+      const input = record.workId && !differentDoi ? { action: "save", workId: record.workId } : { action: "save-doi", doi: record.doi };
       const result = await projectRequest<SourceSaveResponse>(projectId, "POST", { ...input, keepSeparateFrom: reviewed });
       if ("duplicateReview" in result) {
         setDuplicates({ details: result.duplicateReview, reviewed });
@@ -150,6 +153,10 @@ export function Literature({ projectId, title, initialSources, initialSource, in
       const { source } = result;
       setDuplicates(null);
       setSaved((previous) => [source, ...previous.filter((item) => item.id !== source.id)]);
+      if (record.doi && source.doi !== record.doi) {
+        setSourceError("The returned DOI differs from this search result. Review the saved record before citing.");
+        return;
+      }
       review(record.crossrefMatch ? { ...source, crossrefMatch: record.crossrefMatch } : source);
     } catch (error) {
       setSourceError(error instanceof Error ? error.message : "Could not save this source.");
@@ -161,6 +168,7 @@ export function Literature({ projectId, title, initialSources, initialSource, in
 
   if (selected) {
     const entry = selectedSaved ?? selected;
+    const guidance = selectedSaved && citationGuidance(selectedSaved);
     const crossrefOnly = entry.provider === "crossref";
     const isManual = entry.provider === "manual";
     const date = retrievalDate(entry.retrievedAt);
@@ -175,13 +183,25 @@ export function Literature({ projectId, title, initialSources, initialSource, in
         </button>
         <header className="page-heading heading-actions source-heading">
           <div><h1 ref={sourceHeading} tabIndex={-1}>{entry.title}</h1><p>{metadata(entry)}</p></div>
-          {selectedSaved
-            ? <Link className="button primary" href={projectPath(projectId, "write")}>Open draft <ArrowRight size={18} aria-hidden="true" /></Link>
-            : <button className="button primary" disabled={saving} onClick={() => void save(entry)}>
-              <Bookmark size={18} aria-hidden="true" />{saving ? "Saving and checking…" : "Save source"}
+          {guidance ? guidance.available
+            ? <Link className="button primary" href={projectPath(projectId, "write")} prefetch={false}>Open draft <ArrowRight size={18} aria-hidden="true" /></Link>
+            : <button type="button" className="button primary" onClick={() => checksHeading.current?.focus()}>Review citation checks</button>
+            : !differentDoi?.doi && <button className="button primary" disabled={saving} onClick={() => void save(entry)}>
+              <Bookmark size={18} aria-hidden="true" />{saving ? "Saving and checking…" : differentDoi ? "Check and save by DOI" : "Save source"}
             </button>}
         </header>
-        {sourceError && !duplicates && <p className="notice warning" role="alert">{sourceError}</p>}
+        {differentDoi && <div className="notice warning discovery-notice">
+          <p>{differentDoi.doi
+            ? "This OpenAlex record has a different DOI in your library. Compare both identifiers before citing."
+            : "Your saved OpenAlex record has no DOI. Check this DOI with OpenAlex and Crossref to update the reference."}</p>
+          <p>Search result · {entry.doi}</p>
+          {differentDoi.doi && <p>Saved source · {differentDoi.doi}</p>}
+          <button type="button" className="button secondary" disabled={saving} onClick={() => review(differentDoi)}>Review saved record</button>
+        </div>}
+        {sourceError && !duplicates && <p ref={saveError} tabIndex={-1} className="notice warning" role="alert">{sourceError}</p>}
+        <p className={guidance ? guidance.available ? "notice" : "notice warning" : "sr-only"} role="status" aria-atomic="true">
+          {guidance && <><strong>Saved to your project.</strong> {guidance.message}</>}
+        </p>
         <div className="detail-grid">
           <article className="panel detail-panel">
             <h2>What you can read</h2>
@@ -211,7 +231,7 @@ export function Literature({ projectId, title, initialSources, initialSource, in
               linkedPassage={linkedPassage} />}
           </article>
           <aside className="panel detail-panel checks">
-            <h2>Citation checks</h2>
+            <h2 ref={checksHeading} tabIndex={-1}>Citation checks</h2>
             <h3>Bibliographic metadata</h3>
             {isManual ? <UserSuppliedBadge /> : selectedSaved ? <VerificationBadge status={selectedSaved.verification} /> : <span className="badge neutral"><Info size={15} aria-hidden="true" />Check when saved</span>}
             {selectedSaved?.verification === "verified" && <p>The DOI, title, first author and publication year match Crossref.</p>}
@@ -229,11 +249,6 @@ export function Literature({ projectId, title, initialSources, initialSource, in
             </div>
           </aside>
         </div>
-        <p className={selectedSaved ? "badge success saved-note" : "sr-only"} role="status" aria-atomic="true">
-          {selectedSaved && <><Bookmark size={15} aria-hidden="true" />Saved to your project
-            {selectedSaved.verification === "verified" && <span className="sr-only">. Bibliographic metadata verified.</span>}
-          </>}
-        </p>
         {duplicates && <Modal title="Review similar sources" onClose={() => { setDuplicates(null); setSourceError(""); }}>
           <DuplicateReviewDetails projectId={projectId} review={duplicates.details} saving={saving} error={sourceError}
             onBack={() => { setDuplicates(null); setSourceError(""); }}

@@ -9,7 +9,7 @@ import { findRecheck } from "@/lib/review-model";
 import type { RequiredCheck } from "@/lib/claim-reassessment";
 import type { RunListener } from "@/lib/etta-receipt";
 import { ProjectRequestError, requestJson } from "@/lib/api-client";
-import { claimAccessLabels, claimConsent, metadataOnlyConsent, claimLabels, claimStatuses, indexClaimParagraphs, locateClaim, markFootnotes, validClaimText,
+import { claimAccessLabels, confirmClaimReview, claimConsent, metadataOnlyConsent, claimLabels, claimStatuses, indexClaimParagraphs, locateClaim, markFootnotes, validClaimText,
   type ClaimAssessment, type ClaimSpan, type ClaimStatus, type PendingReassessment } from "@/lib/claims";
 import { passagePath, sourcePath, type Draft, type EvidenceResult } from "@/lib/workflow";
 import { Modal } from "@/components/primitives";
@@ -97,11 +97,31 @@ function AssessmentDetails({ path, projectId, assessment, title, currentVersion,
     setPending(true);
     setError("");
     try {
-      const result = await post<{ assessment: ClaimAssessment }>(path, {
-        action: "review", id: assessment.id, version: assessment.review_version, status: review, note,
-      }, controller.signal);
+      let saved = null;
+      try {
+        const response = await post<{ assessment: unknown }>(path, {
+          action: "review", id: assessment.id, version: assessment.review_version, status: review, note,
+        }, AbortSignal.any([controller.signal, AbortSignal.timeout(25_000)]));
+        saved = confirmClaimReview(assessment, review, note, response.assessment);
+      } catch (failure) {
+        if (failure instanceof ProjectRequestError && failure.status >= 400 && failure.status < 500 &&
+            failure.status !== 409) throw failure;
+      }
+      if (!saved && !controller.signal.aborted) {
+        // Never repeat the write. A concurrent edit must not dismiss the local note.
+        const panel = await requestJson<{ assessments: ClaimAssessment[] }>(path, {
+          cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
+        }).catch(() => null);
+        const match = Array.isArray(panel?.assessments) && panel.assessments.find(item => item?.id === assessment.id);
+        saved = confirmClaimReview(assessment, review, note, match);
+      }
       if (!controller.signal.aborted) {
-        onReviewed(result.assessment);
+        if (!saved) {
+          setError("We couldn’t confirm this review. Copy your note before reopening saved checks to compare the latest decision.");
+          return;
+        }
+        setNote(saved.reviewer_note);
+        onReviewed(saved);
         editReview(false);
       }
     } catch (failure) {
@@ -155,7 +175,7 @@ function AssessmentDetails({ path, projectId, assessment, title, currentVersion,
           setReview(assessment.reviewer_status ?? "");
           editReview(false);
         }}>Cancel review</button>
-        <button className="button primary" type="submit" disabled={pending || !review || !note.trim()}>{pending ? "Saving…" : "Save review"}</button>
+        <button className="button primary" type="submit" aria-disabled={pending} disabled={!review || !note.trim()}>{pending ? "Saving…" : "Save review"}</button>
       </div>
     </form> : <button type="button" ref={reviewButton} className="button secondary" onClick={() => editReview(true)}>Review assessment</button>}
   </article>;
@@ -243,6 +263,9 @@ export function ClaimCheck({ projectId, selected: initialSelection, citations, s
   const [uncertain, setUncertain] = useState(false);
   const [recovering, setRecovering] = useState(false);
   const lookupButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (uncertain && !pending) lookupButton.current?.focus();
+  }, [uncertain, pending]);
   useEffect(() => () => active.current?.abort(), []);
   useEffect(() => {
     if (initialSelection && !attempt) return;
@@ -365,7 +388,6 @@ export function ClaimCheck({ projectId, selected: initialSelection, citations, s
             setUncertain(true);
             setError(metadataOnly ? "We couldn’t confirm that this check was saved."
               : "We couldn’t confirm a saved assessment. The original request may have used Etta tokens. Sending again may use more.");
-            requestAnimationFrame(() => lookupButton.current?.focus());
             return;
           }
           saved = reply.assessment;

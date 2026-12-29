@@ -40,6 +40,17 @@ export type ClaimAssessment = {
   reassesses?: string[];
 };
 
+// A review only changes these three fields. Keep the original evidence even if
+// an interrupted response is recovered from the saved checks panel.
+export function confirmClaimReview(previous: ClaimAssessment, status: ClaimStatus, note: string, response: unknown) {
+  if (!response || typeof response !== "object") return null;
+  const saved = response as Partial<ClaimAssessment>;
+  if (saved.id !== previous.id || saved.source_id !== previous.source_id ||
+      saved.draft_version !== previous.draft_version || saved.review_version !== previous.review_version + 1 ||
+      saved.reviewer_status !== status || saved.reviewer_note !== note.trim()) return null;
+  return { ...previous, review_version: saved.review_version, reviewer_status: status, reviewer_note: saved.reviewer_note };
+}
+
 export type PendingReassessment = Pick<ClaimAssessment, "id" | "draft_version" | "paragraph_no" | "span_start"
   | "span_end" | "claim" | "source_id"> & { requires_reviewer: boolean };
 

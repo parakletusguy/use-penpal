@@ -285,6 +285,23 @@ test("test checkout binds a synthetic owner before redirect and accepts only sig
     assert.equal(subscriptions.length, 1);
     // Keep the provider-facing route independent from a browser session and the checkout switch.
     process.env.PENPAL_PAYSTACK_TEST_CHECKOUT = "0";
+    const paused = await approved.request("/app/settings/billing");
+    assert.match(paused.html, /test checkout is awaiting confirmation/);
+    assert.match(paused.html, /Refresh billing status/);
+    assert.match(paused.html, /report a pending test checkout/);
+    assert.doesNotMatch(paused.html, /continue there|Open test checkout|switch test plan|no billing history/);
+    assert.doesNotMatch((await outsider.request("/app/settings/billing")).html, /test checkout is awaiting confirmation/);
+    await attempt(404);
+    process.env.PENPAL_PAYSTACK_TEST_CHECKOUT = randomUUID();
+    enrollment = { status: "participating", cohort: "trca-january" };
+    const free = await approved.request("/app/settings/billing");
+    assert.match(free.html, /Test checkout is paused/);
+    assert.doesNotMatch(free.html, /continue there|Open test checkout|switch test plan/);
+    await attempt(403);
+    assert.deepEqual(calls, []);
+    assert.equal(subscriptions.length, 1);
+    enrollment = null;
+    process.env.PENPAL_PAYSTACK_TEST_CHECKOUT = "0";
     charge = { domain: "test", integration: merchant, amount, reference: ref, id: 54321, currency: "NGN", status: "success" };
     const raw = Buffer.from(JSON.stringify({ event: "charge.success", data: charge }, null, 2) + "\n");
     async function deliver(body, status, signed = raw) {

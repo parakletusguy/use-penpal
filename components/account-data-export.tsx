@@ -2,6 +2,7 @@
 
 import { useLayoutEffect, useRef, useState } from "react";
 import { folderLabels, projectFolders } from "@/lib/project-management";
+import { preparePrivacyArchive } from "@/lib/privacy-archive";
 import { type ActiveExport, expireExport, sameProject } from "@/lib/privacy-client";
 
 type Project = { id: string; title: string; lifecycle: string; created_at: string };
@@ -41,21 +42,12 @@ export function AccountDataExport({ projects, accountBlocked, accountRevision, s
     const { signal } = operation;
     setState({ status: "working" });
     try {
-      const query = project ? "?" + new URLSearchParams({ project: project.id }) : "";
-      const response = await fetch("/api/account/data-export" + query, { cache: "no-store", signal });
-      if (!response.ok) {
-        const data = await response.json();
-        throw new Error(typeof data.error === "string" ? data.error : "The archive could not be prepared.");
-      }
-      if (response.headers.get("content-type") !== "application/zip") throw new Error("The archive could not be prepared.");
-      const archive = await response.blob();
+      const { archive, name, historyIncluded } = await preparePrivacyArchive(project?.id ?? null, signal);
       if (signal.aborted) return;
       const url = URL.createObjectURL(archive);
       // The download belongs to this request and expires when its scope changes.
       signal.addEventListener("abort", () => URL.revokeObjectURL(url), { once: true });
-      setState({ status: "ready", url, project,
-        historyIncluded: response.headers.get("X-PenPal-Reassessment-History") === "included",
-        name: project ? `penpal-project-${project.id}.zip` : "penpal-account-data.zip" });
+      setState({ status: "ready", url, project, name, historyIncluded });
     } catch (error) {
       if (signal.aborted) return;
       active.current = null;
@@ -98,7 +90,7 @@ export function AccountDataExport({ projects, accountBlocked, accountRevision, s
       {state.status === "expired" && <p>Project deletion changed this export. Prepare a new ZIP to download your data.</p>}
       {statusUnavailable ? <p>Refresh deletion status below before preparing an export.</p>
         : accountBlocked && <p>Account exports are paused until project deletion is resolved. Check deletion status below.</p>}
-      {working && <p>Preparing your archive…</p>}
+      {working && <p>Preparing and verifying your ZIP…</p>}
       {state.status === "ready" && (!state.project || state.project.id === current?.id) && <div className="form-stack">
         <p>{state.project ? projectLabel(state.project) : "This ZIP includes your account records and all stored projects."}</p>
         {!state.historyIncluded && <p className="notice warning">Reassessment history could not be confirmed for every project.

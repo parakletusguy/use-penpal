@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import type { ModelUsageGuard } from "../lib/model-budget.ts";
 import test from "node:test";
 import { assessClaimEvidence } from "../lib/claim-provider.ts";
-import { claimRequest, indexClaimParagraphs, locateClaim, readClaimSpan } from "../lib/claims.ts";
+import { confirmClaimReview, type ClaimAssessment, claimRequest, indexClaimParagraphs, locateClaim, readClaimSpan } from "../lib/claims.ts";
 import type { Draft } from "../lib/workflow.ts";
 
 const fixtureBudget: ModelUsageGuard = (_model, _estimate, execute) => execute(() => undefined);
@@ -151,4 +151,19 @@ test("a grounded claim needs one completed assistant answer without tool request
   for (output of invalid) await assert.rejects(run, /Incomplete evidence response/);
   output = [{ type: "reasoning", summary: [] }, answer];
   assert.equal((await run()).status, "supported");
+});
+
+test("a recovered decision must match the claim, source, revision, next version and exact edits", () => {
+  const original: ClaimAssessment = { id, source_id: sourceId, draft_version: 3, paragraph_no: 1,
+    span_start: 0, span_end: claim.length, claim, evidence_access: "abstract", status: "partial",
+    model: null, excerpt: null, rationale: "Original", assessment_version: "v1", text_id: null, passage_no: null,
+    reviewer_note: null, reviewer_status: null, created_at: "2026-12-29", review_version: 2 };
+  const expected = { ...original, reviewer_status: "unsupported", reviewer_note: "Association only", review_version: 3 };
+  const confirm = (value: unknown) => confirmClaimReview(original, "unsupported", " Association only ", value);
+  assert.deepEqual(confirm({ ...expected, rationale: "Unexpected" }), expected);
+  for (const change of [{ id: sourceId }, { source_id: id }, { draft_version: 4 }, { review_version: 2 },
+    { review_version: 4 }, { reviewer_status: "supported" }, { reviewer_note: "Another decision" }]) {
+    assert.equal(confirm({ ...expected, ...change }), null);
+  }
+  assert.equal(confirm(null), null);
 });

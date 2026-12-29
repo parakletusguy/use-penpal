@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useId, useRef, useState } from "react";
 import { EttaAvatar, Modal } from "@/components/primitives";
 import { requestJson } from "@/lib/api-client";
-import { reviewCategories, reviewClaimLabel, reviewRecheckPath, reviewSeverity, reviewWritingPath, type ReviewDecision, type ReviewFinding,
+import { confirmedReviewDecision, reviewCategories, reviewClaimLabel, reviewDecisionLabel, reviewRecheckPath, reviewSeverity, reviewWritingPath, type ReviewDecision, type ReviewFinding,
   type ReviewLocation, type ReviewReport, type ReviewState } from "@/lib/review-model";
 import { reviewQueue } from "@/lib/review-queue";
 import { downloadSheet } from "@/lib/spreadsheet-csv";
@@ -27,8 +27,8 @@ function FindingLocation({ projectId, version, location, earlier = false }: {
   </div>;
 }
 
-function DecisionDialog({ projectId, reportVersion, finding, prior, onClose, onSave }: {
-  projectId: string; reportVersion: number; finding: ReviewFinding; prior?: ReviewDecision;
+function DecisionDialog({ projectId, reportVersion, finding, ordinal, prior, onClose, onSave }: {
+  projectId: string; reportVersion: number; finding: ReviewFinding; ordinal: number; prior?: ReviewDecision;
   onClose: () => void; onSave: (saved: ReviewDecision) => void;
 }) {
   const prefix = useId();
@@ -39,22 +39,32 @@ function DecisionDialog({ projectId, reportVersion, finding, prior, onClose, onS
   async function save() {
     setBusy(true);
     setError("");
+    const deadline = AbortSignal.timeout(15_000);
+    const input = { draftVersion: reportVersion, findingKey: finding.key, version: prior?.version ?? 0, state, note };
     try {
-      const { decision } = await requestJson<{ decision: ReviewDecision }>(`/api/projects/${projectId}/review`, {
-        method: "PATCH", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(15_000),
-        body: JSON.stringify({ draftVersion: reportVersion, findingKey: finding.key, version: prior?.version ?? 0, state, note }),
+      const receipt = await requestJson<unknown>(`/api/projects/${projectId}/review`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" }, signal: deadline, redirect: "error",
+        body: JSON.stringify(input),
       });
+      deadline.throwIfAborted();
+      const decision = confirmedReviewDecision(receipt, input);
+      if (!decision) throw new Error("PenPal could not confirm this decision. Your note is still here. Try saving again.");
       onSave(decision);
-    } catch (fault) { setError(message(fault)); }
+    } catch (fault) {
+      setError(deadline.aborted || fault instanceof TypeError
+        ? "PenPal could not confirm the save. Check your connection and try again with the same note." : message(fault));
+    }
     finally { setBusy(false); }
   }
-  return <Modal title="Record review decision" onClose={onClose} dismissible={!busy}>
+  return <Modal title={<>{prior ? "Change review decision" : "Record review decision"}
+    <span className="sr-only"> {reviewDecisionLabel(finding, ordinal)}</span></>} onClose={onClose} dismissible={!busy}>
     <p>{finding.title}</p>
+    <p className="profile-field-note">Revision {reportVersion + 1} · Finding {ordinal}
+      {finding.location?.paragraph && " · Paragraph " + finding.location.paragraph}</p>
     {finding.claim && <p>{reviewClaimLabel(finding.claim)}</p>}
     {finding.reassessment ? <p className="notice warning">A review decision cannot replace missing evidence.
       Recheck the claim in Write or revise the manuscript, then refresh the review.</p>
       : finding.severity === "critical" && <p className="notice warning">Correct this issue in the manuscript or source record and refresh the review. Acknowledging it keeps it in the critical queue.</p>}
-    {error && <p className="notice warning" role="alert">{error}</p>}
     <form className="form-stack" onSubmit={(event) => { event.preventDefault(); if (!busy) void save(); }}>
       <div className="field">
         <label htmlFor={prefix + "-state"}>Review status</label>
@@ -70,7 +80,9 @@ function DecisionDialog({ projectId, reportVersion, finding, prior, onClose, onS
         <label htmlFor={prefix + "-note"}>Review note (optional)</label>
         <textarea id={prefix + "-note"} value={note} maxLength={500} rows={3} disabled={busy} onChange={(event) => setNote(event.target.value)} />
       </div>
-      <div><button className="button primary" type="submit" disabled={busy}>{busy ? "Saving…" : "Save decision"}</button></div>
+      <p className={error ? "notice warning" : "sr-only"} role="alert" aria-atomic="true">{error}</p>
+      <p className="sr-only" role="status" aria-atomic="true">{busy && "Saving review decision…"}</p>
+      <div><button className="button primary" type="submit" aria-disabled={busy || undefined}>{busy ? "Saving…" : "Save decision"}</button></div>
     </form>
   </Modal>;
 }
@@ -246,19 +258,21 @@ export function ManuscriptReview({ projectId, projectTitle }: { projectId: strin
               {finding.reassessment ? "Open source to attach evidence" : "Open source"}{claim && " for claim check " + claim.ordinal} · {source.title}
             </Link>}
           {decision?.note && <p className="preparation-text">{decision.note}</p>}
-          <div className="project-action-buttons"><button className="button secondary" type="button" onClick={() => select(finding)} disabled={loading || Boolean(error)}>
+          <div className="project-action-buttons"><button className="button secondary" type="button" onClick={() => {
+            setNotice(""); select(finding);
+          }} disabled={loading || Boolean(error)}>
             {decision ? "Change review decision" : "Record review decision"}
-            {claim && <span className="sr-only"> for claim check {claim.ordinal}</span>}</button>
+            <span className="sr-only"> {reviewDecisionLabel(finding, index + 1)}</span></button>
             {index + 1 < visible.length && <button type="button" className="text-button inline-link"
               onClick={() => document.getElementById(filterId + "-finding-" + (index + 1))?.focus()}>Next finding</button>}
           </div>
         </article>;
       })}
     </>}
-    {selected && report && <DecisionDialog projectId={projectId} reportVersion={report.version} finding={selected}
+    {selected && report && <DecisionDialog projectId={projectId} reportVersion={report.version} finding={selected} ordinal={visible.indexOf(selected) + 1}
       prior={decisions.get(selected.key)} onClose={() => select(undefined)} onSave={(decision) => {
         setReport((previous) => previous && { ...previous, decisions: [...previous.decisions.filter(({ finding_key }) => finding_key !== decision.finding_key), decision] });
-        setNotice("Review decision saved."); select(undefined);
+        setNotice("Review decision saved. " + states[decision.state] + " · Revision " + (report.version + 1) + "."); select(undefined);
         const index = visible.findIndex(item => item.key === selected.key);
         window.requestAnimationFrame(() => {
           if (document.activeElement !== document.body) return;
