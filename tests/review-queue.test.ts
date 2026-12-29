@@ -75,3 +75,17 @@ test("an invalid resolved decision never hides a critical finding from the corre
   assert.equal(queue.resolved, 0);
   assert.deepEqual(queue.correctionList("Report")[1].slice(6, 8), ["open", true]);
 });
+
+test("review announcements distinguish incomplete coverage from a clear revision, independent of filters", () => {
+  const report: ReviewReport = { version: 4, profileVersion: 1, limited: true, findings: [], decisions: [] };
+  assert.equal(reviewQueue(undefined, all).summary, "");
+  const incomplete = reviewQueue(report, all).summary;
+  assert.match(incomplete, /Review incomplete.*Revision 5.*checks that finished/);
+  assert.doesNotMatch(incomplete, /no issues/i);
+  assert.match(reviewQueue({ ...report, limited: false }, all).summary, /Revision 5.*no issues/);
+  const filtered = reviewQueue({ ...report, findings: [finding("a", "critical"), finding("b", "major")],
+    decisions: [decision("b", "resolved")] }, { ...all, filter: "suggestion" });
+  assert.equal(filtered.visible.length, 0);
+  assert.match(filtered.summary, /Review incomplete.*Revision 5.*1 critical · 0 to review · 1 resolved/);
+  assert.doesNotMatch(filtered.summary, /Private/);
+});

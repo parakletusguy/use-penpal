@@ -111,16 +111,23 @@ async function existingAssessment(session: Session, projectId: string, id: strin
   return data;
 }
 
-function sameRequest(record: ClaimAssessment, input: ClaimAssessmentInput) {
+function sameRequest(record: ClaimAssessment, input: Omit<ClaimAssessmentInput, "action">) {
   return (input.consent !== metadataOnlyConsent || record.evidence_access === "metadata-only") &&
     record.source_id === input.sourceId && record.draft_version === input.draftVersion &&
     record.paragraph_no === input.span.paragraph && record.span_start === input.span.from && record.span_end === input.span.to &&
     record.text_id === (input.passage?.text_id ?? null) && record.passage_no === (input.passage?.passage_no ?? null);
 }
 
-export async function checkClaim(session: Session, projectId: string, input: ClaimAssessmentInput, signal: AbortSignal) {
+// A lost response must be recoverable without reserving usage or dispatching another check.
+export async function lookupClaim(session: Session, projectId: string, input: Omit<ClaimAssessmentInput, "action">) {
   const known = await existingAssessment(session, projectId, input.id);
-  if (known) return sameRequest(known, input) ? known : "stale" as const;
+  if (!known) return null;
+  return sameRequest(known, input) ? known : "stale" as const;
+}
+
+export async function checkClaim(session: Session, projectId: string, input: ClaimAssessmentInput, signal: AbortSignal) {
+  const known = await lookupClaim(session, projectId, input);
+  if (known) return known;
   const [project, source] = await Promise.all([
     getProject(session, projectId), getSavedSource(session, projectId, input.sourceId),
   ]);

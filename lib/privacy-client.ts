@@ -16,14 +16,30 @@ export function sameProject(a: Target, b: Target) {
   return a.id === b.id && a.created_at === b.created_at;
 }
 
-// A request can be accepted before its receipt can be read. Keep that project
-// out of new downloads until status is known, including after a lost response.
-export function privacyScope<T extends Target>(projects: T[] | null, receipts: Receipt[] | null, submitting: Target | null) {
+// A deletion receipt is permanent for this account. An interrupted read or an
+// older poll must never remove a known request or undo its completion.
+export function mergeReceipts(previous: Receipt[] | null, next: Receipt[] | null) {
+  if (!next) return previous;
+  if (!previous?.length) return next;
+  const remaining = new Map(previous.map(row => [row.id, row]));
+  const merged = next.map(row => {
+    const known = remaining.get(row.id);
+    remaining.delete(row.id);
+    return known?.completed_at ? known : row;
+  });
+  return [...merged, ...remaining.values()];
+}
+
+// A submission can be accepted before the receipt can be read. Keep only the
+// affected projects out of the pickers until each matching receipt arrives.
+export function privacyScope<T extends Target>(projects: T[] | null, receipts: Receipt[] | null, submitted: Target[]) {
   const removed = new Set(receipts?.map(item => item.project_id + ":" + item.project_created_at));
-  if (submitting) removed.add(submitting.id + ":" + submitting.created_at);
+  const unresolved = submitted.filter(item => !removed.has(item.id + ":" + item.created_at));
+  for (const item of unresolved) removed.add(item.id + ":" + item.created_at);
   return {
     available: projects?.filter(item => !removed.has(item.id + ":" + item.created_at)) ?? null,
-    accountBlocked: !!submitting || !!receipts?.some(item => !item.completed_at),
+    unresolved,
+    accountBlocked: !receipts || !!unresolved.length || receipts.some(item => !item.completed_at),
     accountRevision: receipts?.map(item => item.id).join(",") ?? "unknown",
   };
 }

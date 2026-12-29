@@ -32,6 +32,16 @@ test("the claim span binds to exact draft text and a citation from its paragraph
   assert.equal(claimRequest.safeParse({ ...assess, consent: "claim-evidence-v1", span: { ...span, to: 0 } }).success, false);
 });
 
+test("an interrupted claim lookup requires the same exact evidence and valid request shape", () => {
+  const lookup = { action: "lookup", id, sourceId, draftVersion: 2, span: { paragraph: 0, from: 1, to: 13 },
+    passage: { text_id: id, passage_no: 1 }, consent: "claim-evidence-v1" };
+  assert.deepEqual(claimRequest.parse(lookup), lookup);
+  for (const change of [{ consent: "claim-metadata-only-v1" }, { id: "unknown" }, { span: { ...lookup.span, to: 1 } },
+    { claim: "do not send" }, { action: "retry" }]) {
+    assert.equal(claimRequest.safeParse({ ...lookup, ...change }).success, false);
+  }
+});
+
 test("saved checks select only the original trimmed occurrence in the same revision", () => {
   const prefix = "🧪 Trial. " + claim;
   const draft: Draft = { type: "doc", content: [

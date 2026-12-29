@@ -13,6 +13,23 @@ const date = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "sh
 const showDate = (value: string) => date.format(new Date(value)) + " UTC";
 const ratings = ["Not useful", "Slightly useful", "Moderately useful", "Useful", "Very useful"];
 
+function PilotFeedback({ state }: { state: NonNullable<Awaited<ReturnType<typeof savePilotDecision>>> }) {
+  const message = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    const active = document.activeElement;
+    if (active === document.body || active === message.current?.closest("dialog") ||
+        (active && message.current?.closest("form")?.contains(active))) {
+      message.current?.focus();
+    }
+  }, [state]);
+  return <div>
+    <p ref={message} tabIndex={-1} role={state.kind === "error" ? "alert" : "status"}
+      className={state.kind === "error" ? "notice warning" : undefined}>{state.message}</p>
+    {state.kind === "error" && <button type="button" className="button secondary"
+      onClick={() => window.location.replace("/app/settings/pilot")}>Check pilot status</button>}
+  </div>;
+}
+
 function JoinPilot({ ownerId }: { ownerId: string }) {
   const [state, submit, pending] = useActionState(savePilotDecision, null);
   return <form className="form-stack" action={submit}>
@@ -21,26 +38,31 @@ function JoinPilot({ ownerId }: { ownerId: string }) {
     <input type="hidden" name="version" value={pilotConsentVersion} />
     <label className="check"><input type="checkbox" name="consent" required disabled={pending} />
       I agree to take part and allow PenPal to count my pilot activity.</label>
-    {state?.kind === "error" && <p role="alert" className="notice warning">{state.message}</p>}
+    {!pending && state && <PilotFeedback state={state} />}
     <div><button className="button" disabled={pending}>{pending ? "Joining…" : "Join pilot"}</button></div>
   </form>;
 }
 
 function PilotRating({ ownerId, rating }: { ownerId: string; rating: number | null }) {
   const [state, submit, pending] = useActionState(savePilotDecision, null);
+  const [selected, setSelected] = useState(String(rating ?? ""));
+  const [edited, setEdited] = useState(false);
   return <section className="panel detail-panel form-stack" aria-labelledby="pilot-rating-title">
     <div><h2 id="pilot-rating-title">Rate Etta’s help</h2><p>Sharing your rating is optional.</p></div>
-    <form className="form-stack" action={submit}>
+    {rating !== null && <p>Saved rating · {rating} of 5 — {ratings[rating - 1]}</p>}
+    {/* A server action can return an unconfirmed save. Keep the selected option through the form reset. */}
+    <form className="form-stack" action={submit} onSubmit={() => setEdited(false)} onReset={event => event.preventDefault()}>
       <input type="hidden" name="expectedOwnerId" value={ownerId} />
       <input type="hidden" name="action" value="rate" />
       <div className="field">
         <label htmlFor="pilot-score">How useful was Etta for your research task?</label>
-        <select id="pilot-score" name="rating" defaultValue={rating ?? ""} required disabled={pending}>
+        <select id="pilot-score" name="rating" value={selected} required disabled={pending}
+          onChange={event => { setSelected(event.target.value); setEdited(true); }}>
           <option value="">Choose a rating</option>
           {ratings.map((label, index) => <option key={label} value={index + 1}>{index + 1} — {label}</option>)}
         </select>
       </div>
-      {state && <p role={state.kind === "error" ? "alert" : "status"} className={state.kind === "error" ? "notice warning" : undefined}>{state.message}</p>}
+      {!pending && !edited && state && <PilotFeedback state={state} />}
       <div><button className="button secondary" disabled={pending}>{pending ? "Saving…" : "Save rating"}</button></div>
     </form>
   </section>;
@@ -48,23 +70,28 @@ function PilotRating({ ownerId, rating }: { ownerId: string; rating: number | nu
 
 function WithdrawPilot({ ownerId }: { ownerId: string }) {
   const [open, setOpen] = useState(false);
-  const [state, submit, pending] = useActionState(savePilotDecision, null);
   return <div>
     <button className="button secondary" type="button" onClick={() => setOpen(true)}>Withdraw from pilot</button>
-    {open && <Modal title="Withdraw from the pilot?" onClose={() => setOpen(false)} dismissible={!pending}>
-      <form className="form-stack" action={submit}>
-        <input type="hidden" name="expectedOwnerId" value={ownerId} />
-        <input type="hidden" name="action" value="withdraw" />
-        <input type="hidden" name="confirm" value="yes" />
-        <p>PenPal will exclude your activity and rating from future pilot reports. You can continue using your saved projects.</p>
-        {state?.kind === "error" && <p role="alert" className="notice warning">{state.message}</p>}
-        <div className="heading-actions">
-          <button className="button secondary" type="button" disabled={pending} onClick={() => setOpen(false)}>Keep participating</button>
-          <button className="button" disabled={pending}>{pending ? "Withdrawing…" : "Withdraw"}</button>
-        </div>
-      </form>
-    </Modal>}
+    {open && <WithdrawalConfirmation ownerId={ownerId} close={() => setOpen(false)} />}
   </div>;
+}
+
+function WithdrawalConfirmation({ ownerId, close }: { ownerId: string; close: () => void }) {
+  const [state, submit, pending] = useActionState(savePilotDecision, null);
+  return <Modal title="Withdraw from the pilot?" onClose={close} dismissible={!pending}>
+    <form className="form-stack" action={submit}>
+      <input type="hidden" name="expectedOwnerId" value={ownerId} />
+      <input type="hidden" name="action" value="withdraw" />
+      <input type="hidden" name="confirm" value="yes" />
+      <p>PenPal will remove your rating and exclude your activity from future pilot reports.
+        Your projects will stay available. You can’t rejoin with this invitation.</p>
+      {!pending && state && <PilotFeedback state={state} />}
+      <div className="heading-actions">
+        <button className="button secondary" type="button" disabled={pending} onClick={close}>Cancel</button>
+        <button className="button" disabled={pending}>{pending ? "Withdrawing…" : "Withdraw"}</button>
+      </div>
+    </form>
+  </Modal>;
 }
 
 export function PilotTaskGuide({ cohort, projects }: {
@@ -125,21 +152,28 @@ export function PilotParticipation({ ownerId, enrollment, enabled, children }: {
 }) {
   const { status, consentedAt, opensAt, closesAt } = enrollment;
   const taskHeading = useRef<HTMLHeadingElement>(null);
+  const participationStatus = useRef<HTMLParagraphElement>(null);
   const previousStatus = useRef(status);
   useEffect(() => {
     if (previousStatus.current === "invited" && status === "participating") taskHeading.current?.focus();
+    if (previousStatus.current !== "withdrawn" && status === "withdrawn") participationStatus.current?.focus();
     previousStatus.current = status;
   }, [status]);
   const statusLabel = {
     upcoming: `Your invitation opens ${showDate(opensAt)}.`,
     invited: enabled ? "You’ve been invited to join." : "Joining is temporarily paused.",
-    participating: `You’re taking part through ${showDate(closesAt)}.`,
+    participating: enabled ? "You’re taking part through " + showDate(closesAt) + "."
+      : "Pilot tasks and ratings are paused. You can still withdraw.",
     closed: "This pilot cohort has ended.",
-    withdrawn: "You’ve withdrawn from the pilot.",
+    withdrawn: "You’ve withdrawn from the pilot. Future reports will exclude your activity and rating.",
   }[status];
   return <>
     <section className="panel detail-panel form-stack" aria-labelledby="pilot-cohort-title">
-      <div><h2 id="pilot-cohort-title">{pilotCohorts[enrollment.cohort]}</h2><p role="status">{statusLabel}</p></div>
+      <div><h2 id="pilot-cohort-title">{pilotCohorts[enrollment.cohort]}</h2>
+        <p ref={participationStatus} tabIndex={-1} role="status">{statusLabel}</p></div>
+      {status === "withdrawn" && <div><Link href="/app" className="button secondary">Your projects</Link></div>}
+      {consentedAt && status !== "withdrawn" && <p>You joined on {showDate(consentedAt)}.
+        Withdrawing removes your rating from PenPal and excludes your activity from future pilot reports.</p>}
       {(status === "upcoming" || status === "invited") && <p>Participation is optional. PenPal uses saved activity dates
         from projects, searches, sources, evidence, and drafts. Pilot reports contain totals for activity, reported Etta token
         use, and optional ratings. Your projects stay private. You can withdraw at any time.</p>}

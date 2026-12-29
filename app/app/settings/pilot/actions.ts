@@ -2,7 +2,8 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { pilotEnabled } from "@/lib/pilot";
+import { pilotEnabled, readPilotEnrollment } from "@/lib/pilot";
+import { confirmPilotDecision } from "@/lib/pilot-decision";
 import { pilotConsentVersion } from "@/lib/pilot-consent";
 import { getSession, writer } from "@/lib/supabase";
 
@@ -28,16 +29,16 @@ export async function savePilotDecision(_state: PilotState, form: FormData): Pro
     if (!expectedOwner.success || expectedOwner.data !== session.id) {
       return reply("The signed-in account changed. Reload the TRCA pilot page before continuing.");
     }
-    const { data, error } = await writer().rpc("update_research_pilot", {
+    const result = await confirmPilotDecision(action, () => writer().rpc("update_research_pilot", {
       p_owner_id: session.id,
       p_action: action.action,
       p_consent_version: action.action === "join" ? action.version : null,
       p_rating: action.action === "rate" ? action.rating : null,
-    });
-    if (error) throw error;
-    if (data !== "saved") return reply("This action is unavailable for your invitation.");
+    }), () => readPilotEnrollment(session.id));
+    if (result === "unavailable") return reply("This action is unavailable for your invitation.");
+    if (result === "uncertain") return reply("We couldn’t confirm your change. Check your pilot status before trying again.");
   } catch {
-    return reply("The change could not be saved. Try again.");
+    return reply("We couldn’t check your pilot status. Reload this page before trying again.");
   }
   revalidatePath("/app/settings/pilot");
   return { kind: "saved", message: action.action === "rate" ? "Rating saved." : "Participation updated." };

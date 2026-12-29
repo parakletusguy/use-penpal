@@ -15,8 +15,8 @@ function projectLabel(project: Project, picker = false) {
   return project.title + " · " + location + " · ID ending in " + project.id.slice(-8);
 }
 
-export function AccountDataExport({ projects, accountBlocked, accountRevision }: {
-  projects: Project[] | null; accountBlocked: boolean; accountRevision: string;
+export function AccountDataExport({ projects, accountBlocked, accountRevision, statusUnavailable }: {
+  projects: Project[] | null; accountBlocked: boolean; accountRevision: string; statusUnavailable: boolean;
 }) {
   const [selected, setSelected] = useState<Project | null>(projects?.[0] ?? null);
   const [state, setState] = useState<ExportState>({ status: "idle" });
@@ -79,7 +79,7 @@ export function AccountDataExport({ projects, accountBlocked, accountRevision }:
     </div>
     {projects === null ? <p className="notice warning">The project list is unavailable. Reload to try again.</p>
       : projects.length > 0 && <label className="field form-stack">Project
-        <select value={current?.id ?? ""} onChange={(event) => {
+        <select disabled={statusUnavailable} value={current?.id ?? ""} onChange={(event) => {
           active.current?.controller.abort();
           active.current = null;
           setState({ status: "idle" });
@@ -90,13 +90,14 @@ export function AccountDataExport({ projects, accountBlocked, accountRevision }:
         </select>
       </label>}
     <div className="heading-actions">
-      {current && <button type="button" className="button" disabled={working}
+      {current && <button type="button" className="button" disabled={working || statusUnavailable}
         onClick={(event) => void prepare(current, event.currentTarget)}>Prepare project export</button>}
       <button type="button" className="button secondary" disabled={working || accountBlocked} onClick={(event) => void prepare(null, event.currentTarget)}>Prepare account export</button>
     </div>
     <div role="status">
       {state.status === "expired" && <p>Project deletion changed this export. Prepare a new ZIP to download your data.</p>}
-      {accountBlocked && <p>Account exports are paused until project deletion is resolved. Check deletion status below.</p>}
+      {statusUnavailable ? <p>Refresh deletion status below before preparing an export.</p>
+        : accountBlocked && <p>Account exports are paused until project deletion is resolved. Check deletion status below.</p>}
       {working && <p>Preparing your archive…</p>}
       {state.status === "ready" && (!state.project || state.project.id === current?.id) && <div className="form-stack">
         <p>{state.project ? projectLabel(state.project) : "This ZIP includes your account records and all stored projects."}</p>

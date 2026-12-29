@@ -2,23 +2,11 @@ import Link from "next/link";
 import { AccountDeletionControl } from "@/components/account-deletion";
 import { PrivateFeedback, ProjectPrivacy } from "@/components/privacy-requests";
 import { AppHeader } from "@/components/shell";
-import { readDeletionReceipts } from "@/lib/privacy-requests";
+import { listExportProjects, readDeletionReceipts } from "@/lib/privacy-requests";
 import { accountDeletionEnabled } from "@/lib/account-deletion";
 import { requireSession } from "@/lib/supabase";
 
 export const metadata = { title: "Data and privacy" };
-
-async function listExportProjects({ client, id }: Awaited<ReturnType<typeof requireSession>>) {
-  const projects: Array<{ id: string; title: string; lifecycle: string; created_at: string }> = [];
-  const pageSize = 200;
-  for (let start = 0; ; start += pageSize) {
-    const { data, error } = await client.from("research_projects").select("id,title,lifecycle,created_at")
-      .eq("owner_id", id).order("title").order("id").range(start, start + pageSize - 1);
-    if (error) throw error;
-    projects.push(...data);
-    if (data.length < pageSize) return projects;
-  }
-}
 
 export default async function PrivacySettings() {
   const session = await requireSession();

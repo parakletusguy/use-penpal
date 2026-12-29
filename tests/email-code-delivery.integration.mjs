@@ -618,6 +618,24 @@ test("preview email codes open the workspace and authenticate citation and datas
     assert.equal(savedClaim.excerpt, evidenceQuote);
     assert.equal(savedClaim.text_id, evidenceId);
     assert.equal(savedClaim.passage_no, passages[0].passage_no);
+    // A lost browser response can be reconciled without making another model request.
+    const lookup = { ...input, action: "lookup" };
+    const recoveredClaim = await request(claimsApi, lookup);
+    assert.equal(recoveredClaim.status, 200);
+    assert.equal(recoveredClaim.headers.get("x-penpal-etta"), null);
+    assert.deepEqual(JSON.parse(recoveredClaim.html).assessment, savedClaim);
+    const absent = await request(claimsApi, { ...lookup, id: randomUUID() });
+    assert.equal(absent.status, 200);
+    assert.equal(absent.headers.get("x-penpal-etta"), null);
+    assert.deepEqual(JSON.parse(absent.html), { assessment: null });
+    for (const mismatch of [{ draftVersion: input.draftVersion + 1 }, { passage: null },
+      { span: { ...input.span, from: 1 } }, { sourceId: randomUUID() }]) {
+      const stale = await request(claimsApi, { ...lookup, ...mismatch });
+      assert.equal(stale.status, 409);
+      assert.equal(stale.headers.get("x-penpal-etta"), null);
+      assert.equal(JSON.parse(stale.html).assessment, undefined);
+    }
+    assert.equal((await site.newClient().request(claimsApi, lookup)).status, 401);
     const replayClaim = await request(claimsApi, input);
     assert.equal(replayClaim.headers.get("x-penpal-etta"), null);
     assert.deepEqual(JSON.parse(replayClaim.html).assessment, savedClaim);

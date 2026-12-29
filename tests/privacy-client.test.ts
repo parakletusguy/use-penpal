@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { expireExport, privacyScope, readReceipts, requestDeletion, submitAction } from "../lib/privacy-client.ts";
+import { expireExport, mergeReceipts, privacyScope, readReceipts, requestDeletion, submitAction } from "../lib/privacy-client.ts";
 
 const id = "2e1a73a8-eb93-47f1-81f9-ff7ca376ef19";
 const other = "600fbdbd-a840-4b2c-9bc7-c7e20db2f107";
@@ -63,23 +63,23 @@ test("deletion hides only the matching project version while the receipt is bein
   const replacement = { ...project, created_at: receipt.requested_at };
   const projects = [project, sibling, replacement];
   for (const scope of [
-    privacyScope(projects, [], project),
-    privacyScope(projects, null, project),
-    privacyScope(projects, [receipt], null),
-    privacyScope(projects, [{ ...receipt, last_failed_at: receipt.requested_at }], null),
+    privacyScope(projects, [], [project]),
+    privacyScope(projects, null, [project]),
+    privacyScope(projects, [receipt], []),
+    privacyScope(projects, [{ ...receipt, last_failed_at: receipt.requested_at }], []),
   ]) {
     assert.deepEqual(scope.available, [sibling, replacement]);
     assert.ok(scope.accountBlocked);
   }
-  const done = privacyScope(projects, [{ ...receipt, completed_at: receipt.requested_at }], null);
+  const done = privacyScope(projects, [{ ...receipt, completed_at: receipt.requested_at }], []);
   assert.deepEqual(done.available, [sibling, replacement]);
   assert.equal(done.accountBlocked, false);
-  assert.notEqual(done.accountRevision, privacyScope(projects, [], null).accountRevision);
+  assert.notEqual(done.accountRevision, privacyScope(projects, [], []).accountRevision);
 });
 
 test("a deletion aborts account and affected project ZIPs but preserves an unrelated project export", async () => {
   const sibling = { ...project, id: other };
-  const scope = privacyScope([project, sibling], [], project);
+  const scope = privacyScope([project, sibling], [], [project]);
   for (const target of [null, project, sibling]) {
     const controller = new AbortController();
     let revoked = 0;
@@ -102,4 +102,36 @@ test("a newly discovered completed receipt expires an old account ZIP and reused
   const single = { controller: new AbortController(), project, revision: "" };
   assert.ok(expireExport(single, { ...project, created_at: receipt.requested_at }, false, receipt.id));
   assert.ok(single.controller.signal.aborted);
+});
+
+test("an interrupted receipt refresh keeps earlier deletions hidden and unrelated projects available", () => {
+  const second = { ...project, id: other };
+  const third = { ...project, id };
+  const completed = { ...receipt, completed_at: receipt.requested_at };
+  for (const latest of [null, [], [receipt]]) {
+    const confirmed = mergeReceipts([completed], latest);
+    assert.deepEqual(confirmed, [completed]);
+    const scope = privacyScope([project, second, third], confirmed, [second]);
+    assert.deepEqual(scope.available, [third]);
+    assert.deepEqual(scope.unresolved, [second]);
+    assert.ok(scope.accountBlocked);
+  }
+  assert.ok(privacyScope([project], null, []).accountBlocked);
+});
+
+test("each uncertain deletion needs its own project and creation time before account exports resume", () => {
+  const second = { ...project, id: other };
+  const submitted = [project, second];
+  const old = { ...receipt, id: other, project_created_at: receipt.requested_at, completed_at: receipt.requested_at };
+  const done = { ...receipt, completed_at: receipt.requested_at };
+  const partial = mergeReceipts([old], [{ ...done, project_id: other }]);
+  const waiting = privacyScope(submitted, partial, submitted);
+  assert.deepEqual(waiting.unresolved, [project]);
+  assert.deepEqual(waiting.available, []);
+  assert.ok(waiting.accountBlocked);
+  const confirmed = mergeReceipts(partial, [{ ...done, id: project.id }]);
+  const resolved = privacyScope(submitted, confirmed, submitted);
+  assert.deepEqual(resolved.unresolved, []);
+  assert.deepEqual(resolved.available, []);
+  assert.equal(resolved.accountBlocked, false);
 });

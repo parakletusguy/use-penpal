@@ -1,5 +1,9 @@
 import "server-only";
-import { getSession } from "@/lib/supabase";
+import type { getSession } from "@/lib/supabase";
+import { readRecordPages } from "./record-pages.ts";
+
+type Session = NonNullable<Awaited<ReturnType<typeof getSession>>>;
+type ExportProject = { id: string; title: string; lifecycle: string; created_at: string };
 
 export type DeletionReceipt = {
   id: string;
@@ -10,15 +14,15 @@ export type DeletionReceipt = {
   last_failed_at: string | null;
 };
 
-export async function readDeletionReceipts(session: NonNullable<Awaited<ReturnType<typeof getSession>>>) {
-  const receipts: DeletionReceipt[] = [];
-  const pageSize = 200;
-  for (let start = 0; ; start += pageSize) {
-    const { data, error } = await session.client.from("research_project_deletion_requests")
-      .select("id,project_id,project_created_at,requested_at,completed_at,last_failed_at")
-      .eq("owner_id", session.id).order("requested_at", { ascending: false }).order("id").range(start, start + pageSize - 1);
-    if (error) throw error;
-    receipts.push(...data);
-    if (data.length < pageSize) return receipts;
-  }
+export function listExportProjects({ client, id }: Session) {
+  return readRecordPages<ExportProject>(undefined, row => row.id, (_, from, to) =>
+    client.from("research_projects").select("id,title,lifecycle,created_at", { count: "exact" })
+      .eq("owner_id", id).order("title").order("id").range(from, to));
+}
+
+export function readDeletionReceipts({ client, id }: Session) {
+  return readRecordPages<DeletionReceipt>(undefined, row => row.id, (_, from, to) =>
+    client.from("research_project_deletion_requests")
+      .select("id,project_id,project_created_at,requested_at,completed_at,last_failed_at", { count: "exact" })
+      .eq("owner_id", id).order("requested_at", { ascending: false }).order("id").range(from, to));
 }

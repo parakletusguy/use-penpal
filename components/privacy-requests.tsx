@@ -5,7 +5,7 @@ import { AccountDataExport } from "@/components/account-data-export";
 import { Modal } from "@/components/primitives";
 import type { DeletionReceipt } from "@/lib/privacy-requests";
 import { folderLabels, projectFolders } from "@/lib/project-management";
-import { privacyScope, readReceipts, requestDeletion, sameProject, submitAction } from "@/lib/privacy-client";
+import { mergeReceipts, privacyScope, readReceipts, requestDeletion, sameProject, submitAction } from "@/lib/privacy-client";
 
 const date = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
 
@@ -20,9 +20,15 @@ export function ProjectPrivacy({ projects, initialReceipts }: {
   projects: Project[] | null;
   initialReceipts: DeletionReceipt[] | null;
 }) {
+  const [snapshot, setSnapshot] = useState(initialReceipts);
   const [receipts, setReceipts] = useState(initialReceipts);
+  // Server refreshes can arrive after a local submission or an active poll.
+  if (snapshot !== initialReceipts) {
+    setSnapshot(initialReceipts);
+    setReceipts(previous => mergeReceipts(previous, initialReceipts));
+  }
   const [selected, setSelected] = useState<Project | null>(null);
-  const [submitting, setSubmitting] = useState<Project | null>(null);
+  const [submitted, setSubmitted] = useState<Project[]>([]);
   const [confirmation, setConfirmation] = useState<{ project: Project; operationId: string } | null>(null);
   const [phrase, setPhrase] = useState("");
   const [busy, setBusy] = useState(false);
@@ -39,7 +45,7 @@ export function ProjectPrivacy({ projects, initialReceipts }: {
     async function poll() {
       const next = await readReceipts(controller.signal).catch(() => null);
       if (controller.signal.aborted) return;
-      if (next) setReceipts(next);
+      if (next) setReceipts(previous => mergeReceipts(previous, next));
       if (--remaining > 0) timer = window.setTimeout(poll, 2500);
     }
     timer = window.setTimeout(poll, 2500);
@@ -49,23 +55,23 @@ export function ProjectPrivacy({ projects, initialReceipts }: {
     };
   }, [pending, busy]);
 
-  const scope = privacyScope(projects, receipts, submitting);
+  const scope = privacyScope(projects, receipts, submitted);
   const available = scope.available ?? [];
   const current = selected && available.find(project => sameProject(project, selected));
-  const canConfirm = confirmation && (submitting || current && sameProject(confirmation.project, current));
+  const attempted = confirmation && submitted.some(project => sameProject(project, confirmation.project));
+  const canConfirm = confirmation && current && sameProject(confirmation.project, current);
 
   async function queue() {
-    if (busy || !canConfirm || !confirmation || phrase !== "DELETE") return;
-    setSubmitting(confirmation.project);
+    if (busy || attempted || !canConfirm || !confirmation || phrase !== "DELETE") return;
+    setSubmitted(previous => [...previous, confirmation.project]);
     setBusy(true);
     setError("");
     try {
       const next = await requestDeletion(confirmation.project, confirmation.operationId);
       setConfirmation(null);
       setSelected(null);
-      if (next) setSubmitting(null);
       setNotice("Deletion request saved.");
-      setReceipts(next);
+      setReceipts(previous => mergeReceipts(previous, next));
     } catch (error) {
       setError(error instanceof Error ? error.message : "The deletion request could not be saved.");
     } finally { setBusy(false); }
@@ -76,19 +82,20 @@ export function ProjectPrivacy({ projects, initialReceipts }: {
     setError("");
     try {
       if (requestId) await submitAction({ action: "retry-deletion", requestId });
-      setReceipts(await readReceipts());
-      setSubmitting(null);
+      const next = await readReceipts();
+      setReceipts(previous => mergeReceipts(previous, next));
     } catch (error) {
       setError(error instanceof Error ? error.message : "Deletion status is temporarily unavailable.");
     } finally { setBusy(false); }
   }
 
   return <>
-  <AccountDataExport projects={scope.available} accountBlocked={scope.accountBlocked} accountRevision={scope.accountRevision} />
+  <AccountDataExport projects={scope.available} accountBlocked={scope.accountBlocked} accountRevision={scope.accountRevision}
+    statusUnavailable={receipts === null} />
   <section className="panel detail-panel form-stack" aria-labelledby="project-deletion-title">
     <div><h2 id="project-deletion-title">Delete a project</h2>
       <p>Download anything you want to keep before requesting permanent deletion.</p></div>
-    {available.length > 0 && receipts && !submitting && <form className="form-stack" onSubmit={(event) => {
+    {available.length > 0 && receipts && <form className="form-stack" onSubmit={(event) => {
       event.preventDefault();
       if (busy || !current) return;
       setNotice("");
@@ -105,6 +112,10 @@ export function ProjectPrivacy({ projects, initialReceipts }: {
       <div><button className="button secondary" disabled={busy || !current}>Request project deletion</button></div>
     </form>}
     {receipts === null && <p className="notice warning">Deletion requests are unavailable. Refresh their status to try again.</p>}
+    {!busy && scope.unresolved.length > 0 && <div className="notice warning" role="status">
+      <p>Waiting for deletion status for {scope.unresolved.map(project => "ID …" + project.id.slice(-8)).join(", ")}.</p>
+      <p>Refresh deletion status. If the request still does not appear, reload this page to check your projects before trying again.</p>
+    </div>}
     {receipts && receipts.length > 0 && <div className="form-stack">
       <h3>Deletion requests</h3>
       <ul className="form-stack">
@@ -117,23 +128,23 @@ export function ProjectPrivacy({ projects, initialReceipts }: {
       </ul>
       <p>Backup copies may remain until the backups expire. Projects you duplicated are separate copies.</p>
     </div>}
-    {(receipts === null || submitting || pending || error || receipts.some(item => item.last_failed_at && !item.completed_at)) && <div><button className="button secondary" type="button" disabled={busy}
+    {(receipts === null || scope.unresolved.length > 0 || pending || error || receipts.some(item => item.last_failed_at && !item.completed_at)) && <div><button className="button secondary" type="button" disabled={busy}
       onClick={() => void review()}>Refresh deletion status</button></div>}
     <div role="status">{notice && <p>{notice}</p>}</div>
     {error && !confirmation && <p className="notice warning" role="alert">{error}</p>}
-    {confirmation && canConfirm && <Modal title={`Delete ${confirmation.project.title}?`} onClose={() => setConfirmation(null)} dismissible={!busy}>
+    {confirmation && (canConfirm || attempted) && <Modal title={`Delete ${confirmation.project.title}?`} onClose={() => setConfirmation(null)} dismissible={!busy}>
       <form className="form-stack" onSubmit={(event) => { event.preventDefault(); void queue(); }}>
         <p><strong>{projectIdentity(confirmation.project)}</strong></p>
         <p>This permanently removes the project’s drafts, revisions, sources, notes, datasets and saved files from active PenPal data.</p>
         <p>Separate project copies and files you downloaded remain. PenPal keeps a deletion receipt.
           Backup copies may remain until the backups expire.</p>
         <label className="field">Type DELETE to confirm <input value={phrase} onChange={(event) => setPhrase(event.target.value)}
-          autoComplete="off" disabled={busy} required /></label>
+          autoComplete="off" disabled={busy || !!attempted} required /></label>
         <div role="status">{busy ? "Saving deletion request…" : null}</div>
         {error && <p className="notice warning" role="alert">{error}</p>}
         <div className="heading-actions">
-          <button className="button secondary" type="button" disabled={busy} onClick={() => setConfirmation(null)}>Cancel</button>
-          <button className="button" disabled={busy || phrase !== "DELETE"}>{busy ? "Saving request…" : "Submit deletion request"}</button>
+          <button className="button secondary" type="button" disabled={busy} onClick={() => setConfirmation(null)}>{attempted ? "Close" : "Cancel"}</button>
+          <button className="button" disabled={busy || !!attempted || phrase !== "DELETE"}>{busy ? "Saving request…" : "Submit deletion request"}</button>
         </div>
       </form>
     </Modal>}

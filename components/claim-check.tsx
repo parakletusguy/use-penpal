@@ -8,7 +8,7 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type Ref }
 import { findRecheck } from "@/lib/review-model";
 import type { RequiredCheck } from "@/lib/claim-reassessment";
 import type { RunListener } from "@/lib/etta-receipt";
-import { requestJson } from "@/lib/api-client";
+import { ProjectRequestError, requestJson } from "@/lib/api-client";
 import { claimAccessLabels, claimConsent, metadataOnlyConsent, claimLabels, claimStatuses, indexClaimParagraphs, locateClaim, markFootnotes, validClaimText,
   type ClaimAssessment, type ClaimSpan, type ClaimStatus, type PendingReassessment } from "@/lib/claims";
 import { passagePath, sourcePath, type Draft, type EvidenceResult } from "@/lib/workflow";
@@ -240,6 +240,9 @@ export function ClaimCheck({ projectId, selected: initialSelection, citations, s
   const [attempt, setAttempt] = useState(0);
   const active = useRef<AbortController | null>(null);
   const last = useRef<{ key: string; id: string } | null>(null);
+  const [uncertain, setUncertain] = useState(false);
+  const [recovering, setRecovering] = useState(false);
+  const lookupButton = useRef<HTMLButtonElement>(null);
   useEffect(() => () => active.current?.abort(), []);
   useEffect(() => {
     if (initialSelection && !attempt) return;
@@ -305,6 +308,7 @@ export function ClaimCheck({ projectId, selected: initialSelection, citations, s
       active.current = null;
       setPending(null);
     }
+    setUncertain(false);
     setQuery(value);
     setPassages(null);
     setPassage(null);
@@ -312,7 +316,7 @@ export function ClaimCheck({ projectId, selected: initialSelection, citations, s
     recordUsage(null);
   }
 
-  async function run(operation: "find" | "assess") {
+  async function run(operation: "find" | "assess", lookupOnly = false) {
     if (!selected || active.current || (operation === "assess" && (choosing || needsEvidence || (!metadataOnly && !claimsAvailable)))) return;
     if (selected.version !== currentVersion) {
       setError("The draft changed. Save it and reopen the claim before checking again.");
@@ -334,13 +338,42 @@ export function ClaimCheck({ projectId, selected: initialSelection, citations, s
         const key = JSON.stringify([selected.version, selected.span, sourceId, evidence, consent]);
         const id = last.current?.key === key ? last.current.id : crypto.randomUUID();
         last.current = { id, key };
-        const result = await post<{ assessment: ClaimAssessment }>(path, {
-          action: "assess", id, sourceId, draftVersion: selected.version,
-          span: selected.span, passage: evidence, consent,
-        }, controller.signal, recordUsage);
-        if (!controller.signal.aborted) {
+        const input = { id, sourceId, draftVersion: selected.version, span: selected.span, passage: evidence, consent };
+        let saved: ClaimAssessment | null = null;
+        if (!lookupOnly) {
+          let stopped = false;
+          try {
+            const reply = await post<{ assessment: ClaimAssessment }>(path, { ...input, action: "assess" },
+              AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]), receipt => {
+                stopped = receipt?.state === "not-sent" || receipt?.state === "rejected" || receipt?.state === "limited";
+                recordUsage(receipt);
+              });
+            if (reply.assessment?.id === id) saved = reply.assessment;
+          } catch (fault) {
+            if (controller.signal.aborted || stopped || (fault instanceof ProjectRequestError && fault.status >= 400 && fault.status < 500)) {
+              throw fault;
+            }
+          }
+        }
+        if (!saved && !controller.signal.aborted) {
+          // Only read back the original selection. A missing row cannot prove that the provider did no work.
+          setRecovering(true);
+          const reply = await post<{ assessment: ClaimAssessment | null }>(path, { ...input, action: "lookup" },
+            AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)])).catch(() => null);
+          if (controller.signal.aborted) return;
+          if (reply?.assessment?.id !== id) {
+            setUncertain(true);
+            setError(metadataOnly ? "We couldn’t confirm that this check was saved."
+              : "We couldn’t confirm a saved assessment. The original request may have used Etta tokens. Sending again may use more.");
+            requestAnimationFrame(() => lookupButton.current?.focus());
+            return;
+          }
+          saved = reply.assessment;
+        }
+        if (saved && !controller.signal.aborted) {
+          setUncertain(false);
           last.current = null;
-          setLatest(result.assessment);
+          setLatest(saved);
           refreshChecks();
           requestAnimationFrame(() => dialogTitle.current?.focus());
         }
@@ -350,7 +383,7 @@ export function ClaimCheck({ projectId, selected: initialSelection, citations, s
     } finally {
       if (active.current === controller) {
         active.current = null;
-        if (!controller.signal.aborted) setPending(null);
+        if (!controller.signal.aborted) { setPending(null); setRecovering(false); }
       }
     }
   }
@@ -421,11 +454,16 @@ export function ClaimCheck({ projectId, selected: initialSelection, citations, s
         : !claimsAvailable ? <p>Automated claim checks are unavailable. Compare the evidence yourself or review saved checks.</p>
         : <p>OpenAI will receive the selected claim and {passage ? "the passage shown above" : "the saved source abstract"} for assessment.</p>}
       {!choosing && !metadataOnly && source && <button className="button secondary" type="button" ref={compare}
-        disabled={Boolean(pending)} onClick={() => { setError(""); setComparing(true); }}>Compare evidence yourself</button>}
+        disabled={Boolean(pending)} onClick={() => { if (!uncertain) setError(""); setComparing(true); }}>Compare evidence yourself</button>}
+      {recovering && <p role="status">Looking for the saved check…</p>}
+      {uncertain && !choosing && <button ref={lookupButton} type="button" className="button secondary"
+        aria-disabled={Boolean(pending)} onClick={() => { if (!pending) void run("assess", true); }}>
+        Look for saved check without resending
+      </button>}
       <button className="button primary" type="button" disabled={Boolean(pending) || choosing || needsEvidence || !source || (!metadataOnly && !claimsAvailable)} onClick={() => void run("assess")}>
-        {pending === "assess" ? (metadataOnly ? "Saving…" : "Checking support…")
+        {recovering ? "Looking for saved check…" : pending === "assess" ? (metadataOnly ? "Saving…" : "Checking support…")
           : needsEvidence ? "Choose evidence to recheck" : metadataOnly && !choosing ? "Save as not assessed"
-          : claimsAvailable ? "Send claim and check support" : "Claim check unavailable"}
+          : claimsAvailable ? (uncertain ? "Send claim again" : "Send claim and check support") : "Claim check unavailable"}
       </button>
     </div>}
     {error && <p className="notice warning" role="alert">{error}</p>}

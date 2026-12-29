@@ -81,6 +81,8 @@ export function ManuscriptReview({ projectId, projectTitle }: { projectId: strin
   const path = `/api/projects/${projectId}/review`;
   const filterId = useId();
   const arrival = useRef<string | null>(null);
+  const awaitingEntry = useRef(true);
+  const refreshButton = useRef<HTMLButtonElement>(null);
   const [report, setReport] = useState<ReviewReport>();
   const [filter, setFilter] = useState<keyof typeof filters>("all");
   const [decisionFilter, setDecisionFilter] = useState("");
@@ -97,13 +99,17 @@ export function ManuscriptReview({ projectId, projectTitle }: { projectId: strin
 
   useEffect(() => {
     const controller = new AbortController();
+    const deadline = AbortSignal.timeout(18_000);
     void requestJson<{ report: ReviewReport; exportTargets?: Record<string, number> }>(path,
-      { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(18_000)]) })
+      { signal: AbortSignal.any([controller.signal, deadline]) })
       .then(({ report, exportTargets }) => {
         if (controller.signal.aborted) return;
+        deadline.throwIfAborted();
         setReport(report);
+        if (!awaitingEntry.current) return;
+        awaitingEntry.current = false;
         const fragment = window.location.hash.slice(1);
-        if (refresh || !fragment.startsWith("export-finding-")) return;
+        if (!fragment.startsWith("export-finding-")) return;
         const index = exportTargets?.[fragment];
         if (index !== undefined && report.findings[index]) {
           arrival.current = filterId + "-finding-" + index;
@@ -112,7 +118,10 @@ export function ManuscriptReview({ projectId, projectTitle }: { projectId: strin
           arrival.current = filterId + "-notice";
         }
       })
-      .catch((fault: unknown) => { if (!controller.signal.aborted) setError(message(fault)); })
+      .catch((fault: unknown) => {
+        if (!controller.signal.aborted) setError(deadline.aborted
+          ? "The review took too long. Use Refresh review to try again." : message(fault));
+      })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [path, refresh, filterId]);
@@ -122,12 +131,13 @@ export function ManuscriptReview({ projectId, projectTitle }: { projectId: strin
     const target = document.getElementById(arrival.current);
     arrival.current = null;
     // Don't pull the researcher away if they tabbed elsewhere while the review loaded.
-    if (!target || (document.activeElement instanceof HTMLElement && document.activeElement.tabIndex >= 0)) return;
+    const retrying = refresh > 0 && document.activeElement === refreshButton.current;
+    if (!target || (!retrying && document.activeElement instanceof HTMLElement && document.activeElement.tabIndex >= 0)) return;
     target.focus({ preventScroll: true });
     target.scrollIntoView({ block: "center" });
-  }, [loading]);
+  }, [loading, refresh]);
 
-  const { decisions, findings, sections, categories, visible, blocking, hidden, critical, resolved, pendingCount, correctionList } =
+  const { decisions, findings, sections, categories, visible, blocking, hidden, critical, summary, pendingCount, correctionList } =
     reviewQueue(report, { filter, decisionFilter, category, section });
 
   return <section className="form-stack manuscript-review">
@@ -135,24 +145,27 @@ export function ManuscriptReview({ projectId, projectTitle }: { projectId: strin
       <div><h1>Manuscript review</h1>{report && <p>Saved draft revision {report.version + 1} · Research profile revision {report.profileVersion}</p>}</div>
       <div className="project-action-buttons">
         <Link className="button secondary" href={projectPath(projectId, "write")}>Open manuscript</Link>
-        <button className="button secondary" type="button" disabled={loading} onClick={() => {
-          showFindings("all"); setLoading(true); setError(""); setNotice(""); setRefresh((value) => value + 1);
+        <button ref={refreshButton} className="button secondary" type="button" aria-disabled={loading || undefined} onClick={() => {
+          if (loading) return;
+          showFindings("all"); setReport(undefined); setLoading(true); setError(""); setNotice(""); setRefresh((value) => value + 1);
         }}>Refresh review</button>
       </div>
     </header>
-    {loading && <p role="status">Checking the saved manuscript…</p>}
-    {error && <p className="notice warning" role="alert">{error}</p>}
-    {notice && <p id={filterId + "-notice"} tabIndex={-1} className="notice" role="status">{notice}</p>}
-    {report && <>
-      <section className="panel detail-panel form-stack" aria-label="Review summary">
-        <h2 className="review-summary-heading"><EttaAvatar />Review summary</h2>
-        <p role="status">{critical} critical · {report.findings.length - critical - resolved} to review · {resolved} resolved</p>
+    <p id={filterId + "-notice"} tabIndex={-1} className={notice ? "notice" : "sr-only"} role="status" aria-atomic="true">{notice}</p>
+    <section className="panel detail-panel form-stack" aria-label="Review summary">
+      <h2 className="review-summary-heading"><EttaAvatar />Review summary</h2>
+      <p className={error ? "notice warning" : "sr-only"} role="alert" aria-atomic="true">{error}</p>
+      <p className={error ? "sr-only" : undefined} role="status" aria-atomic="true">
+        {loading ? "Checking the saved manuscript…" : summary}
+      </p>
+      {report && <>
         <p>Checks cover saved text, linked analysis results, claim assessments, citations and earlier passages. Check unlinked numbers separately.</p>
         <p className="profile-field-note">Internal overlap compares text within this manuscript. External similarity screening requires a separate service.</p>
         {report.limited && <p className="notice warning">Some checks were incomplete. Check for unavailable results, more than 24 distinct linked runs, other review limits or unsupported text. Refresh the review before confirming readiness.</p>}
-      </section>
-      {report.findings.length === 0 ? <p>These checks found no issues in the saved revision.</p>
-        : <section aria-label="Filter manuscript findings" className="panel detail-panel form-stack">
+      </>}
+    </section>
+    {report && <>
+      {report.findings.length > 0 && <section aria-label="Filter manuscript findings" className="panel detail-panel form-stack">
           <div className="heading-actions">
             <h2>Issue queue</h2>
             <button type="button" className="text-button inline-link" onClick={() => showFindings("all")}>Clear filters</button>

@@ -29,6 +29,12 @@ export function reviewQueue(report: ReviewReport | undefined, { filter, decision
   const critical = findings.filter(({ severity }) => severity === "critical").length;
   const resolved = findings.filter(finding => stateOf(finding) === "resolved").length;
   const pending = visible.filter(finding => stateOf(finding) !== "resolved");
+  const summary = !report ? "" : [
+    report.limited ? "Review incomplete." : "",
+    "Revision " + (report.version + 1) + " ·",
+    findings.length ? `${critical} critical · ${findings.length - critical - resolved} to review · ${resolved} resolved`
+      : report.limited ? "No findings from the checks that finished." : "These checks found no issues in the saved revision.",
+  ].filter(Boolean).join(" ");
 
   // The local worklist includes locators and actions. Rationales can contain private reviewer notes.
   function correctionList(projectTitle: string): Cell[][] {
@@ -48,6 +54,6 @@ export function reviewQueue(report: ReviewReport | undefined, { filter, decision
     ];
   }
 
-  return { decisions, findings, sections, categories, visible, blocking, hidden, critical, resolved,
+  return { decisions, findings, sections, categories, visible, blocking, hidden, critical, resolved, summary,
     pendingCount: pending.length, correctionList };
 }

@@ -27,8 +27,8 @@ const review = z.strictObject({
   note: z.string().trim().min(1).max(500).refine((value) => value.isWellFormed() && !value.includes("\u0000")),
 });
 export const claimRequest = z.discriminatedUnion("action", [
-  assess, review, z.strictObject({ action: z.literal("find-passage"), sourceId: z.uuid(), query: evidenceQuery }),
-]).refine((input) => input.action !== "assess" ||
+  assess, assess.extend({ action: z.literal("lookup") }), review, z.strictObject({ action: z.literal("find-passage"), sourceId: z.uuid(), query: evidenceQuery }),
+]).refine((input) => (input.action !== "assess" && input.action !== "lookup") ||
   (input.span.to > input.span.from && (input.consent !== metadataOnlyConsent || input.passage === null)));
 export type ClaimAssessmentInput = z.infer<typeof assess>;
 export type ClaimReviewInput = z.infer<typeof review>;

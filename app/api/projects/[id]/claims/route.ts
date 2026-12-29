@@ -1,6 +1,6 @@
 import { withEttaRequest } from "@/lib/etta-run";
 import { NextResponse } from "next/server";
-import { checkClaim, correctClaimReview, readClaimPanel } from "@/lib/claim-assessments";
+import { checkClaim, correctClaimReview, lookupClaim, readClaimPanel } from "@/lib/claim-assessments";
 import { claimRequest } from "@/lib/claims";
 import { findEvidence } from "@/lib/evidence";
 import { getProject, getSavedSource, ownsProject } from "@/lib/repository";
@@ -44,6 +44,11 @@ async function handle(request: Request, context: Context) {
     if (action.action === "find-passage") {
       if (!await ownsSource(session, id, action.sourceId)) return fail("Source not found.", 404);
       return json({ passages: await findEvidence(session, id, action.query, action.sourceId) });
+    }
+    if (action.action === "lookup") {
+      const assessment = await lookupClaim(session, id, action);
+      if (assessment === "stale") return fail("The saved check belongs to a different selection.", 409);
+      return json({ assessment });
     }
     const result = action.action === "assess" ? await checkClaim(session, id, action, request.signal) : await correctClaimReview(session, id, action);
     if (result === "missing") return fail("The source or claim check could not be found.", 404);

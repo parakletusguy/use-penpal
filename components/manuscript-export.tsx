@@ -23,6 +23,7 @@ export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClo
   const path = "/api/projects/" + projectId + "/export?version=" + version;
   const optionsId = useId();
   const dialogTitle = useRef<HTMLSpanElement>(null);
+  const updateButton = useRef<HTMLButtonElement>(null);
   const refreshButton = useRef<HTMLButtonElement>(null);
   const failedDownload = useRef<HTMLButtonElement>(null);
   const [preview, setPreview] = useState<ManuscriptExportPreview>();
@@ -36,6 +37,7 @@ export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClo
   const [applied, setApplied] = useState(defaultExportSettings);
   const settingsBody = JSON.stringify(applied);
   const settingsChanged = JSON.stringify(settings) !== settingsBody;
+  const updateDisabled = !settingsChanged || Boolean(busy);
   const customSettings = settingsChanged || settingsBody !== JSON.stringify(defaultExportSettings);
   const blockers = preview?.readiness.blockers;
   const canLeave = !busy && !pendingEdits && !changed;
@@ -69,10 +71,10 @@ export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClo
   }, [path, refresh, settingsBody, version]);
 
   useEffect(() => {
-    const trigger = failedDownload.current;
+    const trigger = failedDownload.current ?? (error && !preview && !settingsChanged ? updateButton.current : null);
     failedDownload.current = null;
     if (trigger && document.activeElement === trigger) refreshButton.current?.focus();
-  }, [error]);
+  }, [error, preview, settingsChanged]);
 
   function retryPreview() {
     if (document.activeElement === refreshButton.current) dialogTitle.current?.focus();
@@ -165,7 +167,8 @@ export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClo
           <p className="profile-field-note" id={optionsId + "-audit-note"}>
             The appendix lists cited sources, findings and suggested fixes. Private claim review notes stay in PenPal.
           </p>
-          <div><button className="button secondary" type="button" disabled={!settingsChanged || Boolean(busy)} onClick={() => {
+          <div><button ref={updateButton} className="button secondary" type="button" aria-disabled={updateDisabled || undefined} onClick={() => {
+            if (updateDisabled) return;
             setApplied(settings);
             retryPreview();
           }}>Update preview</button></div>
