@@ -27,7 +27,7 @@ export async function requestEmbeddings(key: string, inputs: string[], signal: A
     }
     const result: { model?: unknown; data?: unknown; usage?: { total_tokens?: unknown } } = await response.json();
     const tokens = reportedModelTokens(result.usage?.total_tokens);
-    if (tokens !== null) report({ outcome: "reported", units: tokens }, result.usage);
+    if (tokens !== null) report({ outcome: "reported", units: tokens }, result.model === embeddingModel ? result.usage : undefined);
     if (result.model !== embeddingModel || !Array.isArray(result.data) || result.data.length !== inputs.length) {
       throw new Error("Invalid embedding response.");
     }

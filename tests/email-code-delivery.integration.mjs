@@ -112,8 +112,8 @@ function useProviderFixtures(t) {
         writingRequests.push(JSON.parse(payload.input));
         assert.equal(payload.store, false);
         assert.deepEqual(payload.tools, []);
-        return Response.json({ status: "completed", usage: { total_tokens: 12,
-          input_tokens: 10, output_tokens: 2, input_tokens_details: { cached_tokens: 0 } },
+        return Response.json({ model: payload.model, status: "completed", service_tier: "default", usage: { total_tokens: 12,
+          input_tokens: 10, output_tokens: 2, input_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 } },
           output: [{ type: "message", role: "assistant", status: "completed",
             content: [{ type: "output_text", text: JSON.stringify({ replacement: "The study described protective measures",
               explanation: "Simplified the wording.", evidenceQuote: null }) }] }] });
@@ -128,7 +128,7 @@ function useProviderFixtures(t) {
       const answer = { type: "message", role: "assistant", status: "completed",
         content: [{ type: "output_text", text: JSON.stringify({ reason: "match", quote }) }] };
       const output = claimRequests.length === 2 ? [{ type: "function_call", name: "unexpected" }, answer] : [answer];
-      return Response.json({ status: "completed", usage: { total_tokens: 25 }, output });
+      return Response.json({ model: payload.model, status: "completed", usage: { total_tokens: 25 }, output });
     }
     return originalFetch(input, options);
   };

@@ -1,9 +1,11 @@
 import Link from "next/link";
+import { ResultFocus } from "@/components/result-focus";
 import { AnalysisDownloads } from "@/components/analysis-downloads";
 import { readManuscriptRuns, type AnalysisScope } from "@/lib/analysis-run-store";
 import { prepareResults, type ResultsPreview } from "@/lib/analysis-writing";
 import { linkedResultsTable } from "@/lib/analysis-reference";
 import { compareResults, manuscriptRuns, resultsPage, type ResultsLocation } from "@/lib/results-trace";
+import { reviewResultPath, reviewResultTarget, type ResultRequest } from "@/lib/review-model";
 import { projectPath, type Draft } from "@/lib/workflow";
 
 function Comparison({ place, preview, projectId }: {
@@ -68,18 +70,24 @@ function Comparison({ place, preview, projectId }: {
   </>;
 }
 
-export async function ResultsReview({ document, projectId, version, session, requestedPage }: {
-  document: Draft; projectId: string; version: number; session: AnalysisScope["session"]; requestedPage?: string;
+export async function ResultsReview({ document, projectId, version, session, requested }: {
+  document: Draft; projectId: string; version: number; session: AnalysisScope["session"]; requested: ResultRequest;
 }) {
   const places = manuscriptRuns(document);
-  const { items, ids, start, pages, page } = resultsPage(places, requestedPage);
+  const current = resultsPage(places, requested.resultPage);
+  const jump = reviewResultTarget(requested, version, current);
+  if (jump.stale) return <header className="page-heading">
+    <ResultFocus as="h1">This result link is out of date</ResultFocus>
+    <p>The saved draft is now revision {version + 1}. Result numbers can change when the manuscript changes.</p>
+    <Link className="inline-link" prefetch={false} href={projectPath(projectId, "review")}>Open current manuscript review</Link>
+  </header>;
+  const { items, ids, start, pages, page } = current;
   const runs = await readManuscriptRuns({ session, projectId }, ids).catch(() => null);
   const saved = new Map<string, ResultsPreview>();
   for (const run of runs ?? []) {
     const preview = prepareResults(run, run.dataset_id);
     if (preview) saved.set(run.id, preview);
   }
-  const url = projectPath(projectId, "review") + "&tab=results&resultPage=";
   return <>
     <header className="page-heading">
       <h1>Check reported results</h1>
@@ -91,13 +99,15 @@ export async function ResultsReview({ document, projectId, version, session, req
       <p>Open a completed analysis in Data. Choose Review for manuscript, or copy the run reference into its own paragraph after your results. Save your draft and return here.</p>
       <div className="trace-actions"><Link className="button primary" href={projectPath(projectId, "data")}>Open Data</Link></div>
     </section>}
-    {!runs && <p role="alert" className="notice warning">The saved runs could not be loaded. <a href={url + page}>Try again</a></p>}
+    {!runs && <p role="alert" className="notice warning">The saved runs could not be loaded. <a href={reviewResultPath(projectId, version, page, jump.ordinal)}>Try again</a></p>}
     {items.map((place, index) => {
       const preview = saved.get(place.reference.id);
       const target = projectPath(projectId, "write") + (place.paragraph
         ? "&paragraph=" + place.paragraph + "&reviewVersion=" + version : "&section=" + place.section);
-      return <section className="panel detail-panel result-trace" id={"reported-result-" + (start + index + 1)} key={start + index}>
-        <h2>{start + index + 1}. {place.title} · {place.paragraph ? "Paragraph " + place.paragraph : "Table"}</h2>
+      const ordinal = start + index + 1;
+      const heading = ordinal + ". " + place.title + " · " + (place.paragraph ? "Paragraph " + place.paragraph : "Table");
+      return <section className="panel detail-panel result-trace" id={"reported-result-" + ordinal} key={ordinal}>
+        {jump.ordinal === ordinal && runs ? <ResultFocus as="h2">{heading}</ResultFocus> : <h2>{heading}</h2>}
         <p>{place.reference.text}</p>
         {preview ? <Comparison place={place} preview={preview} projectId={projectId} />
           : runs && <p className="notice warning">No matching completed run is available in this project. Check the original reference in Data.</p>}
@@ -110,9 +120,9 @@ export async function ResultsReview({ document, projectId, version, session, req
       </section>;
     })}
     {pages > 1 && <nav className="review-nav" aria-label="Reported results pages">
-      {page > 1 && <Link className="button secondary" href={url + (page - 1)}>Previous</Link>}
+      {page > 1 && <Link className="button secondary" href={reviewResultPath(projectId, version, page - 1)}>Previous</Link>}
       <span>Page {page} of {pages}</span>
-      {page < pages && <Link className="button secondary" href={url + (page + 1)}>Next</Link>}
+      {page < pages && <Link className="button secondary" href={reviewResultPath(projectId, version, page + 1)}>Next</Link>}
     </nav>}
   </>;
 }

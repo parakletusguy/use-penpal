@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useId, useRef, useState } from "react";
 import { EttaAvatar, Modal } from "@/components/primitives";
 import { requestJson } from "@/lib/api-client";
-import { confirmedReviewDecision, reviewCategories, reviewClaimLabel, reviewDecisionLabel, reviewRecheckPath, reviewSeverity, reviewWritingPath, type ReviewDecision, type ReviewFinding,
+import { confirmedReviewDecision, reviewCategories, reviewClaimLabel, reviewDecisionLabel, reviewRecheckPath, reviewResultPath, reviewSeverity, reviewWritingPath, type ReviewDecision, type ReviewFinding,
   type ReviewLocation, type ReviewReport, type ReviewState } from "@/lib/review-model";
 import { reviewQueue } from "@/lib/review-queue";
 import { downloadSheet } from "@/lib/spreadsheet-csv";
@@ -265,7 +265,7 @@ export function ManuscriptReview({ projectId, projectTitle }: { projectId: strin
           {finding.location && <FindingLocation projectId={projectId} version={report.version} location={finding.location} />}
           {finding.earlier && <FindingLocation projectId={projectId} version={report.version} location={finding.earlier} earlier />}
           {finding.reportedResult && <Link className="inline-link" prefetch={false}
-            href={projectPath(projectId, "review") + "&tab=results&resultPage=" + finding.reportedResult.page + "#reported-result-" + finding.reportedResult.ordinal}>
+            href={reviewResultPath(projectId, report.version, finding.reportedResult.page, finding.reportedResult.ordinal)}>
             Compare reported result {finding.reportedResult.ordinal}
           </Link>}
           {claim && <p>{reviewClaimLabel(claim)}</p>}

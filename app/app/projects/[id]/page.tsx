@@ -37,7 +37,7 @@ type Props = {
   params: Promise<{ id: string }>;
   searchParams: Promise<{
     view?: string; source?: string; text?: string; passage?: string; section?: string; review?: string;
-    dataset?: string; run?: string; resultPage?: string;
+    dataset?: string; run?: string; resultPage?: string; result?: string;
     note?: string; notePage?: string; new?: string; paragraph?: string; reviewVersion?: string; recheck?: string; tab?: string;
   }>;
 };
@@ -158,7 +158,7 @@ export default async function Workspace({ params, searchParams }: Props) {
               </nav>
               {(resultsTab || journalTab) && !manuscript ? null
                 : resultsTab && manuscript ? <ResultsReview document={manuscript} projectId={id} version={project.draft_version}
-                session={session} requestedPage={search.resultPage} />
+                session={session} requested={search} />
                 : journalContext ? <JournalMatching key={id + ":" + project.draft_version} projectId={id} title={project.title}
                 version={project.draft_version} keywords={initialJournalKeywords(journalContext)} hasAbstract={Boolean(journalContext.abstract)} />
                 : <ManuscriptReview key={id} projectId={id} projectTitle={project.title} />}

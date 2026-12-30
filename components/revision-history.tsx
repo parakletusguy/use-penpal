@@ -4,8 +4,8 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Modal } from "@/components/primitives";
 import { requestJson } from "@/lib/api-client";
 import type { CitationOption } from "@/lib/citations";
-import { compareRevisionLines, revisionLines, type DraftRevision, type RevisionSummary } from "@/lib/revision-model";
-import type { CitationStyle } from "@/lib/workflow";
+import { compareRevisions, type DraftRevision, type RevisionSummary } from "@/lib/revision-model";
+import { citationStyleLabels, type CitationStyle } from "@/lib/workflow";
 
 type RevisionPage = { revisions: RevisionSummary[]; next: number | null };
 type RevisionResponse = { revision: DraftRevision };
@@ -21,7 +21,9 @@ function describeComparison({ selected, current }: Comparison, added: number, re
   const changes = added || removed
     ? `${added} ${added === 1 ? "addition" : "additions"}, ${removed} ${removed === 1 ? "removal" : "removals"}.`
     : "No text changes.";
-  return `From revision ${number(selected.version)} to current revision ${number(current.version)}. ${changes}`;
+  const style = selected.citation_style === current.citation_style ? ""
+    : " Citation style changed from " + citationStyleLabels[selected.citation_style] + " to " + citationStyleLabels[current.citation_style] + ".";
+  return `From revision ${number(selected.version)} to current revision ${number(current.version)}. ${changes}${style}`;
 }
 
 export function RevisionHistory({ projectId, savedVersion, canRestore, citations, onRestore, onClose, onExport }: {
@@ -132,9 +134,7 @@ export function RevisionHistory({ projectId, savedVersion, canRestore, citations
   }
 
   const selectedEntry = page?.revisions.find(entry => entry.version === selected);
-  const oldLines = available ? revisionLines(available.selected.document, citations[available.selected.citation_style]) : [];
-  const latestLines = available ? revisionLines(available.current.document, citations[available.current.citation_style]) : [];
-  const { removed, added } = compareRevisionLines(oldLines, latestLines);
+  const diff = available && compareRevisions(available.selected, available.current, citations);
 
   const errorNotice = error && <p className="notice warning" role="alert">{error}{" "}
     <button className="text-button inline-link" type="button" onClick={() => {
@@ -162,7 +162,7 @@ export function RevisionHistory({ projectId, savedVersion, canRestore, citations
       </nav>
       <section aria-label="Revision comparison">
         <p className="profile-field-note" role="status" aria-atomic="true">
-          {available ? describeComparison(available, added.size, removed.size) : !error && "Loading comparison…"}
+          {available && diff ? describeComparison(available, diff.added.size, diff.removed.size) : !error && "Loading comparison…"}
         </p>
         {selectedEntry && <button className="button secondary" type="button" disabled={restoring}
           onClick={() => onExport(selectedEntry.version)}>Export this revision</button>}
@@ -188,14 +188,14 @@ export function RevisionHistory({ projectId, savedVersion, canRestore, citations
             </button>
           </div>
         </div>}
-        {available && <div className="revision-comparison">
+        {available && diff && <div className="revision-comparison">
           <article className="panel">
             <h3>Revision {number(available.selected.version)}</h3>
-            {oldLines.map((line, index) => <p key={index}>{removed.has(index) ? <del>{line}</del> : line}</p>)}
+            {diff.oldLines.map((line, index) => <p key={index}>{diff.removed.has(index) ? <del>{line}</del> : line}</p>)}
           </article>
           <article className="panel">
             <h3>Current · Revision {number(available.current.version)}</h3>
-            {latestLines.map((line, index) => <p key={index}>{added.has(index) ? <ins>{line}</ins> : line}</p>)}
+            {diff.latestLines.map((line, index) => <p key={index}>{diff.added.has(index) ? <ins>{line}</ins> : line}</p>)}
           </article>
         </div>}
       </section>

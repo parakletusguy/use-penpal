@@ -44,7 +44,7 @@ test("matrix extraction requires per-request consent and accepts only exact quot
     assert.deepEqual(body.tools, []);
     assert.deepEqual(JSON.parse(body.input).passages.map(({ text }: { text: string }) => text), allowed);
     return Response.json({
-      status: "completed", output: [{ type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: JSON.stringify(answers.shift()) }] }],
+      model: evidenceWritingModel, status: "completed", output: [{ type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: JSON.stringify(answers.shift()) }] }],
       usage: { total_tokens: 31 },
     });
   });
@@ -91,7 +91,7 @@ test("synthesis samples distinct sources first and rejects invented quotes and p
     assert.equal(body.store, false);
     const { passages } = JSON.parse(body.input);
     assert.deepEqual(passages.map(({ text }: { text: string }) => text), [first.body, second.body]);
-    return Response.json({ status: "completed",
+    return Response.json({ model: evidenceWritingModel, status: "completed",
       output: [{ type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: JSON.stringify(cases.shift()) }] }] });
   });
   const run = () => extractSynthesis("fixture-key", "credit access", [first, second], new AbortController().signal, fixtureBudget);
@@ -117,6 +117,15 @@ test("semantic evidence search requires an explicit boolean and combines ranking
   const results = rankEvidence([keyword, common], [meaning, common]);
   assert.deepEqual(results.map(({ passage_no, match }) => [passage_no, match]), [[1, "both"], [2, "keyword"], [3, "meaning"]]);
   assert.equal(results[0].body, common.body);
+});
+
+test("an unexpected embedding model cannot settle against the requested model's rates", async t => {
+  const usage = { prompt_tokens: 18, total_tokens: 18 };
+  t.mock.method(globalThis, "fetch", async () => Response.json({ model: "other", usage, data: [] }));
+  const reports: unknown[] = [];
+  const guard: ModelUsageGuard = (_model, _estimate, execute) => execute((report, breakdown) => reports.push({ report, breakdown }));
+  await assert.rejects(requestEmbeddings("fixture", ["Passage"], new AbortController().signal, guard), /Invalid embedding/);
+  assert.deepEqual(reports, [{ report: { outcome: "reported", units: 18 }, breakdown: undefined }]);
 });
 
 test("OpenAI embeddings are aligned by their response index and malformed vectors fail closed", async (t) => {

@@ -1,5 +1,5 @@
 import { draftParagraphs, type Draft, type SavedSource } from "./workflow.ts";
-import { summarizePublicationStatus } from "./publication-status.ts";
+import { needsCrossrefRefresh, summarizePublicationStatus } from "./publication-status.ts";
 
 export type AuditSource = Pick<SavedSource, "id" | "title" | "authors" | "year" | "publication" |
   "provider" | "manualType" | "doi" | "verification" | "reference" | "publicationStatus">;
@@ -142,10 +142,14 @@ export function auditCitations(draft: Draft, sources: AuditSource[], checked: Do
       continue;
     }
     const publication = summarizePublicationStatus(source.publicationStatus);
+    const refresh = needsCrossrefRefresh(source.publicationStatus);
     if (publication.warning) issues.push({
       key: source.id + ":publication-status", kind: "publication-status", title: publication.label,
-      detail: "A provider reported an update to this source after publication.",
-      fix: "Review the notice and check each claim that relies on this source.", severity: "review", source,
+      detail: refresh ? "An earlier check may have missed some Crossref notices."
+        : "A provider reported an update to this source after publication.",
+      fix: refresh ? "Open the saved source and select Check publication status. Review any notices before relying on this source."
+        : "Review the notice and check each claim that relies on this source.",
+      severity: "review", source,
     });
     const type = source.reference?.type ?? source.manualType;
     const fields = [

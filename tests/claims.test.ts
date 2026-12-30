@@ -112,7 +112,7 @@ test("claim assessment distinguishes association, contradiction and lack of evid
     assert.equal(input.evidence, association);
     assert.equal(input.claim, claim);
     return Response.json({
-      status: "completed", output: [{ type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: JSON.stringify(answers.shift()) }] }],
+      model: request.model, status: "completed", output: [{ type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: JSON.stringify(answers.shift()) }] }],
     });
   });
   const run = () => assessClaimEvidence("fixture-key", claim, association, "excerpt", new AbortController().signal, fixtureBudget);
@@ -146,7 +146,7 @@ test("a grounded claim needs one completed assistant answer without tool request
     [{ type: "reasoning", status: "incomplete" }, answer],
   ];
   let output: unknown = [];
-  t.mock.method(globalThis, "fetch", async () => Response.json({ status: "completed", output }));
+  t.mock.method(globalThis, "fetch", async () => Response.json({ model: "gpt-6.1-terra", status: "completed", output }));
   const run = () => assessClaimEvidence("fixture-key", association, association, "excerpt", new AbortController().signal, fixtureBudget);
   for (output of invalid) await assert.rejects(run, /Incomplete evidence response/);
   output = [{ type: "reasoning", summary: [] }, answer];

@@ -296,21 +296,38 @@ const updateTypes: Readonly<Record<string, PublicationNotice["kind"] | undefined
 export function crossrefPublicationStatus(doi: string, metadata: unknown, checkedAt: string): PublicationStatus | undefined {
   const work = object(metadata);
   if (normalizeDoi(work.DOI) !== doi || (work["updated-by"] !== undefined && !Array.isArray(work["updated-by"]))) return;
+  const limit = 30;
   const notices = new Map<string, PublicationNotice>();
-  for (const entry of list(work["updated-by"]).slice(0, 30)) {
+  const kinds = new Set<PublicationNotice["kind"]>();
+  let truncated = false;
+  for (const entry of list(work["updated-by"])) {
     const update = object(entry);
     const rawType = text(update.type, 80);
     if (!rawType || !Object.hasOwn(updateTypes, rawType)) continue;
     const kind = updateTypes[rawType];
-    if (!kind) continue;
+    if (!kind || (truncated && kinds.has(kind))) continue;
     const date = text(object(update.updated)["date-time"], 48)?.match(/^\d{4}-\d{2}-\d{2}(?=T|$)/)?.[0] ?? null;
     const noticeDoi = normalizeDoi(update.DOI);
     const link = noticeDoi === doi ? null : noticeDoi;
     const origin = update.source === "retraction-watch" || update.source === "publisher" ? update.source : null;
     const key = JSON.stringify([kind, link, date, origin]);
+    if (notices.has(key)) continue;
+    if (notices.size >= limit) {
+      truncated = true;
+      if (kinds.has(kind)) continue;
+    }
+    kinds.add(kind);
     notices.set(key, { kind, doi: link, date, origin });
   }
-  return { crossref: { checkedAt, notices: [...notices.values()] } };
+
+  // Reserve a slot for each kind still to come. Keep provider order without
+  // allowing early corrections to crowd out a later retraction.
+  const shown: PublicationNotice[] = [];
+  for (const notice of notices.values()) {
+    kinds.delete(notice.kind);
+    if (shown.length + kinds.size < limit) shown.push(notice);
+  }
+  return { crossref: { checkedAt, notices: shown, allUpdatesChecked: true, ...(truncated && { truncated }) } };
 }
 
 export async function fetchPublicationStatus(record: Pick<DiscoveryRecord, "workId" | "doi">, signal: AbortSignal) {

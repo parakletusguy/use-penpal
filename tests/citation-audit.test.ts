@@ -33,6 +33,31 @@ test("citation audit reports persisted issues at exact draft positions and leave
   assert.deepEqual([...citationCounts(draft)], [[firstId, 3], [missingId, 1]]);
 });
 
+test("an older Crossref check needs a refresh even if OpenAlex succeeded, without inventing an alert", () => {
+  const draft: Draft = { type: "doc", content: [
+    { type: "paragraph", content: [{ type: "citation", attrs: { sourceId: verified.id } }] },
+  ] };
+  const crossref = { checkedAt: "2026-12-01T00:00:00Z", notices: [] };
+  const openAlex = { checkedAt: "2026-12-30T00:00:00Z", retracted: false };
+  const issues = (publicationStatus: AuditSource["publicationStatus"]) =>
+    auditCitations(draft, [{ ...verified, publicationStatus }], []).filter(item => item.kind === "publication-status");
+  for (const status of [{ crossref }, { crossref, openAlex }]) {
+    const [issue] = issues(status);
+    assert.match(issue.title, /Recheck Crossref/);
+    assert.match(issue.detail, /may have missed/);
+    assert.doesNotMatch(issue.detail, /reported an update/);
+    assert.match(issue.fix, /Check publication status/);
+    assert.equal(issue.source?.id, verified.id);
+  }
+  const notice = { kind: "retraction" as const, doi: null, date: null, origin: null };
+  const previous = { ...crossref, notices: [notice] };
+  assert.match(issues({ crossref: previous })[0].title, /Retraction notice · Recheck Crossref/);
+  assert.match(issues({ crossref, openAlex: { ...openAlex, retracted: true } })[0].title, /Retraction reported by OpenAlex · Recheck Crossref/);
+  assert.equal(issues({ crossref: { ...previous, allUpdatesChecked: true } })[0].title, "Retraction notice");
+  assert.deepEqual(issues({ crossref: { ...crossref, allUpdatesChecked: true }, openAlex }), []);
+  assert.deepEqual(issues({ openAlex }), []);
+});
+
 test("DOI checks stay at the DOI resolver and distinguish a broken identifier from a temporary error", async (t) => {
   const replies = [
     new Response(null, { status: 302, headers: { location: "https://publisher.example/article" } }),

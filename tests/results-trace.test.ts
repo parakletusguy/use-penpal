@@ -6,6 +6,7 @@ import { compareResults, manuscriptRuns, resultsPage } from "../lib/results-trac
 import { assessExportReadiness } from "../lib/export-readiness.ts";
 import { reviewManuscript } from "../lib/manuscript-review.ts";
 import { startingProfile } from "../lib/research-profile.ts";
+import { reviewResultPath, reviewResultTarget } from "../lib/review-model.ts";
 import { reviewReportedResults } from "../lib/review-results.ts";
 import { draftSchema, type Draft } from "../lib/workflow.ts";
 
@@ -121,6 +122,35 @@ test("pagination keeps repeated references and fetches only the unique IDs for t
   assert.deepEqual(resultsPage(places, "999"), second);
   for (const invalid of ["0", "-1", "1.5", "2e0"]) assert.deepEqual(resultsPage(places, invalid), first);
   assert.deepEqual(resultsPage([], "2"), { page: 1, pages: 1, start: 0, items: [], ids: [] });
+});
+
+test("a review jump never opens the same ordinal in a newer manuscript", () => {
+  const a = preview(), b = preview(true);
+  const results = (list: typeof a[]) => manuscriptRuns(draft(list.flatMap(result => resultsBlocks(result, false))));
+  const initial = results([a]);
+  const revised = results([b, a]);
+  const link = new URL(reviewResultPath(id, 0, 1, 1), "https://example.test");
+  const request = Object.fromEntries(link.searchParams);
+  assert.equal(link.hash, "#reported-result-1");
+  assert.equal(initial[0].reference.id, id);
+  assert.equal(revised[0].reference.id, other);
+  assert.deepEqual(reviewResultTarget(request, 0, resultsPage(initial)), { stale: false, ordinal: 1 });
+  assert.deepEqual(reviewResultTarget(request, 1, resultsPage(revised)), { stale: true });
+  assert.deepEqual(reviewResultTarget({}, 1, resultsPage(revised)), { stale: false });
+});
+
+test("linked results must belong to the requested page and use the exact saved version", () => {
+  const current = { page: 2, start: 6, items: [{}, {}] };
+  const valid = { reviewVersion: "5", resultPage: "2", result: "8" };
+  assert.deepEqual(reviewResultTarget(valid, 5, current), { stale: false, ordinal: 8 });
+  for (const result of ["6", "9", "8.0", "08", ""]) {
+    assert.deepEqual(reviewResultTarget({ ...valid, result }, 5, current), { stale: true });
+  }
+  assert.deepEqual(reviewResultTarget({ ...valid, resultPage: "3" }, 5, current), { stale: true });
+  assert.deepEqual(reviewResultTarget({ ...valid, reviewVersion: undefined }, 5, current), { stale: true });
+  const page = Object.fromEntries(new URL(reviewResultPath(id, 5, 2), "https://example.test").searchParams);
+  assert.deepEqual(reviewResultTarget(page, 5, current), { stale: false });
+  assert.deepEqual(reviewResultTarget(page, 6, current), { stale: true });
 });
 
 const loadRun = async () => [{ ...savedRun(), dataset_id: dataset }];

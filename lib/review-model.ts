@@ -52,6 +52,25 @@ export function reviewDecisionLabel(finding: ReviewFinding, ordinal: number) {
   return "for finding " + ordinal + (paragraph ? " in paragraph " + paragraph : "") + " · " + finding.title;
 }
 
+export function reviewResultPath(id: string, version: number, page: number, ordinal?: number) {
+  const url = projectPath(id, "review") + "&tab=results&resultPage=" + page + "&reviewVersion=" + version;
+  return ordinal === undefined ? url : url + "&result=" + ordinal + "#reported-result-" + ordinal;
+}
+
+export type ResultRequest = { resultPage?: string; reviewVersion?: string; result?: string };
+
+// Reported result numbers are positions in a particular saved manuscript.
+// Never reuse a position after another tab saves or restores a revision.
+export function reviewResultTarget(request: ResultRequest, version: number,
+  current: { page: number; start: number; items: readonly unknown[] }) {
+  const { resultPage, reviewVersion, result } = request;
+  if (reviewVersion === undefined && result === undefined) return { stale: false };
+  if (reviewVersion !== String(version) || resultPage !== String(current.page)) return { stale: true };
+  if (result === undefined) return { stale: false };
+  const index = current.items.findIndex((_, i) => String(current.start + i + 1) === result);
+  return index === -1 ? { stale: true } : { stale: false, ordinal: current.start + index + 1 };
+}
+
 export function reviewWritingPath(id: string, location: ReviewLocation, revision: number) {
   const path = projectPath(id, "write");
   if (location.paragraph !== null) return path + "&paragraph=" + location.paragraph + "&reviewVersion=" + revision;

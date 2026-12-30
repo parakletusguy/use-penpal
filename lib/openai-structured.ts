@@ -28,6 +28,10 @@ function prepareEvidenceRequest(task: StructuredRequest) {
   const body = JSON.stringify({
     model: evidenceWritingModel,
     store: false,
+    // The approved rate table has no premium tier or cache-write prices.
+    // Explicit mode without breakpoints keeps evidence out of the prompt cache.
+    service_tier: "default",
+    prompt_cache_options: { mode: "explicit" },
     tools: plan.tools,
     reasoning: { effort: "none" },
     max_output_tokens: plan.maxTokens,
@@ -42,6 +46,21 @@ export function estimateStructuredRequest(task: StructuredRequest) {
   const { body, plan } = prepareEvidenceRequest(task);
   return modelEstimate(body, plan.maxTokens);
 }
+
+// Preserve reported token counts even when we must retain the cost reservation.
+// Unknown pricing must not silently become a standard-rate charge on the receipt.
+const standardUsage = z.object({
+  service_tier: z.literal("default"),
+  usage: z.object({
+    input_tokens_details: z.object({
+      cache_write_tokens: z.literal(0),
+      cache_write_tokens_details: z.strictObject({
+        ttl_30m_tokens: z.literal(0),
+        ttl_12h_tokens: z.literal(0),
+      }).optional(),
+    }),
+  }),
+});
 
 export async function requestStructuredEvidence(
   key: string, signal: AbortSignal, task: StructuredRequest, guard: ModelUsageGuard,
@@ -63,11 +82,15 @@ export async function requestStructuredEvidence(
       });
       throw new Error("Evidence provider unavailable.");
     }
-    const result: { status?: unknown; output?: unknown; usage?: { total_tokens?: unknown } } = await response.json();
+    const result: { model?: unknown; status?: unknown; output?: unknown; usage?: { total_tokens?: unknown } } = await response.json();
     const tokens = reportedModelTokens(result.usage?.total_tokens);
-    if (tokens !== null) report({ outcome: "reported", units: tokens }, result.usage);
+    const sameModel = result.model === evidenceWritingModel;
+    if (tokens !== null) {
+      const breakdown = sameModel && standardUsage.safeParse(result).success ? result.usage : undefined;
+      report({ outcome: "reported", units: tokens }, breakdown);
+    }
     const messages = messageOutput.safeParse(result.output);
-    if (result.status !== "completed" || !messages.success) throw new Error("Incomplete evidence response.");
+    if (!sameModel || result.status !== "completed" || !messages.success) throw new Error("Incomplete evidence response.");
     const answers = messages.data.filter((item) => item.type === "message");
     if (answers.length !== 1 || answers[0] !== messages.data.at(-1)) throw new Error("Incomplete evidence response.");
     return { value: JSON.parse(answers[0].content[0].text) as unknown, tokens };

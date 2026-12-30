@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { requestJson } from "@/lib/api-client";
-import { publicationNoticeLabels, summarizePublicationStatus, type PublicationStatus } from "@/lib/publication-status";
+import { needsCrossrefRefresh, publicationNoticeLabels, summarizePublicationStatus, type PublicationStatus } from "@/lib/publication-status";
 import { sourcePath, type SavedSource } from "@/lib/workflow";
 
 const checkTime = (value: string) => new Date(value).toLocaleDateString("en-GB", { dateStyle: "medium", timeZone: "UTC" });
@@ -50,7 +50,9 @@ export function PublicationStatusPanel({ projectId, source, onChecked }: {
       </p>;
     })}
     {status?.openAlex?.retracted && <p>OpenAlex reports a retraction for this work.</p>}
-    {warning && <p>Check these updates before relying on this source.</p>}
+    {needsCrossrefRefresh(status)
+      ? <p>The earlier check may have missed some notices. Select Check publication status and review any notices before relying on this source.</p>
+      : warning && <p>Check these updates before relying on this source.</p>}
     {status?.crossref && <p>Crossref checked {checkTime(status.crossref.checkedAt)}.</p>}
     {status?.openAlex && <p>OpenAlex checked {checkTime(status.openAlex.checkedAt)}.</p>}
     {source.doi || source.workId ? <button className="button secondary" type="button" disabled={checking} onClick={() => void check()}>

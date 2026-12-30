@@ -7,6 +7,7 @@ import { Modal } from "@/components/primitives";
 import { requestJson } from "@/lib/api-client";
 import { defaultExportSettings, exportFailure, exportFilename, exportPageSizes, matchesExport, type ExportFormat } from "@/lib/export-settings";
 import type { ManuscriptExportPreview } from "@/lib/manuscript-export";
+import { reviewResultPath } from "@/lib/review-model";
 import { citationStyleLabels, projectPath } from "@/lib/workflow";
 
 const downloadNames = { docx: "DOCX", pdf: "PDF", warnings: "Warning", readiness: "Readiness report" };
@@ -202,7 +203,7 @@ export function ManuscriptExportDialog({ projectId, version, pendingEdits, onClo
                   Open required check {index + 1}<span className="sr-only"> in paragraph {paragraph}</span>
                 </button>}
               {blockers.current && canLeave && reportedResult && <Link className="inline-link" prefetch={false}
-                href={projectPath(projectId, "review") + "&tab=results&resultPage=" + reportedResult.page + "#reported-result-" + reportedResult.ordinal}
+                href={reviewResultPath(projectId, preview.version, reportedResult.page, reportedResult.ordinal)}
                 onNavigate={event => { if (!confirmLeaving()) event.preventDefault(); }}>
                 Compare reported result {reportedResult.ordinal}
               </Link>}
