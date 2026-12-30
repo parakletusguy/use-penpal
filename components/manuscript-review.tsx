@@ -108,6 +108,23 @@ export function ManuscriptReview({ projectId, projectTitle }: { projectId: strin
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [refresh, setRefresh] = useState(0);
+  const savedDecision = useRef<{ index: number; message: string } | null>(null);
+
+  useEffect(() => {
+    const saved = savedDecision.current;
+    if (selected || !saved) return;
+    // The page outside the modal is inert until it closes. Restore focus
+    // before changing the live status so its announcement survives dismissal.
+    const frame = requestAnimationFrame(() => {
+      savedDecision.current = null;
+      if (document.activeElement === document.body) {
+        const next = document.getElementById(filterId + "-finding-" + saved.index);
+        (next ?? document.getElementById(filterId))?.focus();
+      }
+      setNotice(saved.message);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [selected, filterId]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -231,6 +248,7 @@ export function ManuscriptReview({ projectId, projectTitle }: { projectId: strin
       {visible.map((finding, index) => {
         const decision = decisions.get(finding.key);
         const { claim, source } = finding;
+        const actionLabel = decision ? "Change review decision" : "Record review decision";
         const recheck = reviewRecheckPath(projectId, finding, report.version);
         return <article className="panel detail-panel form-stack" key={finding.key}>
           <div className="project-action-buttons">
@@ -258,11 +276,12 @@ export function ManuscriptReview({ projectId, projectTitle }: { projectId: strin
               {finding.reassessment ? "Open source to attach evidence" : "Open source"}{claim && " for claim check " + claim.ordinal} · {source.title}
             </Link>}
           {decision?.note && <p className="preparation-text">{decision.note}</p>}
-          <div className="project-action-buttons"><button className="button secondary" type="button" onClick={() => {
-            setNotice(""); select(finding);
+          <div className="project-action-buttons"><button className="button secondary" type="button"
+            aria-label={actionLabel + " " + reviewDecisionLabel(finding, index + 1)} onClick={() => {
+              savedDecision.current = null;
+              setNotice(""); select(finding);
           }} disabled={loading || Boolean(error)}>
-            {decision ? "Change review decision" : "Record review decision"}
-            <span className="sr-only"> {reviewDecisionLabel(finding, index + 1)}</span></button>
+            {actionLabel}</button>
             {index + 1 < visible.length && <button type="button" className="text-button inline-link"
               onClick={() => document.getElementById(filterId + "-finding-" + (index + 1))?.focus()}>Next finding</button>}
           </div>
@@ -272,13 +291,11 @@ export function ManuscriptReview({ projectId, projectTitle }: { projectId: strin
     {selected && report && <DecisionDialog projectId={projectId} reportVersion={report.version} finding={selected} ordinal={visible.indexOf(selected) + 1}
       prior={decisions.get(selected.key)} onClose={() => select(undefined)} onSave={(decision) => {
         setReport((previous) => previous && { ...previous, decisions: [...previous.decisions.filter(({ finding_key }) => finding_key !== decision.finding_key), decision] });
-        setNotice("Review decision saved. " + states[decision.state] + " · Revision " + (report.version + 1) + "."); select(undefined);
-        const index = visible.findIndex(item => item.key === selected.key);
-        window.requestAnimationFrame(() => {
-          if (document.activeElement !== document.body) return;
-          const next = document.getElementById(filterId + "-finding-" + index);
-          (next ?? document.getElementById(filterId))?.focus();
-        });
+        savedDecision.current = {
+          index: visible.findIndex(item => item.key === selected.key),
+          message: "Review decision saved. " + states[decision.state] + " · Revision " + (report.version + 1) + ".",
+        };
+        select(undefined);
       }} />}
   </section>;
 }
