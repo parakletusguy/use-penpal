@@ -5,13 +5,14 @@ import {
   receiptDigest, recordAccountDeletion, requestedAccountDeletion,
 } from "@/lib/account-deletion";
 import { readBoundedUpload } from "@/lib/bounded-upload";
+import { codesUnavailable, emailCodeError, emailCodeLength } from "@/lib/email-code";
 import { deletionReceiptPattern } from "@/lib/deletion-receipt";
 import { getSession, isolatedAuthClient } from "@/lib/supabase";
 
 const receipt = z.string().regex(deletionReceiptPattern);
 const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("send-code"), expectedOwnerId: z.uuid() }).strict(),
-  z.object({ action: z.literal("confirm"), expectedOwnerId: z.uuid(), code: z.string().regex(/^\d{6}$/),
+  z.object({ action: z.literal("confirm"), expectedOwnerId: z.uuid(), code: z.string(),
     confirmation: z.literal("DELETE"), receipt }).strict(),
   z.object({ action: z.literal("read"), receipt }).strict(),
   z.object({ action: z.literal("retry"), receipt }).strict(),
@@ -50,6 +51,11 @@ export async function POST(request: Request) {
       return reply({ receipt: status });
     }
 
+    const codeLength = emailCodeLength(process.env.PENPAL_EMAIL_CODE_LENGTH);
+    if (!codeLength) return reply({ error: codesUnavailable }, 503);
+    if (action.action === "confirm" && emailCodeError(action.code, codeLength)) {
+      return reply({ error: "Check the verification code or receipt and try again." }, 400);
+    }
     if (!accountDeletionEnabled()) return reply({ error: "Account deletion is unavailable here." }, 503);
     const session = await getSession();
     if (!session?.email) return reply({ error: "Sign in again to request account deletion." }, 401);
@@ -67,7 +73,7 @@ export async function POST(request: Request) {
         },
       });
       if (error) return reply({ error: "The code could not be sent. Wait a moment and try again." }, 503);
-      return reply({ status: "sent" });
+      return reply({ status: "sent", codeLength });
     }
 
     const hash = receiptDigest(action.receipt);

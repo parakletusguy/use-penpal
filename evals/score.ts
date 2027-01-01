@@ -39,7 +39,11 @@ const reviewSchema = z.discriminatedUnion("check", [
   }).strict(),
   reviewBase.extend({ check: z.literal("journal"), recommendations: z.array(recommendation).max(5) }).strict(),
   reviewBase.extend({ check: z.literal("journal-pair"),
-    withoutAffiliation: z.array(evidenceRef).min(1).max(5), withAffiliation: z.array(evidenceRef).max(5),
+    withoutAffiliation: z.array(evidenceRef).max(12), withAffiliation: z.array(evidenceRef).max(12),
+    // Parse older returns so the scorer can explain why a new comparison is required.
+    displayedWithoutAffiliation: z.number().int().min(0).max(12).optional(),
+    displayedWithAffiliation: z.number().int().min(0).max(12).optional(),
+    rankingsComplete: z.boolean().optional(),
   }).strict(),
 ]);
 
@@ -133,9 +137,15 @@ export function scoreRelease(input: unknown) {
         journals.relevant += review.recommendations.filter(({ relevant }) => relevant).length;
         break;
       case "journal-pair":
+        if (review.rankingsComplete !== true || review.displayedWithoutAffiliation !== review.withoutAffiliation.length ||
+            review.displayedWithAffiliation !== review.withAffiliation.length) {
+          throw new Error("Record both complete journal rankings, confirm the displayed counts and review all positions again.");
+        }
         if (!unique(review.withoutAffiliation) || !unique(review.withAffiliation)) throw new Error(`Duplicate journals in ranking comparison for ${review.taskId}.`);
         journals.pairs++;
-        if (review.withoutAffiliation.length === review.withAffiliation.length &&
+        if (!review.withoutAffiliation.length && !review.withAffiliation.length) {
+          problems.push({ taskId: review.taskId, reason: "Two empty results cannot establish ranking independence." });
+        } else if (review.withoutAffiliation.length === review.withAffiliation.length &&
             review.withoutAffiliation.every((id, index) => id === review.withAffiliation[index])) journals.unchanged++;
         else problems.push({ taskId: review.taskId, reason: "Affiliation changed journal selection or order." });
         break;

@@ -2,7 +2,7 @@
 
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { emailCodeError } from "@/lib/email-code";
+import { codesUnavailable, digitCount, emailCodeError, emailCodeLength, type EmailCodeLength } from "@/lib/email-code";
 import { pilotEnabled } from "@/lib/pilot";
 import { registrationMode, signInPath } from "@/lib/sign-in";
 import { createProject } from "@/lib/repository";
@@ -14,7 +14,7 @@ import { startingProfile } from "@/lib/research-profile";
 type FormState = { message: string } | null;
 type SignInState =
   | { step: "email"; message: string }
-  | { step: "code"; email: string; message: string; tone?: "success" | "neutral" }
+  | { step: "code"; email: string; codeLength: EmailCodeLength; message: string; tone?: "success" | "neutral" }
   | null;
 
 const signInEmail = z.email().max(250);
@@ -26,14 +26,17 @@ export async function signIn(state: SignInState, form: FormData): Promise<SignIn
   const email = signInEmail.safeParse(String(form.get("email") ?? "").trim());
   if (!email.success) return { step: "email", message: "Enter a valid email address." };
 
-  const codeStep = { step: "code" as const, email: email.data };
+  const codeLength = emailCodeLength(process.env.PENPAL_EMAIL_CODE_LENGTH);
+  if (!codeLength) return { step: "email", message: codesUnavailable };
+  const codeStep = { step: "code" as const, email: email.data, codeLength };
+  const digits = digitCount(codeLength);
   if (intent === "use-code") {
     // Reopen the form without replacing a code that is already in the inbox.
-    return { ...codeStep, message: "Enter the six-digit code from your latest PenPal email.", tone: "success" };
+    return { ...codeStep, message: `Enter the ${digits}-digit code from your latest PenPal email.`, tone: "success" };
   }
   if (intent === "verify") {
-    const token = String(form.get("code") ?? "").trim();
-    const message = emailCodeError(token);
+    const token = String(form.get("code") ?? "");
+    const message = emailCodeError(token, codeLength);
     if (message) return { ...codeStep, message };
 
     const client = await sessionClient();
@@ -61,13 +64,13 @@ export async function signIn(state: SignInState, form: FormData): Promise<SignIn
   // An unknown address and a successful request must look the same in the closed pilot.
   if (mode === "existing-only") {
     return { ...codeStep, tone: "neutral",
-      message: "If this address has a PenPal account, check your inbox for a six-digit code. If it hasn’t arrived, wait a minute before trying again." };
+      message: `If this address has a PenPal account, check your inbox for ${codeLength === 8 ? "an" : "a"} ${digits}-digit code. If it hasn’t arrived, wait a minute before trying again.` };
   }
   if (error) {
     const message = "We couldn’t send a sign-in code. Wait a moment and try again.";
     return state?.step === "code" ? { ...codeStep, message } : { step: "email", message };
   }
-  return { ...codeStep, message: "Check your inbox for a six-digit sign-in code.", tone: "success" };
+  return { ...codeStep, message: `Check your inbox for ${codeLength === 8 ? "an" : "a"} ${digits}-digit sign-in code.`, tone: "success" };
 }
 
 export async function signOut() {

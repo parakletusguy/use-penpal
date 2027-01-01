@@ -5,7 +5,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Bookmark, BookOpen, ChevronDown, ExternalLink, Info, Plus, Search } from "lucide-react";
 import { projectRequest } from "@/lib/api-client";
 import { citationGuidance, citationRetry, literatureMatch, withLatestChecks } from "@/lib/literature-source";
-import { verificationLabels, discoverySubjects, hasOpenAlexOnlyFilters, projectPath, searchesCrossref, type DiscoveryRecord, type DuplicateReview, type EvidencePassage,
+import { verificationLabels, discoverySubjects, hasOpenAlexOnlyFilters, citationDraftPath, searchesCrossref, type DiscoveryRecord, type DuplicateReview, type EvidencePassage,
   type SavedSource, type SearchInput, type SourceSaveResponse } from "@/lib/workflow";
 import { openAlexCountries } from "@/lib/openalex-countries";
 import { AccessBadge, EttaAvatar, EttaHeading, Modal, UserSuppliedBadge, VerificationBadge } from "@/components/primitives";
@@ -190,8 +190,8 @@ export function Literature({ projectId, title, initialSources, initialSource, in
         </button>
         <header className="page-heading heading-actions source-heading">
           <div><h1 ref={sourceHeading} tabIndex={-1}>{entry.title}</h1><p>{metadata(entry)}</p></div>
-          {guidance ? guidance.available
-            ? <Link className="button primary" href={projectPath(projectId, "write")} prefetch={false}>Open draft <ArrowRight size={18} aria-hidden="true" /></Link>
+          {guidance && selectedSaved ? guidance.available
+            ? <Link className="button primary" href={citationDraftPath(projectId, selectedSaved.id)} prefetch={false}>Open draft <ArrowRight size={18} aria-hidden="true" /></Link>
             : <button type="button" className="button primary" onClick={() => checksHeading.current?.focus()}>Review citation checks</button>
             : !differentDoi?.doi && <button className="button primary" disabled={saving} onClick={() => void save(entry)}>
               <Bookmark size={18} aria-hidden="true" />{saving ? "Saving and checking…" : differentDoi ? "Check and save by DOI" : "Save source"}

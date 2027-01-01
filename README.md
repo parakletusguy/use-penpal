@@ -126,7 +126,7 @@ Open **Plan and usage → Data and privacy** to prepare a ZIP for one project or
 
 In **Data and privacy**, choose a project and type **DELETE** to request permanent removal. The request is saved before processing starts. The receipt shows when the project and its dependent records have been removed from active storage. If processing is interrupted, use **Retry deletion** to continue the same request. Backup expiration follows the hosting provider’s retention schedule. Feedback saves the submitted message with the sender’s account. The account export includes project deletion receipts and feedback messages.
 
-Set `PENPAL_ACCOUNT_DELETION_ENABLED=1` in an isolated preview to test **Request account deletion** with a test account. The researcher confirms with a fresh six-digit email code and the word **DELETE**. Keep the private receipt link to check status after sign-out or to resume an interrupted request. Completion removes the account identifier from the receipt. The receipt retains the request and completion dates and a hash of the private token. Validate the hosted email template, backup retention disclosure, and completion flow before enabling account deletion for pilot accounts.
+Set `PENPAL_ACCOUNT_DELETION_ENABLED=1` in an isolated preview to test **Request account deletion** with a test account. The researcher confirms with a fresh email code and the word **DELETE**. Keep the private receipt link to check status after sign-out or to resume an interrupted request. Completion removes the account identifier from the receipt. The receipt retains the request and completion dates and a hash of the private token. Validate the hosted email template, backup retention disclosure, and completion flow before enabling account deletion for pilot accounts.
 
 Under **Document requirements**, upload a programme guide or journal instructions and cite the rule’s page or section. Apply the rule to the entire manuscript or an outline section. Saved profile revisions retain earlier wording and links to the original private files.
 
@@ -224,7 +224,9 @@ Before enabling uploads and analysis in the benchmark, run `node workers/verify-
 
 ## Email sign-in setup
 
-In the Supabase project used by the email-code build, open **Authentication → Sign In / Providers → Email**. Enable email OTP and set **Email OTP length** to **6**. Save and reopen the panel to confirm the length. This is separate from the minimum password length. An eight-digit token will fail verification even when the email template says “six digits”.
+The server setting `PENPAL_EMAIL_CODE_LENGTH` must match **Email OTP length** in Supabase Auth. Existing deployments use six digits when the setting is absent or set to `6`. To use eight digits, coordinate a change to `8` across the Auth project and every app that shares it, including account deletion. Check that the email templates avoid promising a specific length. Keep the previous settings together for rollback.
+
+An empty or unsupported value stops code requests and verification. Existing deletion receipts remain available. Test both sign-in and deletion confirmation with authorized test accounts after any change. Never shorten a code or pad one with zeroes.
 
 For a dedicated benchmark project, enable email confirmation, use the benchmark origin as the Site URL and allow its exact `/auth/callback` address. Configure the dedicated SMTP sender before editing **Authentication → Emails**. Use the following code-only templates for both types of email.
 
@@ -244,7 +246,7 @@ go run supabase/templates/preview.go https://use-penpal-git-feat-email-cod-0118e
 
 Paste the generated bodies into their corresponding Supabase templates and keep the existing subjects. The exact preview callback gets a code. All other callbacks use the original body. Keep the original files to restore the previous templates if needed. Request a production sign-in email after saving and verify that its link still opens the workspace. [Supabase conditional email templates](https://supabase.com/docs/guides/auth/auth-email-templates)
 
-Verify delivery with a new test address and a confirmed test account. In each case, enter the six-digit code in PenPal, check that the workspace opens, and reload to verify the session persists. For the returning account, try opening the login page in a second browser after requesting a code. Enter the same email address, select **I already have a code** and enter the original code. Check that no replacement email arrives and that only the second browser opens the workspace.
+Verify delivery with a new test address and a confirmed test account. In each case, enter the entire code in PenPal, check that the workspace opens, and reload to verify the session persists. For the returning account, try opening the login page in a second browser after requesting a code. Enter the same email address, select **I already have a code** and enter the original code. Check that no replacement email arrives and that only the second browser opens the workspace.
 
 Supabase’s default SMTP only delivers to authorized project team addresses. A test address outside that set needs a configured SMTP provider. [Supabase passwordless email setup](https://supabase.com/docs/guides/auth/auth-email-passwordless) · [Supabase SMTP limits](https://supabase.com/docs/guides/auth/auth-smtp)
 

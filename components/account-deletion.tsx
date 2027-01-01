@@ -1,14 +1,14 @@
 "use client";
 
 import { confirmAccountDeletion, readAccountReceipt, retryAccountDeletion, sendDeletionCode,
-  UnconfirmedCodeDelivery, UnconfirmedDeletion } from "@/lib/account-deletion-client";
+  EmailCodesUnavailable, UnconfirmedCodeDelivery, UnconfirmedDeletion } from "@/lib/account-deletion-client";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Modal } from "@/components/primitives";
 import {
   deletionReceiptKey, deletionReceiptPattern, deletionReceiptUrl, type AccountDeletionReceipt,
 } from "@/lib/deletion-receipt";
 import { clearOwnerDrafts } from "@/lib/local-draft";
-import { emailCodeError, emailCodeHint, emailCodePattern } from "@/lib/email-code";
+import { codesUnavailable, digitCount, emailCodeError, emailCodeHint, emailCodePattern, type EmailCodeLength } from "@/lib/email-code";
 
 function restoreReceipt(ownerId: string) {
   try {
@@ -34,28 +34,39 @@ function makeReceipt() {
   return Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-export function AccountDeletionControl({ ownerId }: { ownerId: string }) {
+export function AccountDeletionControl({ ownerId, codeLength: initialLength }: { ownerId: string; codeLength: EmailCodeLength | null }) {
   const stored = useSyncExternalStore(subscribe, () => restoreReceipt(ownerId), emptyToken);
   const pending = useSyncExternalStore(subscribe, () => restoreReceipt(ownerId + ":pending"), emptyToken);
   const [deliveryUnknown, setDeliveryUnknown] = useState(false);
   const [step, setStep] = useState<"closed" | "review" | "code">("closed");
+  const [codeLength, setCodeLength] = useState(initialLength);
   const [code, setCode] = useState("");
-  const codeHint = emailCodeHint(code);
+  const codeHint = codeLength ? emailCodeHint(code, codeLength) : codesUnavailable;
   const [phrase, setPhrase] = useState("");
   const [receipt, setReceipt] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
+  function handleUnavailable(error: unknown) {
+    if (error instanceof EmailCodesUnavailable) {
+      setDeliveryUnknown(false);
+      setCode("");
+      setPhrase("");
+      setStep("review");
+    }
+  }
 
   async function sendCode() {
     setBusy(true);
     setError("");
     setDeliveryUnknown(false);
     try {
-      await sendDeletionCode(ownerId);
+      setCodeLength(await sendDeletionCode(ownerId));
       setCode("");
       setStep("code");
     } catch (error) {
       setDeliveryUnknown(error instanceof UnconfirmedCodeDelivery);
+      handleUnavailable(error);
       setError(error instanceof Error ? error.message : "The code could not be sent.");
     } finally { setBusy(false); }
   }
@@ -68,12 +79,14 @@ export function AccountDeletionControl({ ownerId }: { ownerId: string }) {
     setReceipt(token);
     rememberReceipt(ownerId + ":pending", token);
     try {
-      await confirmAccountDeletion({ expectedOwnerId: ownerId, code, confirmation: phrase, receipt: token });
+      if (!codeLength) throw new Error(codesUnavailable);
+      await confirmAccountDeletion({ expectedOwnerId: ownerId, code, confirmation: phrase, receipt: token }, fetch, codeLength);
       rememberReceipt(ownerId, token);
       forgetPendingReceipt(ownerId, token);
       clearOwnerDrafts(ownerId);
       window.location.replace(deletionReceiptUrl(token));
     } catch (error) {
+      handleUnavailable(error);
       if (!(error instanceof UnconfirmedDeletion)) {
         forgetPendingReceipt(ownerId, token);
         setReceipt("");
@@ -86,7 +99,8 @@ export function AccountDeletionControl({ ownerId }: { ownerId: string }) {
     <div><h2 id="account-deletion-title">Delete your account</h2>
       <p>Export anything you want to keep before requesting permanent deletion.</p></div>
     <div className="heading-actions">
-      <button className="button secondary" type="button" onClick={() => {
+      {!codeLength && <p role="status" className="notice warning">{codesUnavailable}</p>}
+      <button className="button secondary" type="button" disabled={!codeLength} onClick={() => {
         setError("");
         setCode("");
         setPhrase("");
@@ -97,7 +111,7 @@ export function AccountDeletionControl({ ownerId }: { ownerId: string }) {
       {stored && <a href={deletionReceiptUrl(stored)}>Check a deletion receipt</a>}
       {pending && step === "closed" && <a href={deletionReceiptUrl(pending)}>Check a pending request</a>}
     </div>
-    {step !== "closed" && <Modal title="Delete your PenPal account?" onClose={() => setStep("closed")} dismissible={!busy}>
+    {codeLength && step !== "closed" && <Modal title="Delete your PenPal account?" onClose={() => setStep("closed")} dismissible={!busy}>
       <form className="form-stack" onSubmit={(event) => {
         event.preventDefault();
         if (step === "code") void confirm();
@@ -108,7 +122,7 @@ export function AccountDeletionControl({ ownerId }: { ownerId: string }) {
         {step === "code" && <>
           <label className="field">Verification code
             <input value={code} onChange={(event) => setCode(event.target.value)} autoComplete="one-time-code"
-              inputMode="numeric" pattern={emailCodePattern} title="Enter exactly six digits"
+              inputMode="numeric" pattern={emailCodePattern(codeLength)} title={`Enter exactly ${digitCount(codeLength)} digits`}
               aria-describedby="deletion-code-hint" aria-invalid={codeHint ? true : undefined} disabled={busy} required />
           </label>
           <p id="deletion-code-hint" role="status" className={codeHint ? "notice warning" : "sr-only"}>{codeHint}</p>
@@ -123,7 +137,7 @@ export function AccountDeletionControl({ ownerId }: { ownerId: string }) {
         {receipt && error && <a href={deletionReceiptUrl(receipt)}>Check whether the request was saved</a>}
         <div className="heading-actions">
           <button type="button" className="button secondary" disabled={busy} onClick={() => setStep("closed")}>Cancel</button>
-          <button className="button" disabled={busy || (step === "code" && (!!emailCodeError(code) || phrase !== "DELETE"))}>
+          <button className="button" disabled={busy || (step === "code" && (!!emailCodeError(code, codeLength) || phrase !== "DELETE"))}>
             {step === "review" ? "Send verification code" : "Confirm account deletion"}
           </button>
         </div>

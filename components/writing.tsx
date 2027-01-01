@@ -8,9 +8,9 @@ import StarterKit from "@tiptap/starter-kit";
 import type { Node as EditorNode } from "@tiptap/pm/model";
 import { NodeSelection, TextSelection } from "@tiptap/pm/state";
 import { Bold, BookOpen, ChartBar, Check, Download, History, Italic, List, ListOrdered, Quote, Save, SearchCheck, Table2 } from "lucide-react";
-import { citationLabels, referenceOrder, type CitationOption } from "@/lib/citation-labels";
+import { citationLabels, citationPicker, referenceOrder, type CitationChoice, type CitationOption } from "@/lib/citation-labels";
 import { ProjectRequestError, projectRequest } from "@/lib/api-client";
-import type { AuditSource, CitationLocation } from "@/lib/citation-audit";
+import { matchesCitedSource, type AuditSource, type CitationLocation } from "@/lib/citation-audit";
 import { readClaimSpan, type ClaimSpan } from "@/lib/claims";
 import { citationStyleLabels, citationStyleSchema, citedSourceIds, defaultCitationStyle, draftSchema, draftVersionSchema,
   projectPath, sourcePath, type CitationStyle, type Draft } from "@/lib/workflow";
@@ -162,6 +162,7 @@ type WritingProps = {
   id: string; ownerId: string; title: string; document: Draft; version: number;
   profileTopic: string; profileReviews: string[]; requestedSection?: string; requestedParagraph?: { paragraph: number; version: number }; requestedAudit: boolean;
   recheck?: string;
+  requestedCitation?: string | null;
   initialCitationStyle?: CitationStyle;
   completedStudy: boolean; analysis?: ResultsPreview | null;
   citationOptions: Record<CitationStyle, CitationOption[]>;
@@ -203,7 +204,7 @@ function WritingSession(props: WritingProps) {
 }
 
 function WritingEditor({ id, title, document: savedDocument, version, initialCitationStyle = defaultCitationStyle, citationOptions, auditSources,
-  profileTopic, profileReviews, requestedSection, requestedParagraph, requestedAudit, recheck, analysis, completedStudy, suggestionsAvailable, claimsAvailable,
+  profileTopic, profileReviews, requestedSection, requestedParagraph, requestedAudit, requestedCitation, recheck, analysis, completedStudy, suggestionsAvailable, claimsAvailable,
   abstractSourceIds, draftSession, online }: WritingProps & { draftSession: DraftSession; online: boolean }) {
   const local = draftSession.draft;
   const document = local?.document ?? savedDocument;
@@ -234,7 +235,7 @@ function WritingEditor({ id, title, document: savedDocument, version, initialCit
   const [etta, setEtta] = useState(false);
   const [filter, setFilter] = useState("");
   const [citationStyle, setCitationStyle] = useState(startingStyle);
-  const [chosen, setChosen] = useState(citationOptions[startingStyle][0]?.id ?? "");
+  const [choice, setChoice] = useState<CitationChoice>();
   const [activeIds, setActiveIds] = useState(() => citedSourceIds(document));
   const [structuredDraft, setStructuredDraft] = useState(document);
   const [currentSection, setCurrentSection] = useState(() => {
@@ -253,6 +254,8 @@ function WritingEditor({ id, title, document: savedDocument, version, initialCit
   const citations = useMemo(() => citationLabels(citationOptions[citationStyle], activeIds),
     [citationOptions, citationStyle, activeIds]);
   const options = useMemo(() => new Map(citations.map((item) => [item.id, item])), [citations]);
+  const sources = useMemo(() => new Map(auditSources.map((source) => [source.id, source])), [auditSources]);
+  const pickerState = useMemo(() => citationPicker(citations, requestedCitation, choice), [citations, requestedCitation, choice]);
   const [presentation] = useState(() => createCitationPresentation(options, id));
   useLayoutEffect(() => { presentation.setOptions(options); }, [presentation, options]);
   const [tableExtension] = useState(() => ManuscriptTable.configure({ onEdit: (editor, position, table) => {
@@ -728,14 +731,14 @@ function WritingEditor({ id, title, document: savedDocument, version, initialCit
   }
 
   function insertCitation() {
-    const citation = options.get(chosen);
+    const citation = preview;
     if (!editor || !citation) return;
     let position = cursor.current ?? editor.state.selection.to;
     const lookBehind = (to: number) => editor.state.doc.textBetween(Math.max(0, to - 1), to, "", " ");
     if (/[.!?]/.test(lookBehind(position))) position -= 1;
     const content: JSONContent[] = [];
     if (/\S/.test(lookBehind(position))) content.push({ type: "text", text: " " });
-    content.push({ type: "citation", attrs: { sourceId: chosen } });
+    content.push({ type: "citation", attrs: { sourceId: citation.id } });
     if (!editor.commands.insertContentAt(position, content)) return;
     setPicker(false);
     setDraftNotice(`Inserted citation ${citation.inline}.`);
@@ -754,8 +757,8 @@ function WritingEditor({ id, title, document: savedDocument, version, initialCit
     return () => window.cancelAnimationFrame(frame);
   }, [editor, requestedSection, requestedParagraph, requestedAudit, recheck]);
 
-  const filtered = citations.filter(({ title }) => title.toLowerCase().includes(filter.trim().toLowerCase()));
-  const preview = filtered.find((item) => item.id === chosen);
+  const filtered = picker ? pickerState.items.filter((item) => matchesCitedSource(sources.get(item.id) ?? null, filter)) : [];
+  const preview = filtered.find((item) => item.id === pickerState.chosen);
   const used = referencesIn(activeIds, options);
   const unresolved = activeIds.length - used.length;
   const sectionTitle = outlineOf(structuredDraft).find(({ id }) => id === currentSection)?.title ?? "Manuscript";
@@ -808,6 +811,12 @@ function WritingEditor({ id, title, document: savedDocument, version, initialCit
           <Link className="button secondary" href={projectPath(id, "review")}><SearchCheck size={17} aria-hidden="true" />Review manuscript</Link>
         </div>
       </header>
+      {pickerState.unavailable ? <p className="notice warning" role="alert">
+        This reference is unavailable. Choose another saved reference or{" "}
+        <Link className="inline-link" href={projectPath(id, "literature")}>check your sources in Literature</Link>.
+      </p> : pickerState.target && pickerState.chosen === pickerState.target.id && <p className="notice" role="status">
+        <strong>{pickerState.target.title}</strong> is selected for citation. Place the cursor in a paragraph and choose Insert citation.
+      </p>}
       {profileReviews.length > 0 && <p className="notice warning profile-banner">
         Research profile changes flagged {profileReviews.join(", ").toLowerCase()} for review.{" "}
         <Link className="inline-link" href={projectPath(id, "profile")}>Review profile changes</Link>
@@ -955,14 +964,17 @@ function WritingEditor({ id, title, document: savedDocument, version, initialCit
             <>
               <p>Choose a verified or user-supplied reference saved to this project.</p>
               <label className="field picker-filter">Search saved references
-                <input type="search" value={filter} onChange={(event) => setFilter(event.target.value)} />
+                <input type="search" placeholder="Title, author or DOI" value={filter} onChange={(event) => setFilter(event.target.value)} />
               </label>
               <fieldset className="picker-options">
                 <legend className="sr-only">Saved references</legend>
                 {filtered.map((item) => (
                   <label className="reference-option" key={item.id}>
-                    <input type="radio" name="citation" checked={item.id === chosen} onChange={() => setChosen(item.id)} />
-                    <span>{item.title}<small>{item.inline}</small></span>
+                    <input type="radio" name="citation" checked={item.id === pickerState.chosen}
+                      onChange={() => setChoice({ requested: requestedCitation, id: item.id })} />
+                    <span>{item.title}<small>{item.inline}</small>
+                      {sources.get(item.id)?.doi && <small>DOI {sources.get(item.id)?.doi}</small>}
+                    </span>
                     {item.status === "user-supplied" ? <UserSuppliedBadge /> : <VerificationBadge status="verified" />}
                   </label>
                 ))}

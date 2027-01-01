@@ -3,6 +3,7 @@ import { AccountDeletionControl } from "@/components/account-deletion";
 import { PrivateFeedback, ProjectPrivacy } from "@/components/privacy-requests";
 import { AppHeader } from "@/components/shell";
 import { listExportProjects, readDeletionReceipts } from "@/lib/privacy-requests";
+import { emailCodeLength } from "@/lib/email-code";
 import { accountDeletionEnabled } from "@/lib/account-deletion";
 import { requireSession } from "@/lib/supabase";
 
@@ -55,7 +56,8 @@ export default async function PrivacySettings() {
         </details>
       </section>
       <ProjectPrivacy key={session.id} projects={projects} initialReceipts={receipts} />
-      {accountDeletionEnabled() && <AccountDeletionControl key={session.id} ownerId={session.id} />}
+      {accountDeletionEnabled() && <AccountDeletionControl key={session.id} ownerId={session.id}
+        codeLength={emailCodeLength(process.env.PENPAL_EMAIL_CODE_LENGTH)} />}
       <PrivateFeedback />
     </main>
   </>;

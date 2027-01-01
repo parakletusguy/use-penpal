@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { draftSchema } from "../lib/workflow.ts";
+import { matchesCitedSource } from "../lib/citation-audit.ts";
+import { citationDraftPath, draftSchema } from "../lib/workflow.ts";
 import { citationCatalog, formatCitationStyles, formatCitations } from "../lib/citations.ts";
-import { citationLabels, referenceOrder } from "../lib/citation-labels.ts";
+import { citationLabels, citationPicker, referenceOrder } from "../lib/citation-labels.ts";
 import { revisionLines } from "../lib/revision-model.ts";
 import { assessMetadata, getWork, mergeDiscoveryRecords, normalizeDoi, resolveDoi, searchCrossref, searchWorks, toDiscoveryRecord } from "../lib/providers.ts";
 import { citedSourceIds, draftInput, manualSourceInput, projectInput, searchesCrossref, searchInput, sourceTextInput, type SavedSource } from "../lib/workflow.ts";
@@ -28,6 +29,49 @@ const crossref = {
   ],
 };
 const record = toDiscoveryRecord(raw, RETRIEVED)!;
+
+test("an upgraded DOI opens Write with the intended source selected even when a newer title looks identical", () => {
+  const otherId = "d653f256-7fda-4c36-863d-eec052b4cf83";
+  const sources = [otherId, SOURCE_ID].map((id, i): SavedSource => {
+    const row = { ...record, doi: i ? doi : "10.1234/other" };
+    const { reference } = assessMetadata(row, { ...crossref, DOI: row.doi });
+    assert.ok(reference);
+    return { ...row, id, verification: "verified", reference, verifiedAt: RETRIEVED };
+  });
+  const href = citationDraftPath("project", SOURCE_ID);
+  assert.equal(href, "/app/projects/project?view=write&source=" + SOURCE_ID);
+  const target = new URL(href, "https://example.test").searchParams.get("source");
+  const catalog = citationCatalog(sources);
+  for (const style of ["apa", "harvard1"] as const) {
+    const items = citationLabels(catalog[style], []);
+    assert.equal(items[0].title, items[1].title);
+    assert.equal(items[0].inline, items[1].inline);
+    const selected = citationPicker(items, target);
+    assert.equal(selected.chosen, SOURCE_ID);
+    assert.equal(selected.items[0].id, SOURCE_ID);
+    assert.equal(selected.unavailable, false);
+    assert.equal(citationPicker(items).chosen, otherId);
+    assert.equal(citationPicker(items, target, { requested: target, id: otherId }).chosen, otherId);
+    assert.equal(citationPicker(items, target, { requested: otherId, id: otherId }).chosen, SOURCE_ID);
+    assert.deepEqual(sources.filter((item) => matchesCitedSource(item, "https://doi.org/" + doi)).map((item) => item.id), [SOURCE_ID]);
+    assert.deepEqual(items.map((item) => item.id), [otherId, SOURCE_ID]);
+  }
+});
+
+test("a missing or ineligible handoff never falls back to another reference", () => {
+  const manual: SavedSource = { ...record, id: SOURCE_ID, provider: "manual", manualType: "book",
+    doi: null, workId: null, verification: "unresolved", reference: null, verifiedAt: null };
+  const disputed: SavedSource = { ...record, id: "d653f256-7fda-4c36-863d-eec052b4cf83",
+    verification: "conflict", reference: null, verifiedAt: null };
+  const items = citationCatalog([manual, disputed]).apa;
+  assert.equal(items.length, 1);
+  assert.equal(citationPicker(items, SOURCE_ID).target?.status, "user-supplied");
+  for (const requested of [null, "not-in-this-project", disputed.id]) {
+    assert.equal(citationPicker(items, requested).chosen, undefined);
+    assert.equal(citationPicker(items, requested).unavailable, true);
+    assert.equal(citationPicker(items, requested, { requested, id: manual.id }).chosen, manual.id);
+  }
+});
 
 test("subject and author affiliation filters use OpenAlex vocabulary and preserve narrower results", async (t) => {
   const input = { action: "search", query: "financial inclusion", year: "2020", access: "all",

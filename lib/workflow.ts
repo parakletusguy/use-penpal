@@ -315,6 +315,9 @@ export const verificationLabels: Record<Verification, string> = {
 export const projectPath = (id: string, view?: "literature" | "write" | "profile" | "search" | "notes" | "methods" | "data" | "review") =>
   `/app/projects/${id}${view ? `?view=${view}` : ""}`;
 
+export const citationDraftPath = (projectId: string, sourceId: string) =>
+  `${projectPath(projectId, "write")}&source=${encodeURIComponent(sourceId)}`;
+
 export const sourcePath = (projectId: string, sourceId: string) =>
   `${projectPath(projectId, "literature")}&source=${sourceId}`;
 

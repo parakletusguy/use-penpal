@@ -144,6 +144,7 @@ export default async function Workspace({ params, searchParams }: Props) {
               analysis={wantsResults ? results : undefined}
               completedStudy={project.mode === "completed"}
               requestedAudit={search.review === "citations"}
+              requestedCitation={search.source === undefined ? undefined : sourceId.success && listed ? listed.id : null}
               suggestionsAvailable={await enabledModelTask("writing-suggestion")} claimsAvailable={await enabledModelTask("claim-check")}
               abstractSourceIds={sources.filter(({ abstract }) => Boolean(abstract?.trim())).map(({ id }) => id)}
               citationOptions={citationCatalog(sources)} auditSources={sources.map(toAuditSource)} />

@@ -7,7 +7,7 @@ import { ArrowRight, BookOpen, ChevronDown, FileText, FolderOpen, GraduationCap,
 import { signIn, submitProject } from "@/app/actions";
 import { ProjectDetailsFields } from "@/components/project-details-fields";
 import { emptyDetails } from "@/lib/project-details";
-import { emailCodeError, emailCodeHint, emailCodePattern } from "@/lib/email-code";
+import { digitCount, emailCodeError, emailCodeHint, emailCodePattern } from "@/lib/email-code";
 import { defaultCitationStyle, pathways, type CitationStyle, type StudyMode, type StudyPathway } from "@/lib/workflow";
 import { pathwayOutline, templatesFor, type OutlineTemplate } from "@/lib/outline";
 import { CitationStyleSelect } from "@/components/primitives";
@@ -50,10 +50,10 @@ export function SignInForm({ pilot }: { pilot: boolean }) {
         <p id={recipientId} className="sign-in-recipient">Signing in as <strong>{state.email}</strong></p>
         <label className="field">Verification code
           <input ref={entry} name="code" type="text" inputMode="numeric" autoComplete="one-time-code"
-            pattern={emailCodePattern} title="Enter exactly six digits" aria-describedby={recipientId + " " + messageId}
+            pattern={emailCodePattern(state.codeLength)} title={`Enter exactly ${digitCount(state.codeLength)} digits`} aria-describedby={recipientId + " " + messageId}
             aria-invalid={codeError ? true : undefined} required autoFocus
-            onChange={(event) => setCodeError(emailCodeHint(event.currentTarget.value))}
-            onInvalid={(event) => setCodeError(emailCodeError(event.currentTarget.value))} />
+            onChange={(event) => setCodeError(emailCodeHint(event.currentTarget.value, state.codeLength))}
+            onInvalid={(event) => setCodeError(emailCodeError(event.currentTarget.value, state.codeLength))} />
         </label>
         <p id={messageId} className={codeError || !state.tone ? "notice warning" : state.tone === "success" ? "notice success" : "notice"}
           role="status" aria-atomic="true">{codeError || state.message}</p>

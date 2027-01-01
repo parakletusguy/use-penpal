@@ -19,6 +19,13 @@ function unescapeAttribute(value) {
 }
 
 export async function startEmailCodeSite(t, auth, { appUrl, publishableKey = "fixture-publishable" } = {}) {
+  // Pin the fixture's six-digit default independently of the developer's shell.
+  const inheritedLength = process.env.PENPAL_EMAIL_CODE_LENGTH;
+  delete process.env.PENPAL_EMAIL_CODE_LENGTH;
+  t.after(() => {
+    if (inheritedLength === undefined) delete process.env.PENPAL_EMAIL_CODE_LENGTH;
+    else process.env.PENPAL_EMAIL_CODE_LENGTH = inheritedLength;
+  });
   process.env.NEXT_PUBLIC_SUPABASE_URL = await listen(t, auth);
   process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = publishableKey;
   process.env.NODE_ENV = "production";
@@ -30,6 +37,8 @@ export async function startEmailCodeSite(t, auth, { appUrl, publishableKey = "fi
   t.after(() => app.close());
   process.env.APP_URL = appUrl ?? origin;
   await app.prepare();
+  // Next may also have loaded a local .env file during preparation.
+  delete process.env.PENPAL_EMAIL_CODE_LENGTH;
   server.on("request", app.getRequestHandler());
 
   const newClient = () => createSiteClient(origin);

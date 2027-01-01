@@ -45,7 +45,7 @@ function fixtureSession(expired = false) {
     expires_in: 3600, expires_at: expiresAt, token_type: "bearer", user };
 }
 
-test("an accepted email code opens the protected workspace and persists on reload", { timeout: 30_000 }, async (t) => {
+test("an accepted email code opens the protected workspace and persists on reload", { timeout: 60_000 }, async (t) => {
   const project = "8ec7e4fc-520a-46eb-b427-2a218c5b5e3e";
   const otpRequests = [];
   const pilotReads = [];
@@ -53,6 +53,10 @@ test("an accepted email code opens the protected workspace and persists on reloa
   let enrollment = null;
   let codeRequests = 0;
   let verificationAttempts = 0;
+  let acceptedCode = code;
+  let lastToken;
+  let deletionLookups = 0;
+  let deletionWrites = 0;
   let signOuts = 0;
   let refreshes = 0;
   let revoked = false;
@@ -88,9 +92,20 @@ test("an accepted email code opens the protected workspace and persists on reloa
         return respond(200, {});
       }
       verificationAttempts += 1;
-      return input.type === "email" && input.token === code
+      lastToken = input.token;
+      return input.type === "email" && input.token === acceptedCode
         ? respond(200, fixtureSession())
         : respond(403, { code: "otp_expired", msg: "Invalid code" });
+    }
+    if (url.pathname === "/rest/v1/research_account_deletions") {
+      if (request.method !== "GET") {
+        deletionWrites++;
+        return respond(403, {});
+      }
+      if (request.headers.authorization !== "Bearer fixture-writer" ||
+          url.searchParams.get("pending_owner_id") !== "eq." + user.id) return respond(403, {});
+      deletionLookups++;
+      return respond(200, []);
     }
     if (url.pathname === "/rest/v1/rpc/update_research_pilot" && request.method === "POST") {
       pilotWrites++;
@@ -298,6 +313,107 @@ test("an accepted email code opens the protected workspace and persists on reloa
   assert.equal((await request("/api/projects/" + project + "/datasets")).status, 401);
   assert.equal(signOuts, 1);
   assert.equal(refreshes, 0, "A fresh session does not require renewal");
+
+  await t.test("eight-digit email codes retain leading zeroes and reject client-selected lengths", async () => {
+    const original = process.env;
+    const token = "00123456";
+    const forged = { codeLength: "6", PENPAL_EMAIL_CODE_LENGTH: "6" };
+    try {
+      process.env = { ...original, PENPAL_EMAIL_CODE_LENGTH: "8",
+        PENPAL_ACCOUNT_DELETION_ENABLED: "1", SUPABASE_SECRET_KEY: "fixture-writer" };
+      acceptedCode = token;
+      const client = newClient();
+      const login = await client.request("/login");
+      const before = otpRequests.length;
+      const sent = await client.submit(login, { email, ...forged });
+      assertCodeMessage(sent.html, "Check your inbox for an eight-digit sign-in code.");
+      const field = sent.html.match(/<input\b[^>]*\bname="code"[^>]*>/i)?.[0] ?? "";
+      assert.match(field, /pattern="\[0-9\]\{8\}"/i);
+      assert.match(field, /autocomplete="one-time-code"/i);
+      assert.doesNotMatch(field, /maxlength=/i, "Do not cut pasted codes to fit");
+      const resumed = await client.submit(login, { email, intent: "use-code" });
+      assertCodeMessage(resumed.html, "Enter the eight-digit code from your latest PenPal email.");
+      assert.equal(otpRequests.length, before + 1);
+
+      const attempts = verificationAttempts;
+      for (const fields of [{}, { code: "" }, { code, ...forged }, { code: token.slice(1) },
+        { code: token + "7" }, { code: "0012345a" }, { code: " " + token + " " }]) {
+        const rejected = await client.submit(resumed, { email, intent: "verify", ...fields });
+        assertCodeMessage(rejected.html, fields.code === token + "7" ? "Do not shorten" : "Enter the eight-digit code");
+      }
+      assert.equal(verificationAttempts, attempts, "No padding, truncation or client override before Auth");
+      assert.equal((await client.request("/app")).location, "/login");
+
+      const accepted = await client.submit(resumed, { email, intent: "verify", code: token });
+      assert.equal(accepted.status, 303);
+      assert.equal(accepted.location, "/app");
+      assert.equal(verificationAttempts, attempts + 1);
+      assert.equal(lastToken, token);
+      assert.match((await client.request("/app")).html, /Your projects/);
+
+      const path = "/api/account/deletion";
+      const send = await client.request(path, { action: "send-code", expectedOwnerId: user.id });
+      assert.equal(send.status, 200);
+      assert.deepEqual(JSON.parse(send.html), { status: "sent", codeLength: 8 });
+      assert.deepEqual(otpRequests.slice(before + 1), [[email, false]]);
+      const confirm = { action: "confirm", expectedOwnerId: user.id, confirmation: "DELETE", receipt: "a".repeat(64) };
+      for (const fields of [{}, { code }, { code: token.slice(1) }, { code: token + "7" }, { code: "0012345a" },
+        { code: "00123457", codeLength: 8 }]) {
+        assert.equal((await client.request(path, { ...confirm, ...fields })).status, 400);
+      }
+      assert.equal(verificationAttempts, attempts + 1);
+      assert.equal(deletionLookups, 0);
+      // A well-formed but incorrect token must reach the isolated verifier intact.
+      // This fixture never accepts a deletion or creates a deletion receipt.
+      const rejected = await client.request(path, { ...confirm, code: "00123457" });
+      assert.equal(rejected.status, 400);
+      assert.match(rejected.html, /code could not be verified/);
+      assert.equal(lastToken, "00123457");
+      assert.equal(verificationAttempts, attempts + 2);
+      assert.equal(deletionLookups, 1);
+      assert.equal(deletionWrites, 0);
+      assert.equal((await client.request("/app")).status, 200);
+    } finally {
+      acceptedCode = code;
+      process.env = original;
+    }
+  });
+
+  await t.test("invalid email code settings block new requests, stale forms and deletion checks before Auth", async () => {
+    const original = process.env;
+    try {
+      process.env = { ...original, PENPAL_EMAIL_CODE_LENGTH: "6", PENPAL_ACCOUNT_DELETION_ENABLED: "1",
+        SUPABASE_SECRET_KEY: "fixture-writer" };
+      const client = newClient();
+      const login = await client.request("/login");
+      const pending = await client.submit(login, { email, intent: "use-code" });
+      assertCodeMessage(pending.html, "Enter the six-digit code from your latest PenPal email.");
+      const owner = newClient();
+      assert.equal((await owner.submit(pending, { email, intent: "verify", code })).location, "/app");
+      const before = [otpRequests.length, verificationAttempts, deletionLookups, deletionWrites];
+      const message = "Email codes are temporarily unavailable. Please try again later.";
+      for (const value of ["", "7", "08", "8 "]) {
+        process.env.PENPAL_EMAIL_CODE_LENGTH = value;
+        for (const [page, fields] of [[login, {}], [login, { intent: "use-code" }],
+          [pending, { intent: "resend" }], [pending, { intent: "verify", code }]]) {
+          const result = await client.submit(page, { email, codeLength: "6", ...fields });
+          assert.equal(result.status, 200);
+          assert.ok(result.html.includes(message));
+        }
+      }
+      const path = "/api/account/deletion";
+      for (const action of [{ action: "send-code" },
+        { action: "confirm", code, confirmation: "DELETE", receipt: "b".repeat(64) }]) {
+        const result = await owner.request(path, { expectedOwnerId: user.id, ...action });
+        assert.equal(result.status, 503);
+        assert.equal(JSON.parse(result.html).error, message);
+      }
+      assert.deepEqual([otpRequests.length, verificationAttempts, deletionLookups, deletionWrites], before);
+      assert.equal((await client.request("/app")).location, "/login");
+    } finally {
+      process.env = original;
+    }
+  });
 
   await t.test("a benchmark without a registration setting limits requests to returning accounts", async () => {
     const original = process.env;

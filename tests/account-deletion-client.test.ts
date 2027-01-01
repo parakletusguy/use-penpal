@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  confirmAccountDeletion, readAccountReceipt, retryAccountDeletion, sendDeletionCode,
+  confirmAccountDeletion, readAccountReceipt, retryAccountDeletion, sendDeletionCode, EmailCodesUnavailable, UnconfirmedCodeDelivery,
 } from "../lib/account-deletion-client.ts";
 
 const expectedOwnerId = "2e1a73a8-eb93-47f1-81f9-ff7ca376ef19";
@@ -34,8 +34,8 @@ function responses(...steps: (() => Response)[]) {
 }
 
 test("deletion sends an owner-bound code request and confirmation only once", async () => {
-  const client = responses(() => Response.json({ status: "sent" }), accepted);
-  await sendDeletionCode(expectedOwnerId, client.send);
+  const client = responses(() => Response.json({ status: "sent", codeLength: 6 }), accepted);
+  assert.equal(await sendDeletionCode(expectedOwnerId, client.send), 6);
   await confirmAccountDeletion(input, client.send);
   client.verify({ action: "send-code", expectedOwnerId }, confirm);
   for (const reply of [accepted, () => new Response("{"), () => Response.json({ status: "sent" }, { status: 202 })]) {
@@ -43,6 +43,35 @@ test("deletion sends an owner-bound code request and confirmation only once", as
     await assert.rejects(sendDeletionCode(expectedOwnerId, invalid.send), /delivery/);
     invalid.verify({ action: "send-code", expectedOwnerId });
   }
+});
+
+test("deletion code entry follows the server on resend and distinguishes disabled codes from timeouts", async () => {
+  const disabled = "Email codes are temporarily unavailable. Please try again later.";
+  const client = responses(
+    () => Response.json({ status: "sent", codeLength: 8 }),
+    () => Response.json({ status: "sent", codeLength: 6 }),
+    () => Response.json({ error: disabled }, { status: 503 }),
+    () => Response.json({ status: "sent", codeLength: 7 }),
+  );
+  assert.equal(await sendDeletionCode(expectedOwnerId, client.send), 8);
+  assert.equal(await sendDeletionCode(expectedOwnerId, client.send), 6);
+  await assert.rejects(sendDeletionCode(expectedOwnerId, client.send),
+    error => error instanceof EmailCodesUnavailable && error.message === disabled);
+  await assert.rejects(sendDeletionCode(expectedOwnerId, client.send), UnconfirmedCodeDelivery);
+  client.verify(...Array(4).fill({ action: "send-code", expectedOwnerId }));
+  const refused = responses(() => Response.json({ error: disabled }, { status: 503 }));
+  await assert.rejects(confirmAccountDeletion(input, refused.send), EmailCodesUnavailable);
+  refused.verify(confirm);
+});
+
+test("eight-digit deletion confirmation keeps leading zeroes and rejects six digits locally", async () => {
+  const client = responses(accepted);
+  for (const code of [input.code, "0123456", "001234567", "0012 345", "0012345x"]) {
+    await assert.rejects(confirmAccountDeletion({ ...input, code }, client.send, 8), /verification code/);
+  }
+  const code = "00123456";
+  await confirmAccountDeletion({ ...input, code }, client.send, 8);
+  client.verify({ ...confirm, code });
 });
 
 test("invalid account, confirmation or token is rejected locally", async () => {

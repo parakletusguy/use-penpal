@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { codesUnavailable, emailCodeError, type EmailCodeLength } from "./email-code.ts";
 import { deletionReceiptPattern, type AccountDeletionReceipt } from "./deletion-receipt.ts";
 
 const endpoint = "/api/account/deletion";
@@ -7,9 +8,9 @@ const existingRequest = "An account deletion request already exists. Open your o
 const owner = z.uuid();
 const token = z.string().regex(deletionReceiptPattern);
 const confirmation = z.strictObject({
-  expectedOwnerId: owner, code: z.string().regex(/^\d{6}$/), confirmation: z.literal("DELETE"), receipt: token,
+  expectedOwnerId: owner, code: z.string(), confirmation: z.literal("DELETE"), receipt: token,
 });
-const sent = z.strictObject({ status: z.literal("sent") });
+const sent = z.strictObject({ status: z.literal("sent"), codeLength: z.union([z.literal(6), z.literal(8)]) });
 const requested = z.strictObject({ status: z.literal("requested") });
 const timestamp = z.iso.datetime({ offset: true }).refine(value => Number.isFinite(Date.parse(value)));
 const receiptResponse = z.strictObject({
@@ -43,6 +44,9 @@ async function post(action: Action, send: Send, signal?: AbortSignal) {
 }
 
 function checkAccount(response: Awaited<ReturnType<typeof post>>) {
+  if (response?.status === 503 && z.strictObject({ error: z.literal(codesUnavailable) }).safeParse(response.body).success) {
+    throw new EmailCodesUnavailable(codesUnavailable);
+  }
   if (response?.status === 401) throw new Error("Sign in again to request account deletion.");
   if (response?.status === 409) {
     const conflict = z.object({ error: z.literal(existingRequest) }).safeParse(response.body);
@@ -50,6 +54,7 @@ function checkAccount(response: Awaited<ReturnType<typeof post>>) {
   }
 }
 
+export class EmailCodesUnavailable extends Error {}
 export class UnconfirmedCodeDelivery extends Error {}
 export class UnconfirmedDeletion extends Error {}
 
@@ -57,9 +62,11 @@ export async function sendDeletionCode(expectedOwnerId: string, send: Send = fet
   if (!owner.safeParse(expectedOwnerId).success) throw new Error(accountChanged);
   const response = await post({ action: "send-code", expectedOwnerId }, send);
   checkAccount(response);
-  if (response?.status !== 200 || !sent.safeParse(response.body).success) {
+  const result = sent.safeParse(response?.body);
+  if (response?.status !== 200 || !result.success) {
     throw new UnconfirmedCodeDelivery("PenPal couldn’t confirm delivery. Check your email before requesting another code.");
   }
+  return result.data.codeLength;
 }
 
 async function getReceipt(action: "read" | "retry", receipt: string, send: Send, signal?: AbortSignal): Promise<AccountDeletionReceipt> {
@@ -82,9 +89,9 @@ export function retryAccountDeletion(receipt: string, send: Send = fetch) {
   return getReceipt("retry", receipt, send);
 }
 
-export async function confirmAccountDeletion(input: Confirmation, send: Send = fetch) {
+export async function confirmAccountDeletion(input: Confirmation, send: Send = fetch, codeLength: EmailCodeLength = 6) {
   const parsed = confirmation.safeParse(input);
-  if (!parsed.success) throw new Error("Check the verification code, confirmation and account before continuing.");
+  if (!parsed.success || emailCodeError(parsed.data.code, codeLength)) throw new Error("Check the verification code, confirmation and account before continuing.");
   const response = await post({ action: "confirm", ...parsed.data }, send);
   checkAccount(response);
   if (response?.status === 202 && requested.safeParse(response.body).success) return;
