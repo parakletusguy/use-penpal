@@ -25,7 +25,12 @@ export function parseDoajJournal(input: unknown, retrievedAt: string): JournalRe
   const apc = object(data.apc);
   const other = object(data.other_charges);
   const editorial = object(data.editorial);
+  // Inspect every maximum before truncating the price list for display. A second listing
+  // may supply a conflicting no-fee claim even when this one has no explicit APC flag.
+  const maximumNeedsReview = apc.max != null && (!Array.isArray(apc.max) ||
+    apc.max.some((entry) => object(entry).price !== 0));
   const fees = { apc: bool(apc.has_apc), otherCharges: bool(other.has_other_charges), otherChargesUrl: journalUrl(other.url),
+    maximumNeedsReview, conflict: apc.has_apc === false && maximumNeedsReview,
     prices: list(apc.max).flatMap((entry) => {
       const { price, currency } = object(entry);
       return typeof price === "number" && Number.isFinite(price) && price >= 0 && typeof currency === "string" && /^[A-Z]{3}$/.test(currency)
@@ -39,7 +44,7 @@ export function parseDoajJournal(input: unknown, retrievedAt: string): JournalRe
   return { id: `doaj:${id}`, title, issns, identity: evidence, publisher: text(object(data.publisher).name) || undefined,
     website: journalUrl(refs.journal), indexing: [source("DOAJ", evidence)], examples: [],
     access: source("open", evidence, refs.oa_statement), scope: scope.length || journalUrl(refs.aims_scope) ? source(scope, evidence, refs.aims_scope) : undefined,
-    fees: fees.apc !== null || fees.otherCharges !== null ? source(fees, evidence, apc.url ?? other.url) : undefined,
+    fees: fees.apc !== null || fees.otherCharges !== null || maximumNeedsReview ? source(fees, evidence, apc.url ?? other.url) : undefined,
     licences: licence.length ? source(licence, evidence, refs.license_terms ?? licenceRecords[0]?.url) : undefined,
     editorial: process.length ? source(process, evidence, editorial.review_url) : undefined,
     instructions: instructions ? source(instructions, evidence, instructions) : undefined,

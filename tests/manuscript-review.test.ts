@@ -7,6 +7,7 @@ import { vector } from "@electric-sql/pglite-pgvector";
 import type { ClaimAssessment } from "../lib/claims.ts";
 import { assessExportReadiness } from "../lib/export-readiness.ts";
 import { reviewManuscript } from "../lib/manuscript-review.ts";
+import type { PublicationNotice } from "../lib/publication-status.ts";
 import { startingProfile } from "../lib/research-profile.ts";
 import { reviewWritingPath } from "../lib/review-model.ts";
 import type { Draft, SavedSource } from "../lib/workflow.ts";
@@ -55,6 +56,41 @@ test("manuscript review locates seeded structure, evidence, wording, cross-chapt
   const empty: Draft = { type: "doc", content: [heading("introduction", "Introduction"), { type: "paragraph" }, heading("methods", "Planned methods")] };
   const proposal = reviewManuscript(empty, profile, "proposal", [], [], []);
   assert.deepEqual(new Set(proposal.findings.map(({ category }) => category)), new Set(["structure", "methods"]));
+});
+
+test("a publication decision cannot clear a new correction of the same kind on the same revision", () => {
+  const draft: Draft = { type: "doc", content: [
+    heading("introduction", "Introduction"), paragraph("Records cover two districts.", id(1)),
+    heading("methods", "Methods"), paragraph("Review of records."),
+  ] };
+  const source: SavedSource = { id: id(1), title: "Test report", authors: ["A. Example"], year: 2026,
+    doi: "10.1234/study", workId: null, provider: "crossref", publication: "Example", abstract: null, url: null,
+    retrievedAt: "2026-12-01T00:00:00Z", verifiedAt: "2026-12-01T00:00:00Z", verification: "verified",
+    reference: { type: "article-journal", DOI: "10.1234/study", title: "Test report", author: [{ family: "Example" }],
+      issued: { "date-parts": [[2026]] }, "container-title": "Example" } };
+  const review = (notices: PublicationNotice[], checkedAt = "2026-12-30T00:00:00Z", truncated = false) =>
+    reviewManuscript(draft, startingProfile("Records"), "proposal",
+      [{ ...source, publicationStatus: { crossref: { checkedAt, notices, allUpdatesChecked: true, truncated } } }], [], []);
+  const first: PublicationNotice = { kind: "correction", doi: "10.1234/first", date: "2026-12-03", origin: "publisher" };
+  const second = { ...first, doi: "10.1234/second" };
+  const saved = review([first], "2026-12-05T00:00:00Z").findings[0];
+  assert.equal(saved.title, "Correction notice");
+  const decision = { finding_key: saved.key, state: "acknowledged" as const, note: "Checked the first correction",
+    version: 1, updated_at: "2026-12-05T01:00:00Z" };
+  const readiness = (notices: PublicationNotice[]) => assessExportReadiness(1,
+    { ...review(notices), decisions: [decision], version: 1, profileVersion: 1 }, [], true);
+  assert.equal(readiness([first]).eligible, true);
+  for (const changed of [[first, second], [second], [{ ...first, date: "2026-12-10" }],
+    [{ ...first, origin: "retraction-watch" as const }]]) {
+    const result = readiness(changed);
+    assert.equal(result.eligible, false);
+    assert.equal(result.findings[0].state, "open");
+  }
+  assert.deepEqual(review([first, second]), review([second, first]));
+  assert.doesNotMatch(JSON.stringify(review([first, second])), /10\.1234\/second/);
+  const limited = review([first], "2026-12-05T00:00:00Z", true).findings[0];
+  assert.notEqual(review([first], "2026-12-30T00:00:00Z", true).findings[0].key, limited.key);
+  assert.equal(review([{ ...first, kind: "retraction" }]).findings[0].severity, "critical");
 });
 
 test("a decision about one passage cannot clear another claim check on the same revision", () => {

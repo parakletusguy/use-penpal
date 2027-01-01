@@ -30,11 +30,21 @@ export async function readPrivacyArchive(response: Response, projectId: string |
 
 export async function preparePrivacyArchive(projectId: string | null, signal: AbortSignal, send: typeof fetch = fetch) {
   const query = projectId ? "?" + new URLSearchParams({ project: projectId }) : "";
-  const response = await send("/api/account/data-export" + query, { cache: "no-store", signal })
-    .catch(() => { throw new Error(connection); });
-  if (!response.ok) {
-    const data = await response.json().catch(() => null);
-    throw new Error(typeof data?.error === "string" ? data.error : "The archive could not be prepared. Try again.");
+  // Allow the server's 60-second preparation window and time for the ZIP transfer.
+  const timeout = AbortSignal.timeout(120_000);
+  const deadline = AbortSignal.any([signal, timeout]);
+  try {
+    const response = await send("/api/account/data-export" + query, {
+      cache: "no-store", redirect: "error", signal: deadline,
+    }).catch(() => { throw new Error(connection); });
+    if (!response.ok) {
+      const data = await response.json().catch(() => null);
+      throw new Error(typeof data?.error === "string" ? data.error : "The archive could not be prepared. Try again.");
+    }
+    return await readPrivacyArchive(response, projectId, deadline);
+  } catch (error) {
+    signal.throwIfAborted();
+    if (timeout.aborted) throw new Error("The export took too long. Check your connection and prepare the ZIP again.");
+    throw error;
   }
-  return readPrivacyArchive(response, projectId, signal);
 }

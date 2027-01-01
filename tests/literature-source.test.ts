@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { citationGuidance, literatureMatch } from "../lib/literature-source.ts";
+import { citationGuidance, citationRetry, literatureMatch, withLatestChecks } from "../lib/literature-source.ts";
+import { resolveDoi } from "../lib/providers.ts";
 import type { DiscoveryRecord, SavedSource } from "../lib/workflow.ts";
 
 const result: DiscoveryRecord = {
@@ -40,4 +41,70 @@ test("literature only suggests insertion for verified references or user-supplie
   const manual = citationGuidance({ ...verified, provider: "manual", verification: "unresolved", reference: null });
   assert.equal(manual.available, true);
   assert.match(manual.message, /user supplied/);
+});
+
+test("a matching search can retry a saved Crossref-only DOI after OpenAlex gains the record", async (t) => {
+  const doi = result.doi!;
+  let indexed = false;
+  t.mock.method(globalThis, "fetch", async (url: URL) => {
+    if (url.hostname === "api.openalex.org") {
+      return indexed ? Response.json({ id: "https://openalex.org/W10", doi, display_name: result.title,
+        authorships: [{ author: { display_name: "A. Doe" } }], publication_year: 2026 })
+        : new Response(null, { status: 404 });
+    }
+    assert.equal(url.hostname, "api.crossref.org");
+    return Response.json({ message: { DOI: doi, title: [result.title], type: "journal-article",
+      author: [{ family: "Doe", given: "A." }], published: { "date-parts": [[2026]] } } });
+  });
+  const first = await resolveDoi(doi);
+  assert.equal(first?.verification.status, "unresolved");
+  const partial: SavedSource = { ...first!.record, id: verified.id, verification: first!.verification.status,
+    reference: null, verifiedAt: null };
+  const saved = literatureMatch(result, [partial]).saved!;
+  assert.equal(saved.provider, "crossref");
+  assert.equal(citationGuidance(saved).available, false);
+  const retry = citationRetry(saved);
+  assert.deepEqual(retry, { action: "save-doi", doi });
+  assert.ok(retry && "doi" in retry);
+  indexed = true;
+  const second = await resolveDoi(retry.doi);
+  assert.equal(second?.verification.status, "verified");
+  const recovered: SavedSource = { ...second!.record, id: partial.id, verification: second!.verification.status,
+    reference: second!.verification.reference, verifiedAt: result.retrievedAt };
+  assert.equal(citationGuidance(literatureMatch(partial, [recovered]).saved!).available, true);
+  assert.equal(citationRetry(recovered), null);
+});
+
+test("retry uses the saved identifier and excludes conflicts, manual records and incomplete matches", () => {
+  const partial: SavedSource = { ...verified, provider: "crossref", workId: null, verification: "unresolved",
+    reference: null, verifiedAt: null };
+  assert.deepEqual(citationRetry({ ...partial, verification: "unavailable" }), { action: "save-doi", doi: partial.doi });
+  assert.deepEqual(citationRetry({ ...verified, verification: "unavailable" }), { action: "save", workId: "W10" });
+  assert.equal(citationRetry({ ...partial, verification: "conflict" }), null);
+  assert.equal(citationRetry({ ...partial, provider: "manual" }), null);
+  assert.equal(citationRetry({ ...partial, doi: null }), null);
+  assert.equal(citationRetry({ ...verified, verification: "unresolved" }), null);
+});
+
+test("out-of-order verification and refresh keep the latest check for each provider", () => {
+  const earlier = "2026-12-30T12:00:00.000Z";
+  const later = "2026-12-30T12:00:01.000Z";
+  const retraction = { kind: "retraction", doi: "10.1234/alert", origin: "publisher", date: null } as const;
+  const retry = { ...verified, publicationStatus: {
+    crossref: { checkedAt: earlier, notices: [] }, openAlex: { checkedAt: later, retracted: true },
+  } };
+  const refresh: SavedSource = { ...verified, verification: "unavailable", reference: null, publicationStatus: {
+    crossref: { checkedAt: later, notices: [retraction] }, openAlex: { checkedAt: earlier, retracted: false },
+  } };
+  const expected = { crossref: refresh.publicationStatus!.crossref, openAlex: retry.publicationStatus.openAlex };
+  assert.deepEqual(withLatestChecks(retry, refresh), { ...retry, publicationStatus: expected });
+  assert.deepEqual(withLatestChecks(refresh, retry), { ...refresh, publicationStatus: expected });
+  const doiOnly = { ...refresh, workId: null, publicationStatus: { crossref: expected.crossref } };
+  assert.deepEqual(withLatestChecks(retry, doiOnly).publicationStatus, expected);
+  assert.deepEqual(withLatestChecks(verified, refresh).publicationStatus, refresh.publicationStatus);
+  assert.deepEqual(withLatestChecks(retry, { ...refresh, id: "different" }), retry);
+  assert.deepEqual(withLatestChecks(retry, { ...refresh, doi: "10.1234/different" }), retry);
+  assert.deepEqual(withLatestChecks(retry, { ...refresh, workId: "W11" }), retry);
+  const renewed = { ...retry, publicationStatus: { openAlex: { checkedAt: "2026-12-30T12:00:02.000Z", retracted: false } } };
+  assert.deepEqual(withLatestChecks(retry, renewed).publicationStatus?.openAlex, renewed.publicationStatus.openAlex);
 });

@@ -7,6 +7,7 @@ const receiptList = z.object({ receipts: z.array(z.object({
   completed_at: stamp.nullable(), last_failed_at: stamp.nullable(),
 })) });
 const statusError = "Deletion status is temporarily unavailable. Refresh the status to try again.";
+const requestTimeout = 15_000;
 type Send = typeof fetch;
 type Target = { id: string; created_at: string };
 
@@ -57,9 +58,17 @@ export function expireExport(operation: ActiveExport, current: Target | null | u
 
 export async function readReceipts(signal?: AbortSignal, send: Send = fetch) {
   try {
-    const response = await send(endpoint, { cache: "no-store", signal });
-    if (response.status === 200) return receiptList.parse(await response.json()).receipts;
+    // A stalled submission must not consume its read-only recovery window.
+    const timeout = AbortSignal.timeout(requestTimeout);
+    const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const response = await send(endpoint, { cache: "no-store", redirect: "error", signal: deadline });
+    if (response.status === 200) {
+      const body: unknown = await response.json();
+      deadline.throwIfAborted();
+      return receiptList.parse(body).receipts;
+    }
   } catch {
+    signal?.throwIfAborted();
     // Do not replace the last confirmed list with a partial or invalid response.
   }
   throw new Error(statusError);
@@ -70,9 +79,11 @@ type Action = { action: "feedback"; operationId: string; message: string }
   | { action: "delete-project"; projectId: string; operationId: string; confirmation: "DELETE" };
 
 async function post(action: Action, send: Send) {
+  const signal = AbortSignal.timeout(requestTimeout);
   const response = await send(endpoint, { method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(action) });
+    body: JSON.stringify(action), cache: "no-store", redirect: "error", signal });
   const body: unknown = await response.json().catch(() => null);
+  signal.throwIfAborted();
   const result = z.object({ status: z.string(), requestId: z.uuid().optional() }).safeParse(body);
   if (!result.success) return null;
   const { status, requestId } = result.data;

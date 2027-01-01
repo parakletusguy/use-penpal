@@ -49,6 +49,40 @@ test("journal records retain authoritative links and never infer zero fees or in
   assert.equal(rankJournals(merged, { ...input, articleType: "review" }, context)[0].score.typeExample?.evidence.provider, "openalex");
 });
 
+test("a positive or unreadable maximum cannot qualify as confirmed no author fees", () => {
+  const none = { ...input, fees: "none" } as const;
+  const noCharge = { price: 0, currency: "USD" };
+  const priced = { price: 1200, currency: "USD" };
+  const listing = (max: unknown) => parseDoajJournal({ ...directory, bibjson: { ...directory.bibjson,
+    apc: { has_apc: false, max, url: "https://example.org/fees" } } }, at)!;
+  for (const max of [[priced], [...Array(8).fill(noCharge), priced], [{ price: "1200" }], priced]) {
+    const journal = listing(max);
+    assert.equal(rankJournals([journal], none, context).length, 0);
+    const [unfiltered] = matchJournals([journal], input, context);
+    assert.equal(unfiltered.fees?.value.conflict, true);
+    assert.equal(unfiltered.fees?.publisherUrl, "https://example.org/fees");
+  }
+  for (const max of [[], [noCharge], null, undefined]) {
+    assert.equal(matchJournals([listing(max)], none, context).length, 1);
+  }
+});
+
+test("matching ISSNs cannot hide contradictory fee records in either order", () => {
+  const noFees = parseDoajJournal(directory, at)!;
+  const none = { ...input, fees: "none" } as const;
+  for (const changes of [{ apc: { has_apc: true } }, { other_charges: { has_other_charges: true } },
+    { apc: { max: [{ price: 35, currency: "USD" }] }, other_charges: undefined }]) {
+    const paid = parseDoajJournal({ id: "f".repeat(32), bibjson: { ...directory.bibjson, ...changes } }, at)!;
+    for (const journals of [[noFees, paid], [paid, noFees]]) {
+      assert.equal(matchJournals(journals, none, context).length, 0);
+      const [result] = matchJournals(journals, input, context);
+      assert.equal(result.fees?.value.conflict, true);
+      assert.equal(result.score.constraints, null);
+    }
+  }
+  assert.equal(matchJournals([noFees, noFees], none, context).length, 1);
+});
+
 test("article evidence is recent while direct directory listings remain eligible", async () => {
   const firstYear = currentYear - 4;
   const searches: URL[] = [];

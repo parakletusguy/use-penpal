@@ -45,6 +45,56 @@ test("a broken receipt list never becomes an empty list", async () => {
   assert.deepEqual(await readReceipts(undefined,async () => Response.json({receipts:[]})),[]);
 });
 
+test("a stalled deletion gets one independent read-only recovery attempt", async t => {
+  const post = new AbortController();
+  const read = new AbortController();
+  const windows = [post, read];
+  const limits: number[] = [];
+  t.mock.method(AbortSignal, "timeout", (delay: number) => {
+    limits.push(delay);
+    return windows.shift()!.signal;
+  });
+  const calls: string[] = [];
+  const recovered = await requestDeletion(project, id, async (_, init) => {
+    calls.push(init?.method ?? "GET");
+    assert.equal(init?.redirect, "error");
+    assert.equal(init?.cache, "no-store");
+    if (init?.method !== "POST") {
+      assert.equal(init?.signal, read.signal);
+      init?.signal?.throwIfAborted();
+      return Response.json({ receipts: [receipt] });
+    }
+    return new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"status":'));
+        init.signal?.addEventListener("abort", () => controller.error(init.signal?.reason), { once: true });
+        setImmediate(() => post.abort(new DOMException("Expired", "TimeoutError")));
+      },
+    }), { status: 202 });
+  });
+  assert.ok(post.signal.aborted);
+  assert.deepEqual(calls, ["POST", "GET"]);
+  assert.deepEqual(recovered, [receipt]);
+  assert.equal(limits.length, 2);
+  assert.ok(limits.every(delay => delay > 0 && delay <= 60_000));
+});
+
+test("receipt timeouts preserve uncertain deletions and cancelled polls cannot publish late results", async t => {
+  const timeout = AbortSignal.abort(new DOMException("Expired", "TimeoutError"));
+  const windows = [new AbortController().signal, timeout, timeout, timeout, new AbortController().signal];
+  t.mock.method(AbortSignal, "timeout", () => windows.shift()!);
+  const send: typeof fetch = async (_, init) => init?.method === "POST" ? saved() : Response.json({ receipts: [] });
+  assert.equal(await requestDeletion(project, id, send), null);
+  await assert.rejects(readReceipts(undefined, send), /unavailable/);
+  await assert.rejects(submitAction({ action:"retry-deletion",requestId:id },
+    async () => Response.json({ status:"completed" })), /Refresh/);
+  const polling = new AbortController();
+  await assert.rejects(readReceipts(polling.signal, async () => {
+    polling.abort();
+    return Response.json({ receipts: [receipt] });
+  }), { name:"AbortError" });
+});
+
 test("feedback and retry each require a readable confirmation for the right action", async () => {
   const feedback = {action:"feedback",operationId:id,message:"Synthetic"} as const;
   const retry = {action:"retry-deletion",requestId:id} as const;

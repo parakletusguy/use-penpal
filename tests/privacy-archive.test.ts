@@ -32,8 +32,9 @@ test("account and project downloads verify the actual ZIP bytes and retain the h
     const { bytes, headers, name } = fixture(target);
     const result = await preparePrivacyArchive(target, signal, async (url, init) => {
       assert.equal(url, "/api/account/data-export" + (target ? "?project=" + target : ""));
-      assert.equal(init?.signal, signal);
+      assert.equal(init?.signal?.aborted, false);
       assert.equal(init?.cache, "no-store");
+      assert.equal(init?.redirect, "error");
       return new Response(bytes, { headers });
     });
     assert.equal(result.name, name);
@@ -81,4 +82,33 @@ test("an interrupted or cancelled ZIP stays unavailable and a fresh request can 
     Response.json({ error: "Try exporting individual projects." }, { status: 413 })), /individual projects/);
   const recovered = await preparePrivacyArchive(null, signal, async () => new Response(bytes, { headers }));
   assert.equal(recovered.archive.size, bytes.length);
+});
+
+test("a stalled ZIP times out during transfer, while changing scope still cancels immediately", async t => {
+  const { bytes, headers } = fixture(project);
+  for (const cancel of [false, true]) {
+    const caller = new AbortController();
+    const deadline = new AbortController();
+    const timer = t.mock.method(AbortSignal, "timeout", () => deadline.signal);
+    let interrupted = false;
+    const result = preparePrivacyArchive(project, caller.signal, async (_, init) => {
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(bytes.slice(0, 4));
+          init?.signal?.addEventListener("abort", () => {
+            interrupted = true;
+            controller.error(init.signal?.reason);
+          }, { once: true });
+          setImmediate(() => (cancel ? caller : deadline).abort());
+        },
+      });
+      return new Response(stream, { headers });
+    });
+    await assert.rejects(result, cancel ? { name: "AbortError" } : /too long/);
+    assert.ok(interrupted);
+    assert.equal(caller.signal.aborted, cancel);
+    timer.mock.restore();
+  }
+  const fresh = await preparePrivacyArchive(project, signal, async () => new Response(bytes, { headers }));
+  assert.equal(fresh.archive.size, bytes.length);
 });

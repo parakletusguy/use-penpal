@@ -32,12 +32,24 @@ function ScopeFit({ match }: { match: JournalMatch }) {
 }
 
 function feeLabel(fee: NonNullable<JournalMatch["fees"]>["value"]) {
+  if (fee.conflict) return "Author fees are unclear. The records disagree or list an unreadable price. Confirm charges with the publisher.";
   if (fee.apc === false && fee.otherCharges === false) return "No APC or other author charges reported";
   const apc = fee.apc === false ? "No APC reported" : fee.apc === true ? fee.prices.length
     ? "Maximum APC recorded: " + fee.prices.map(({ amount, currency }) => `${amount.toLocaleString("en")} ${currency}`).join(" / ")
     : "APC reported · Amount unknown" : "APC unknown";
   const other = fee.otherCharges === true ? "Other charges reported" : fee.otherCharges === false ? "No other charges reported" : "Other charges unknown";
   return `${apc} · ${other}`;
+}
+
+function FeeDetails({ fees }: { fees: JournalMatch["fees"] }) {
+  if (!fees) return unknown;
+  const { otherChargesUrl, additionalPolicies } = fees.value;
+  return <>{feeLabel(fees.value)}<EvidenceLink {...fees} />
+    {otherChargesUrl && otherChargesUrl !== fees.publisherUrl &&
+      <ExternalLink href={otherChargesUrl}>Other author charges</ExternalLink>}
+    {additionalPolicies?.map((url, index) => <span key={url} className="journal-evidence-links">
+      <ExternalLink href={url}>Publisher fee policy {index + 2}</ExternalLink>
+    </span>)}</>;
 }
 
 function PreparationCheck({ projectId, version, hasAbstract, stale }: {
@@ -119,7 +131,7 @@ function JournalComparison({ matches, remove, clear, projectId, criteria, hasAbs
             {m.access ? <>{m.access.value === "open" ? "Open access" : "Mixed or subscription access"}<EvidenceLink {...m.access} /></> : unknown}
           </td>)}</tr>
           <tr><th scope="row">Fees</th>{matches.map(m => <td key={m.id}>
-            {m.fees ? <>{feeLabel(m.fees.value)}<EvidenceLink {...m.fees} /></> : unknown}
+            <FeeDetails fees={m.fees} />
           </td>)}</tr>
           <tr><th scope="row">Index records</th>{matches.map(m => <td key={m.id}>
             {m.indexing.length ? m.indexing.map(({ value, evidence }) =>
@@ -161,9 +173,7 @@ function JournalCard({ match, projectId, articleType, selected, full, toggle, ta
     <dl className="journal-facts">
       <div><dt>Scope</dt><dd>{match.scope ? <>{match.scope.value.join(", ") || "Publisher scope statement available"}<EvidenceLink {...match.scope} /></> : unknown}</dd></div>
       <div><dt>Access model</dt><dd>{match.access ? <>{match.access.value === "open" ? "Open access" : "Mixed or subscription access"}<EvidenceLink {...match.access} /></> : unknown}</dd></div>
-      <div><dt>Publication fees</dt><dd>{match.fees ? <>{feeLabel(match.fees.value)}<EvidenceLink {...match.fees} />
-        {match.fees.value.otherChargesUrl && match.fees.value.otherChargesUrl !== match.fees.publisherUrl
-          && <ExternalLink href={match.fees.value.otherChargesUrl}>Other author charges</ExternalLink>}</> : unknown}</dd></div>
+      <div><dt>Publication fees</dt><dd><FeeDetails fees={match.fees} /></dd></div>
       <div><dt>Index records</dt><dd>{match.indexing.length ? <ul>{match.indexing.map(({ value, evidence }) =>
         <li key={value}><ExternalLink href={evidence.url}>{value} listing</ExternalLink></li>)}</ul> : unknown}</dd></div>
       <div><dt>Licence</dt><dd>{match.licences ? <>{match.licences.value.join(", ")}<EvidenceLink {...match.licences} /></> : unknown}</dd></div>

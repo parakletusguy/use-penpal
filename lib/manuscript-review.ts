@@ -246,15 +246,26 @@ export function reviewManuscript(document: Draft, profile: ResearchProfile, mode
     }
   }
   const byId = new Map(sources.map((source) => [source.id, source]));
+  const publicationEvidence = new Map<Candidate, string>();
   for (const issue of auditCitations(document, sources.map(toAuditSource), doiChecks)) {
     if (issue.kind === "unused") continue;
     const saved = issue.source ? byId.get(issue.source.id) : undefined;
     const retracted = issue.kind === "publication-status" && (saved?.publicationStatus?.openAlex?.retracted
       || saved?.publicationStatus?.crossref?.notices.some(({ kind }) => kind === "retraction"));
     const row = issue.location ? rows[issue.location.paragraph] : rows.find(({ sources }) => issue.source && sources.includes(issue.source.id));
-    findings.push({ category: "citations", severity: issue.severity === "needs-source" || retracted ? "critical" : "major",
+    const finding: Candidate = { category: "citations", severity: issue.severity === "needs-source" || retracted ? "critical" : "major",
       title: issue.title, rationale: issue.detail, fix: issue.fix, ...(row ? { location: location(row) } : {}),
-      ...(issue.source ? { source: { id: issue.source.id, title: issue.source.title } } : {}) });
+      ...(issue.source ? { source: { id: issue.source.id, title: issue.source.title } } : {}) };
+    if (issue.kind === "publication-status" && saved) {
+      // Labels summarize kinds. A second correction can leave the text unchanged.
+      // Bind the decision to the notices without exposing their details in Review.
+      const { crossref, openAlex } = saved.publicationStatus ?? {};
+      const notices = crossref?.notices.map(({ kind, doi, date, origin }) => JSON.stringify([kind, doi, date, origin])).sort();
+      // Ignore refresh time unless omitted notices prevent comparing the full set.
+      publicationEvidence.set(finding, JSON.stringify([saved.doi, saved.workId, notices,
+        crossref?.truncated ? crossref.checkedAt : null, openAlex?.retracted === true]));
+    }
+    findings.push(finding);
   }
   const validatedChecks: ClaimAssessment[] = [];
   for (const claim of claims) {
@@ -291,7 +302,7 @@ export function reviewManuscript(document: Draft, profile: ResearchProfile, mode
   findings.push(...overlap.findings);
   const unique = new Map<string, Candidate & { key: string }>();
   for (const finding of findings) {
-    const key = createHash("sha256").update(JSON.stringify(finding)).digest("hex");
+    const key = createHash("sha256").update(JSON.stringify(finding)).update(publicationEvidence.get(finding) ?? "").digest("hex");
     unique.set(key, { ...finding, key });
   }
   const ordered = [...unique.values()].sort((a, b) => order[a.severity] - order[b.severity]

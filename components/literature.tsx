@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useId, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Bookmark, BookOpen, ChevronDown, ExternalLink, Info, Plus, Search } from "lucide-react";
 import { projectRequest } from "@/lib/api-client";
-import { citationGuidance, literatureMatch } from "@/lib/literature-source";
+import { citationGuidance, citationRetry, literatureMatch, withLatestChecks } from "@/lib/literature-source";
 import { verificationLabels, discoverySubjects, hasOpenAlexOnlyFilters, projectPath, searchesCrossref, type DiscoveryRecord, type DuplicateReview, type EvidencePassage,
   type SavedSource, type SearchInput, type SourceSaveResponse } from "@/lib/workflow";
 import { openAlexCountries } from "@/lib/openalex-countries";
@@ -104,6 +104,7 @@ export function Literature({ projectId, title, initialSources, initialSource, in
   const canStart = !action && !pending && !uncertainStart;
 
   const { saved: selectedSaved, differentDoi } = selected ? literatureMatch(selected, saved) : {};
+  const retry = selectedSaved && citationRetry(selectedSaved);
 
   function startSearch(search: SearchInput = input) {
     if (!canStart) return;
@@ -133,18 +134,24 @@ export function Literature({ projectId, title, initialSources, initialSource, in
     window.scrollTo({ top: 0 });
   }
 
+  function updateSaved(source: SavedSource) {
+    setSaved((previous) => [withLatestChecks(source, previous.find((item) => item.id === source.id)),
+      ...previous.filter((item) => item.id !== source.id)]);
+  }
+
   function showSaved(source: SavedSource) {
-    setSaved((previous) => [source, ...previous.filter((item) => item.id !== source.id)]);
+    updateSaved(source);
     review(source);
   }
 
   async function save(record: DiscoveryRecord, reviewed: string[] = []) {
-    if (saveBusy.current) return;
+    const input = selectedSaved ? retry : record.workId && !differentDoi
+      ? { action: "save", workId: record.workId } : { action: "save-doi", doi: record.doi };
+    if (!input || saveBusy.current) return;
     saveBusy.current = true;
     setSaving(true);
     setSourceError("");
     try {
-      const input = record.workId && !differentDoi ? { action: "save", workId: record.workId } : { action: "save-doi", doi: record.doi };
       const result = await projectRequest<SourceSaveResponse>(projectId, "POST", { ...input, keepSeparateFrom: reviewed });
       if ("duplicateReview" in result) {
         setDuplicates({ details: result.duplicateReview, reviewed });
@@ -152,7 +159,7 @@ export function Literature({ projectId, title, initialSources, initialSource, in
       }
       const { source } = result;
       setDuplicates(null);
-      setSaved((previous) => [source, ...previous.filter((item) => item.id !== source.id)]);
+      updateSaved(source);
       if (record.doi && source.doi !== record.doi) {
         setSourceError("The returned DOI differs from this search result. Review the saved record before citing.");
         return;
@@ -238,10 +245,12 @@ export function Literature({ projectId, title, initialSources, initialSource, in
             {selectedSaved?.verification === "conflict" && <p>The records disagree. Review the DOI and source before citing it.</p>}
             {selectedSaved?.verification === "unresolved" && <p>{isManual ? "The draft labels this citation as user supplied."
               : crossrefOnly ? "Verification needs matching metadata from OpenAlex." : "There isn’t enough matching metadata to verify this reference."}</p>}
-            {selectedSaved?.verification === "unavailable" && <p>{crossrefOnly ? "OpenAlex couldn’t complete the check." : "Crossref didn’t respond."} <button className="text-button inline-link" onClick={() => void save(entry)} disabled={saving}>{saving ? "Checking…" : "Retry verification"}</button></p>}
+            {selectedSaved?.verification === "unavailable" && <p>{crossrefOnly ? "OpenAlex couldn’t complete the check." : "Crossref didn’t respond."}</p>}
+            {retry && <button type="button" className="text-button inline-link" onClick={() => void save(entry)}
+              aria-disabled={saving}>{saving ? "Checking…" : "Retry verification"}</button>}
             {selectedSaved && <PublicationStatusPanel key={selectedSaved.id} projectId={projectId} source={selectedSaved}
               onChecked={(id, status) => setSaved((previous) =>
-                previous.map((item) => item.id === id ? { ...item, publicationStatus: status } : item))} />}
+                previous.map((item) => item.id === id ? withLatestChecks(item, { ...selectedSaved, publicationStatus: status }) : item))} />}
             {entry.doi && <a className="inline-link doi" href={"https://doi.org/" + entry.doi.split("/").map(encodeURIComponent).join("/")} target="_blank" rel="noreferrer"><ExternalLink size={16} aria-hidden="true" />{entry.doi}</a>}
             <div className="status-divider">
               <h3>Claim support</h3><span className="badge neutral"><Info size={15} aria-hidden="true" />Unassessed</span>
