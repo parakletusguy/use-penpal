@@ -7,9 +7,10 @@ import Link from "next/link";
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type Ref } from "react";
 import { findRecheck } from "@/lib/review-model";
 import type { RequiredCheck } from "@/lib/claim-reassessment";
+import type { CitationOption } from "@/lib/citation-labels";
 import type { RunListener } from "@/lib/etta-receipt";
 import { ProjectRequestError, requestJson } from "@/lib/api-client";
-import { claimAccessLabels, confirmClaimReview, claimConsent, metadataOnlyConsent, claimLabels, claimStatuses, indexClaimParagraphs, locateClaim, markFootnotes, validClaimText,
+import { claimAccessLabels, confirmClaimReview, matchesClaimResponse, claimConsent, metadataOnlyConsent, claimLabels, claimStatuses, indexClaimParagraphs, locateClaim, markFootnotes, validClaimText,
   type ClaimAssessment, type ClaimSpan, type ClaimStatus, type PendingReassessment } from "@/lib/claims";
 import { passagePath, sourcePath, type Draft, type EvidenceResult } from "@/lib/workflow";
 import { Modal } from "@/components/primitives";
@@ -17,7 +18,39 @@ import { ClaimPublicationStatus } from "@/components/publication-status";
 import type { PublicationStatus } from "@/lib/publication-status";
 
 export type SelectedClaim = { text: string; span: ClaimSpan; sourceIds: string[]; sectionId: string | null; version: number };
-type Citation = { id: string; title: string; status: "verified" | "user-supplied" };
+type Citation = Pick<CitationOption, "id" | "title" | "inline" | "bibliography" | "status">;
+type ClaimSource = { id: string; doi: string | null; publicationStatus?: PublicationStatus };
+
+function hasAssessment(entry: ClaimAssessment) {
+  return Boolean(entry.model) && entry.evidence_access !== "metadata-only" && entry.status !== "not-assessed";
+}
+
+// Use the same identifying details in the picker, comparison, history and reassessment links.
+function claimCitations(catalog: Citation[], sources: ClaimSource[]) {
+  const key = (title: string) => title.normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase();
+  const counts = new Map<string, number>();
+  for (const { title } of catalog) {
+    const name = key(title);
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  const positions = new Map<string, number>();
+  const dois = new Map(sources.map(source => [source.id, source.doi]));
+  return catalog.map(item => {
+    const name = key(item.title);
+    const total = counts.get(name) ?? 1;
+    if (total === 1) return { ...item, detail: "" };
+    const position = (positions.get(name) ?? 0) + 1;
+    positions.set(name, position);
+    const doi = dois.get(item.id)?.trim();
+    if (!doi) {
+      // Manual references can share both title and author-year label.
+      const detail = "Title match " + position + " of " + total + " · " + (item.bibliography || item.title);
+      return { ...item, detail, title: detail };
+    }
+    const detail = item.inline + " · DOI " + doi;
+    return { ...item, detail, title: detail + " · " + item.title };
+  });
+}
 
 function post<T>(path: string, input: object, signal: AbortSignal, onRun?: RunListener) {
   return requestJson<T>(path, {
@@ -34,7 +67,7 @@ function ClaimPosition({ index, assessment, currentVersion, onJump }: {
   const [occurrence, setOccurrence] = useState(0);
   const match = useMemo(() => locateClaim(index, assessment, currentVersion, occurrence),
     [index, assessment, currentVersion, occurrence]);
-  if (!match) return <p className="notice warning">Couldn’t locate the checked wording in this draft. Select the revised claim to check it again.</p>;
+  if (!match) return <p className="notice warning">Couldn’t locate the saved wording in this draft. Select the revised claim to check its support.</p>;
 
   const { span, count, cited } = match;
   const { text, footnoteOffsets } = index[span.paragraph];
@@ -48,7 +81,8 @@ function ClaimPosition({ index, assessment, currentVersion, onJump }: {
         <p>{span.from > 48 && "…"}{context(Math.max(span.from - 48, 0), span.from)}
           <strong>{assessment.claim}</strong>{context(span.to, span.to + 48)}{text.length > span.to + 48 && "…"}</p>
       </div>}
-      {!cited && <p className="notice warning">This paragraph does not cite the checked source.</p>}
+      {!cited && <p className="notice warning">{hasAssessment(assessment)
+        ? "This paragraph does not cite the checked source." : "This paragraph does not cite the saved source."}</p>}
     </div>
     <div className="citation-audit-actions">
       {count > 1 && <>
@@ -132,6 +166,7 @@ function AssessmentDetails({ path, projectId, assessment, title, currentVersion,
     }
   }
 
+  const assessed = hasAssessment(assessment);
   const source = assessment.text_id && assessment.passage_no
     ? passagePath(projectId, { source_id: assessment.source_id, text_id: assessment.text_id, passage_no: assessment.passage_no })
     : sourcePath(projectId, assessment.source_id);
@@ -139,11 +174,13 @@ function AssessmentDetails({ path, projectId, assessment, title, currentVersion,
   return <article className="panel detail-panel claim-assessment">
     <h3>{title}</h3>
     <p>Revision {assessment.draft_version + 1} · Paragraph {assessment.paragraph_no + 1}</p>
-    {assessment.draft_version !== currentVersion && <p className="badge warning">Checked on revision {assessment.draft_version + 1} only</p>}
+    {assessment.draft_version !== currentVersion && <p className="badge warning">{assessed
+      ? "Checked on revision " + (assessment.draft_version + 1) + " only"
+      : "Saved on revision " + (assessment.draft_version + 1)}</p>}
     <blockquote className="supplied-text-body">{assessment.claim}</blockquote>
     <div className="badges">
-      <span className={"badge " + (assessment.status === "supported" ? "success" : assessment.status === "not-assessed" ? "neutral" : "warning")}>
-        Etta assessment · {claimLabels[assessment.status]}
+      <span className={"badge " + (!assessed ? "neutral" : assessment.status === "supported" ? "success" : "warning")}>
+        {assessed ? "Etta assessment · " + claimLabels[assessment.status] : "Saved as not assessed"}
       </span>
       <span className="badge neutral">{claimAccessLabels[assessment.evidence_access]}</span>
     </div>
@@ -177,7 +214,8 @@ function AssessmentDetails({ path, projectId, assessment, title, currentVersion,
         }}>Cancel review</button>
         <button className="button primary" type="submit" aria-disabled={pending} disabled={!review || !note.trim()}>{pending ? "Saving…" : "Save review"}</button>
       </div>
-    </form> : <button type="button" ref={reviewButton} className="button secondary" onClick={() => editReview(true)}>Review assessment</button>}
+    </form> : <button type="button" ref={reviewButton} className="button secondary" onClick={() => editReview(true)}>
+      {assessed ? "Review assessment" : "Review claim"}</button>}
   </article>;
 }
 
@@ -224,14 +262,15 @@ function ReassessmentCard({ entry, index, currentVersion, citation, projectId, o
   </article>;
 }
 
-export function ClaimCheck({ projectId, selected: initialSelection, citations, sources, abstractSourceIds, claimsAvailable, currentVersion, draft, target, onJump, onClose }: {
+export function ClaimCheck({ projectId, selected: initialSelection, citations: catalog, sources, abstractSourceIds, claimsAvailable, currentVersion, draft, target, onJump, onClose }: {
   target?: string;
   projectId: string; selected: SelectedClaim | null; citations: Citation[]; currentVersion: number | null; onClose: () => void;
   draft?: Draft; onJump: JumpToClaim;
   abstractSourceIds: string[]; claimsAvailable: boolean;
-  sources: Array<{ id: string; publicationStatus?: PublicationStatus }>;
+  sources: ClaimSource[];
 }) {
   const path = "/api/projects/" + projectId + "/claims";
+  const citations = useMemo(() => claimCitations(catalog, sources), [catalog, sources]);
   const index = useMemo(() => draft ? indexClaimParagraphs(draft) : null, [draft]);
   const sourceInput = useId();
   const dialogTitle = useRef<HTMLSpanElement>(null);
@@ -361,7 +400,7 @@ export function ClaimCheck({ projectId, selected: initialSelection, citations, s
         const key = JSON.stringify([selected.version, selected.span, sourceId, evidence, consent]);
         const id = last.current?.key === key ? last.current.id : crypto.randomUUID();
         last.current = { id, key };
-        const input = { id, sourceId, draftVersion: selected.version, span: selected.span, passage: evidence, consent };
+        const input = { id, sourceId, draftVersion: selected.version, span: selected.span, passage: evidence, consent } as const;
         let saved: ClaimAssessment | null = null;
         if (!lookupOnly) {
           let stopped = false;
@@ -371,7 +410,7 @@ export function ClaimCheck({ projectId, selected: initialSelection, citations, s
                 stopped = receipt?.state === "not-sent" || receipt?.state === "rejected" || receipt?.state === "limited";
                 recordUsage(receipt);
               });
-            if (reply.assessment?.id === id) saved = reply.assessment;
+            if (matchesClaimResponse(reply.assessment, input, selected.text)) saved = reply.assessment;
           } catch (fault) {
             if (controller.signal.aborted || stopped || (fault instanceof ProjectRequestError && fault.status >= 400 && fault.status < 500)) {
               throw fault;
@@ -384,9 +423,9 @@ export function ClaimCheck({ projectId, selected: initialSelection, citations, s
           const reply = await post<{ assessment: ClaimAssessment | null }>(path, { ...input, action: "lookup" },
             AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)])).catch(() => null);
           if (controller.signal.aborted) return;
-          if (reply?.assessment?.id !== id) {
+          if (!reply || !matchesClaimResponse(reply.assessment, input, selected.text)) {
             setUncertain(true);
-            setError(metadataOnly ? "We couldn’t confirm that this check was saved."
+            setError(metadataOnly ? "We couldn’t confirm that the unassessed claim was saved."
               : "We couldn’t confirm a saved assessment. The original request may have used Etta tokens. Sending again may use more.");
             return;
           }
@@ -437,6 +476,7 @@ export function ClaimCheck({ projectId, selected: initialSelection, citations, s
           {citations.filter(({ id }) => selected.sourceIds.includes(id)).map(({ id, title }) => <option key={id} value={id}>{title}</option>)}
         </select>
       </div>
+      {source?.detail && <p className="profile-field-note" role="status">{source.detail}</p>}
       {source && <p className="badge neutral">{source.status === "verified" ? "Metadata verified" : "User-supplied reference"}</p>}
       {source && <ClaimPublicationStatus projectId={projectId} sourceId={source.id}
         status={sources.find(({ id }) => id === source.id)?.publicationStatus} />}
@@ -477,13 +517,13 @@ export function ClaimCheck({ projectId, selected: initialSelection, citations, s
         : <p>OpenAI will receive the selected claim and {passage ? "the passage shown above" : "the saved source abstract"} for assessment.</p>}
       {!choosing && !metadataOnly && source && <button className="button secondary" type="button" ref={compare}
         disabled={Boolean(pending)} onClick={() => { if (!uncertain) setError(""); setComparing(true); }}>Compare evidence yourself</button>}
-      {recovering && <p role="status">Looking for the saved check…</p>}
+      {recovering && <p role="status">{metadataOnly ? "Looking for the saved claim…" : "Looking for the saved check…"}</p>}
       {uncertain && !choosing && <button ref={lookupButton} type="button" className="button secondary"
         aria-disabled={Boolean(pending)} onClick={() => { if (!pending) void run("assess", true); }}>
-        Look for saved check without resending
+        {metadataOnly ? "Look for saved claim" : "Look for saved check without resending"}
       </button>}
       <button className="button primary" type="button" disabled={Boolean(pending) || choosing || needsEvidence || !source || (!metadataOnly && !claimsAvailable)} onClick={() => void run("assess")}>
-        {recovering ? "Looking for saved check…" : pending === "assess" ? (metadataOnly ? "Saving…" : "Checking support…")
+        {recovering ? "Looking for saved claim…" : pending === "assess" ? (metadataOnly ? "Saving…" : "Checking support…")
           : needsEvidence ? "Choose evidence to recheck" : metadataOnly && !choosing ? "Save as not assessed"
           : claimsAvailable ? (uncertain ? "Send claim again" : "Send claim and check support") : "Claim check unavailable"}
       </button>
@@ -520,7 +560,7 @@ export function ClaimCheck({ projectId, selected: initialSelection, citations, s
       : recheck && <p className="notice" role="status">Check saved. Refresh manuscript review to confirm readiness.</p>)}
     {!editing && !selected && Boolean(assessments?.length) && <p className="profile-field-note">
       {index ? (currentVersion === null ? "Locations include your unsaved edits. " : "")
-        + "Each check applies to its original revision. Select wording to inspect it or run a new check."
+        + "Each entry applies to its original revision. Select wording to inspect it or run a new check."
         : "Locations are unavailable until the current draft can be read."}
     </p>}
     {editing && <p className="profile-field-note" role="status">Save or cancel your review before leaving this check.</p>}

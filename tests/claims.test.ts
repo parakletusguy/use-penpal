@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import type { ModelUsageGuard } from "../lib/model-budget.ts";
 import test from "node:test";
 import { assessClaimEvidence } from "../lib/claim-provider.ts";
-import { confirmClaimReview, type ClaimAssessment, claimRequest, indexClaimParagraphs, locateClaim, readClaimSpan } from "../lib/claims.ts";
+import { claimConsent, metadataOnlyConsent, matchesClaimResponse, confirmClaimReview, type ClaimAssessment, claimRequest, indexClaimParagraphs, locateClaim, readClaimSpan } from "../lib/claims.ts";
 import type { Draft } from "../lib/workflow.ts";
 
 const fixtureBudget: ModelUsageGuard = (_model, _estimate, execute) => execute(() => undefined);
@@ -151,6 +151,35 @@ test("a grounded claim needs one completed assistant answer without tool request
   for (output of invalid) await assert.rejects(run, /Incomplete evidence response/);
   output = [{ type: "reasoning", summary: [] }, answer];
   assert.equal((await run()).status, "supported");
+});
+
+test("a claim response must identify the selected wording, source, revision and passage", () => {
+  const request = { id, sourceId, draftVersion: 3, span: { paragraph: 1, from: 0, to: claim.length },
+    passage: { text_id: id, passage_no: 2 }, consent: claimConsent } as const;
+  const check: ClaimAssessment = { id, source_id: sourceId, draft_version: 3, paragraph_no: 1,
+    span_start: 0, span_end: claim.length, claim, evidence_access: "excerpt", status: "partial",
+    model: "fixture", excerpt: "Credit access", rationale: "Partial", assessment_version: "v1",
+    text_id: id, passage_no: 2, reviewer_note: null, reviewer_status: null, created_at: "2027-01-02", review_version: 0 };
+  const changes: Partial<ClaimAssessment>[] = [
+    { id: sourceId }, { source_id: id }, { draft_version: 4 }, { paragraph_no: 0 }, { claim: association },
+    { span_start: 1 }, { span_end: 2 }, { text_id: sourceId }, { passage_no: 1 },
+    { evidence_access: "abstract" }, { model: " " }, { model: null }, { status: "not-assessed" },
+  ];
+  assert.equal(matchesClaimResponse(check, request, claim), true);
+  assert.equal(matchesClaimResponse({ ...check, evidence_access: "full-text" }, request, claim), true);
+  assert.equal(matchesClaimResponse(null, request, claim), false);
+  for (const change of changes) assert.equal(matchesClaimResponse({ ...check, ...change }, request, claim), false);
+
+  const abstract: ClaimAssessment = { ...check, evidence_access: "abstract", text_id: null, passage_no: null };
+  const metadata: ClaimAssessment = { ...abstract, evidence_access: "metadata-only", status: "not-assessed", model: null, excerpt: null };
+  const readAbstract = { ...request, passage: null };
+  const saveOnly = { ...readAbstract, consent: metadataOnlyConsent } as const;
+  assert.equal(matchesClaimResponse(abstract, readAbstract, claim), true);
+  assert.equal(matchesClaimResponse(metadata, saveOnly, claim), true);
+  assert.equal(matchesClaimResponse(abstract, saveOnly, claim), false);
+  assert.equal(matchesClaimResponse(metadata, readAbstract, claim), false);
+  assert.equal(matchesClaimResponse({ ...metadata, status: "supported" }, saveOnly, claim), false);
+  assert.equal(matchesClaimResponse({ ...metadata, model: "fixture" }, saveOnly, claim), false);
 });
 
 test("a recovered decision must match the claim, source, revision, next version and exact edits", () => {

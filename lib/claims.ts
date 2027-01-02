@@ -40,6 +40,27 @@ export type ClaimAssessment = {
   reassesses?: string[];
 };
 
+// Confirmation and recovery must describe the same saved selection. Never
+// show a response for different wording or evidence just because its ID matches.
+export function matchesClaimResponse(record: ClaimAssessment | null | undefined,
+  input: Omit<ClaimAssessmentInput, "action">, text: string): record is ClaimAssessment {
+  if (!record || record.id !== input.id || record.source_id !== input.sourceId ||
+    record.draft_version !== input.draftVersion || record.claim !== text ||
+    record.paragraph_no !== input.span.paragraph || record.span_start !== input.span.from ||
+    record.span_end !== input.span.to || record.text_id !== (input.passage?.text_id ?? null) ||
+    record.passage_no !== (input.passage?.passage_no ?? null)) return false;
+
+  if (input.consent === metadataOnlyConsent) {
+    return !input.passage && record.evidence_access === "metadata-only" &&
+      record.status === "not-assessed" && record.model === null;
+  }
+  if (typeof record.model !== "string" || !record.model.trim() ||
+    !claimStatuses.includes(record.status) || record.status === "not-assessed") return false;
+  return input.passage
+    ? record.evidence_access === "excerpt" || record.evidence_access === "full-text"
+    : record.evidence_access === "abstract";
+}
+
 // A review only changes these three fields. Keep the original evidence even if
 // an interrupted response is recovered from the saved checks panel.
 export function confirmClaimReview(previous: ClaimAssessment, status: ClaimStatus, note: string, response: unknown) {
