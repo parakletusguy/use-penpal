@@ -1,5 +1,7 @@
 "use client";
 
+import { useEttaUsage } from "@/components/etta-usage";
+
 import Link from "next/link";
 import { useEffect, useId, useRef, useState } from "react";
 import { ArrowRight } from "lucide-react";
@@ -16,6 +18,7 @@ export function EvidenceSynthesis({ projectId, query, passages }: {
   const titleId = useId();
   const statusId = useId();
   const [result, setResult] = useState<SynthesisResponse | null>(null);
+  const [usage, recordUsage] = useEttaUsage();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const active = useRef<AbortController | null>(null);
@@ -37,7 +40,7 @@ export function EvidenceSynthesis({ projectId, query, passages }: {
           passages: selected.map(({ text_id, passage_no }) => ({ text_id, passage_no })),
         }),
         signal: controller.signal,
-      });
+      }, recordUsage);
       if (!controller.signal.aborted) setResult(response);
     } catch (failure) {
       if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Could not group the passages.");
@@ -54,6 +57,7 @@ export function EvidenceSynthesis({ projectId, query, passages }: {
       {pending ? "Grouping passages…" : "Send passages and group by theme"}
     </button>
     {pending && <p role="status">Etta is grouping the selected passages.</p>}
+    {usage}
     {error && <p className="notice warning" role="alert">{error}</p>}
     {result && <>
       <p className="notice" role="status">

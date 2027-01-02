@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import { useEffect, useId, useRef, useState } from "react";
+import { downloadSheet } from "@/lib/spreadsheet-csv";
 import { History, Save } from "lucide-react";
 import { EthicsFields, EthicsSnapshot } from "@/components/methods-ethics";
-import { EttaAvatar, Modal } from "@/components/primitives";
+import { EttaAvatar, Modal, useRevisionFocus } from "@/components/primitives";
 import { InstrumentFields, MethodsPlanningSnapshot, SamplingFields, type InstrumentSource } from "@/components/methods-planning";
 import { QualitativeFields, QualitativeSnapshot } from "@/components/methods-qualitative";
 import { ProjectRequestError, requestJson } from "@/lib/api-client";
@@ -34,6 +35,7 @@ function MethodsHistory({ path, projectId, onClose }: { path: string; projectId:
   const details = detail?.revision;
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const { heading, revisionButton } = useRevisionFocus(details?.version, busy);
   useEffect(() => {
     const controller = new AbortController();
     void requestJson<{ revisions: Omit<MethodsRevision, "plan">[] }>(path + "?history=1",
@@ -66,12 +68,12 @@ function MethodsHistory({ path, projectId, onClose }: { path: string; projectId:
         <h3>Revision {row.version}</h3>
         <p>{row.confirmed_at ? "Confirmed by you · " + date(row.confirmed_at) : "Draft · " + date(row.created_at)}</p>
         <p>{profileVersionText(row.profile_version)}</p>
-        <button className="button secondary" type="button" disabled={busy} onClick={() => void view(row.version)}>View revision {row.version}</button>
+        <button {...revisionButton(row.version)} className="button secondary" type="button" disabled={busy} onClick={() => void view(row.version)}>View revision {row.version}</button>
       </li>)}
     </ul>}
     {details && <div className="form-stack">
+      <h3 ref={heading} tabIndex={-1}>Revision {details.version} · {details.plan.design ? designOptions[details.plan.design].title : "Design unselected"}</h3>
       <button className="text-button inline-link" type="button" onClick={() => setDetail(undefined)}>Back to revisions</button>
-      <h3>Revision {details.version} · {details.plan.design ? designOptions[details.plan.design].title : "Design unselected"}</h3>
       <p>{details.plan.rationale}</p>
       {details.plan.rows.map((row) => <article className="panel detail-panel" key={row.objective}>
         <h3>{row.objective}</h3>
@@ -105,6 +107,18 @@ export function MethodsPlanEditor({ projectId, initial, initialQuotes, sources }
   const changedProfile = revision !== null && revision.profile_version !== profileVersion;
   const changedPlan = !revision || JSON.stringify(plan) !== JSON.stringify(revision.plan);
   const issues = planIssues(plan, profile);
+  function downloadAlignment() {
+    const saved = revision && !changedPlan && !changedProfile;
+    const state = !saved ? "Working draft" : revision.confirmed_at ? "Confirmed by researcher" : "Saved draft";
+    downloadSheet("penpal-methods-alignment.csv", [
+      ["Status", "Plan revision", "Research profile", "Confirmed at", "Design", "Objective",
+        ...selections.map(item => item.label), ...responses.map(item => item.label), "Mapping checks"],
+      ...plan.rows.map(row => [state, saved ? revision.version : "", profileVersionText(profileVersion),
+        saved ? revision.confirmed_at ?? "" : "", plan.design ? designOptions[plan.design].title : "Design unselected",
+        row.objective, ...selections.map(({ key }) => row[key]), ...responses.map(({ key }) => row[key] ?? ""),
+        mappingIssues(row, plan.design, profile).join(" ")]),
+    ]);
+  }
   const design = plan.design ? designOptions[plan.design] : null;
 
   function edit(value: MethodsPlan) {
@@ -160,7 +174,7 @@ export function MethodsPlanEditor({ projectId, initial, initialQuotes, sources }
     {error && <p className="notice warning" role="alert">{error}</p>}
     {notice && <p className="notice" role="status">{notice}</p>}
     {conflict && <button className="button secondary" type="button" onClick={() => window.location.reload()}>Discard local changes and reload</button>}
-    <form className="form-stack" onSubmit={(event) => { event.preventDefault(); void save(true); }}>
+    <form className="form-stack methods-plan" onSubmit={(event) => { event.preventDefault(); void save(true); }}>
       <section className="panel detail-panel form-stack" aria-label="Research design">
         <h2>Research design</h2>
         <div className="field">
@@ -191,7 +205,14 @@ export function MethodsPlanEditor({ projectId, initial, initialQuotes, sources }
             <button className="button secondary" type="button" disabled={busy}
               onClick={() => edit(updateObjectives(plan, profile.objectives))}>Match current objectives</button>}
         </header>
-        {!plan.rows.length && <p>Add objectives in the research profile to start the alignment matrix.</p>}
+        {plan.rows.length > 0 && <div className="heading-actions">
+          <p className="profile-field-note">{plan.rows.filter(row => !mappingIssues(row, plan.design, profile).length).length} of {plan.rows.length} objectives mapped without warnings.
+            {(changedPlan || changedProfile) && " The spreadsheet includes current edits as a working draft."}</p>
+          <button className="button secondary" type="button" onClick={downloadAlignment}>Download alignment CSV</button>
+        </div>}
+        {!plan.rows.length && <p>{profile.objectives.length
+          ? "Choose Match current objectives to bring your saved objectives into this plan."
+          : "Add objectives in the research profile to start the alignment matrix."}</p>}
         {plan.rows.map((row, index) => {
           const rowIssues = mappingIssues(row, plan.design, profile);
           const id = prefix + "-" + index;

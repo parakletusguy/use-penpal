@@ -7,6 +7,60 @@ import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import { modelEstimate, type ModelUsage, type ModelUsageGuard } from "../lib/model-budget.ts";
 import { requestStructuredEvidence } from "../lib/openai-structured.ts";
 
+test("Etta requests standard processing without cache writes and holds uncertain charges for reconciliation", async t => {
+  const input = { claim: "Example", evidence: "Sample passage", access: "excerpt", reasonLabels: {} };
+  const task = { skill: "claim-check" as const, instructions: ["Return JSON"], input, schema: {} };
+  const details = { cached_tokens: 0, cache_write_tokens: 0, cache_write_tokens_details: { ttl_30m_tokens: 0, ttl_12h_tokens: 0 } };
+  const usage = { total_tokens: 1500, input_tokens: 1300, output_tokens: 200, input_tokens_details: details };
+  const output = [{ type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: "{}" }] }];
+  const seen: unknown[] = [];
+  const guard: ModelUsageGuard = async (_model, _estimate, execute) => execute((report, breakdown) => {
+    assert.deepEqual(report, { outcome: "reported", units: 1500 });
+    seen.push(breakdown);
+  });
+  const answers = [
+    { service_tier: "default", usage },
+    { service_tier: "priority", usage },
+    { usage },
+    ...[{ ...details, cache_write_tokens: 1024, cache_write_tokens_details: { ttl_30m_tokens: 1024, ttl_12h_tokens: 0 } },
+      { ...details, cache_write_tokens_details: { ttl_30m_tokens: 0, ttl_12h_tokens: 32 } },
+      { cached_tokens: 0 }, { ...details, cache_write_tokens: "0" }]
+      .map(input_tokens_details => ({ service_tier: "default", usage: { ...usage, input_tokens_details } })),
+  ];
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    assert.equal(body.service_tier, "default");
+    assert.deepEqual(body.prompt_cache_options, { mode: "explicit" });
+    assert.equal(typeof body.input, "string");
+    assert.equal(body.store, false);
+    return Response.json({ model: body.model, ...answers.shift(), status: "completed", output });
+  });
+  const count = answers.length;
+  for (let i = 0; i < count; i++) {
+    const result = await requestStructuredEvidence("fixture", new AbortController().signal, task, guard);
+    assert.equal(result.tokens, 1500);
+    assert.equal(seen.length, i + 1);
+    assert.deepEqual(seen[i], i === 0 ? usage : undefined);
+  }
+});
+
+test("claim evidence requires the requested model before pricing or accepting a response", async t => {
+  const input = { claim: "Example", evidence: "Sample passage", access: "excerpt", reasonLabels: {} };
+  const task = { skill: "claim-check" as const, instructions: ["Return JSON"], input, schema: {} };
+  const received: unknown[] = [];
+  const guard: ModelUsageGuard = (_model, _estimate, execute) => execute((report, breakdown) => received.push({ report, breakdown }));
+  const models = ["another-model", "gpt-6.1-terra-other", undefined];
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    model: models.shift(), status: "completed", service_tier: "default",
+    output: [{ type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: "{}" }] }],
+    usage: { total_tokens: 21, input_tokens: 20, output_tokens: 1, input_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 } },
+  }));
+  for (let i = 0; i < 3; i++) {
+    await assert.rejects(requestStructuredEvidence("fixture", new AbortController().signal, task, guard), /Incomplete evidence/);
+    assert.deepEqual(received[i], { report: { outcome: "reported", units: 21 }, breakdown: undefined });
+  }
+});
+
 test("provider usage is captured before result validation and rejected requests release the estimate", async (t) => {
   const estimates: number[] = [];
   const settled: ModelUsage[] = [];
@@ -15,10 +69,11 @@ test("provider usage is captured before result validation and rejected requests 
     estimates.push(estimate);
     return execute((usage) => settled.push(usage));
   };
-  const task = { name: "fixture", instructions: ["Return JSON"], input: { text: "Àjọṣepọ̀" }, schema: {}, maxTokens: 10 };
+  const task = { skill: "claim-check" as const, instructions: ["Return JSON"],
+    input: { claim: "Àjọṣepọ̀", evidence: "Sample", access: "excerpt", reasonLabels: {} }, schema: {} };
   const invoke = () => requestStructuredEvidence("test-key", new AbortController().signal, task, guard);
   t.mock.method(globalThis, "fetch", async (_url: Parameters<typeof fetch>[0], init?: RequestInit) => {
-    assert.equal(estimates.at(-1), modelEstimate(init?.body as string, 10));
+    assert.equal(estimates.at(-1), modelEstimate(init?.body as string, 400));
     return Response.json({ status: "incomplete", usage: { total_tokens: 72 } });
   });
   await assert.rejects(invoke, /Incomplete evidence/);
@@ -32,13 +87,13 @@ test("provider usage is captured before result validation and rejected requests 
   await assert.rejects(invoke, /unavailable/);
   assert.deepEqual(settled.at(-1), { outcome: "rejected", units: 0 });
   assert.deepEqual(warning.mock.calls[0].arguments, [{
-    event: "etta.model.provider_rejected", task: "fixture", model: "gpt-6.1-terra",
+    event: "etta.model.provider_rejected", task: "claim_support", model: "gpt-6.1-terra",
     httpStatus: 429, code: "insufficient_quota",
   }]);
   rejection = { error: { code: "unrecognized private text", message: "private provider message" } };
   await assert.rejects(invoke, /unavailable/);
   assert.deepEqual(warning.mock.calls[1].arguments, [{
-    event: "etta.model.provider_rejected", task: "fixture", model: "gpt-6.1-terra",
+    event: "etta.model.provider_rejected", task: "claim_support", model: "gpt-6.1-terra",
     httpStatus: 503, code: null,
   }]);
   assert.equal(settled.length, 2);

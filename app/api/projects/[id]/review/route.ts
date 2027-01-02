@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { readBoundedUpload } from "@/lib/bounded-upload";
+import { exportFindingTargets } from "@/lib/export-readiness";
 import { getProject } from "@/lib/repository";
 import { reviewDecisionInput } from "@/lib/review-model";
 import { buildReview, readReviewReport, saveReviewDecision } from "@/lib/review-store";
@@ -23,7 +24,8 @@ export async function GET(_request: Request, context: Context) {
   try {
     const selected = await scope(context);
     if (selected instanceof Response) return selected;
-    return reply({ report: await readReviewReport(selected.session, selected.project) });
+    const report = await readReviewReport(selected.session, selected.project);
+    return reply({ report, exportTargets: exportFindingTargets(report) });
   } catch { return reply({ error: "The manuscript review could not be opened." }, 503); }
 }
 

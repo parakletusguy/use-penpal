@@ -5,12 +5,15 @@ export const analysisMetricLabels: Record<string, string> = {
   q3: "Third quartile", distinctValues: "Distinct values", chiSquare: "Chi-square", degreesOfFreedom: "Degrees of freedom",
   pValue: "p-value", cramersV: "Cramér’s V", t: "t-statistic", meanDifference: "Mean difference", ciLower: "95% CI lower bound",
   ciUpper: "95% CI upper bound", r: "Pearson r", slope: "Slope", intercept: "Intercept", rSquared: "R²",
+  fStatistic: "Welch F", numeratorDF: "Numerator degrees of freedom", denominatorDF: "Denominator degrees of freedom",
   slopeSE: "Slope standard error", residualSD: "Residual standard deviation",
 };
 const number = new Intl.NumberFormat("en", { maximumSignificantDigits: 7 });
 export const formatAnalysisNumber = (value: number) => value !== 0 && Math.abs(value) < 0.0001 ? value.toExponential(5) : number.format(value);
 export const formatAnalysisMetric = (key: string, value: number | null) => value === null ? "Unavailable"
   : key === "pValue" && value === 0 ? "Recorded as zero at runner precision" : formatAnalysisNumber(value);
+
+export const frequencyExplanation = "The saved run reports counts and shares of the records used.";
 
 type Saved = Pick<AnalysisRun, "id" | "parameters" | "result" | "manifest">;
 
@@ -32,7 +35,7 @@ export function explainAnalysis(run: Saved) {
       if (mean && median) lines.push(`${first} had a mean of ${mean} and a median of ${median}.`);
       break;
     case "frequency":
-      if (distinct) lines.push(`${first} had ${distinct} distinct observed values. The frequency table gives counts and shares of the records used.`);
+      if (distinct) lines.push(`${first} had ${distinct} distinct observed values. ${frequencyExplanation}`);
       break;
     case "chi-square":
       if (chiSquare && df) lines.push(`The test of independence for ${first} and ${second} returned χ² = ${chiSquare} with ${df} degrees of freedom.`);
@@ -47,6 +50,12 @@ export function explainAnalysis(run: Saved) {
       if (rSquared) lines.push(`The model’s R² was ${rSquared} on these records.`);
       lines.push("The slope describes an association in the fitted model. A causal claim requires a study design that supports it.");
       break;
+    case "anova": {
+      const f = format("fStatistic"), df1 = format("numeratorDF"), df2 = format("denominatorDF");
+      if (f && df1 && df2) lines.push(`One-way Welch ANOVA compared mean ${first} across ${second} groups, F(${df1}, ${df2}) = ${f}.`);
+      lines.push("The overall test alone cannot identify which groups differ.");
+      break;
+    }
     case "welch":
       if (change && run.parameters.procedure === "welch") {
         const [a, b] = run.parameters.groups;

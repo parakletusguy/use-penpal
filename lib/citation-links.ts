@@ -1,29 +1,34 @@
 import "server-only";
-import { citationCounts, type DoiCheck } from "@/lib/citation-audit";
+import type { DoiCheck } from "@/lib/citation-audit";
 import { reserveDiscoveryAttempt } from "@/lib/discovery-search";
 import { checkDoiLink } from "@/lib/doi-link-provider";
 import { normalizeDoi } from "@/lib/providers";
-import { listSources } from "@/lib/repository";
+import { listCitedSources, readSourcePages } from "@/lib/repository";
 import { writer, type getSession } from "@/lib/supabase";
-import type { Draft } from "@/lib/workflow";
+import { citedSourceIds, type Draft } from "@/lib/workflow";
 
 type Session = NonNullable<Awaited<ReturnType<typeof getSession>>>;
 export const doiCheckBatchSize = 8;
 
-export async function readDoiChecks(session: Session, projectId: string) {
-  const { data, error } = await session.client.from("research_source_link_checks")
-    .select("source_id,doi,status,checked_at").eq("project_id", projectId).eq("owner_id", session.id);
-  if (error) throw error;
-  return data as DoiCheck[];
+export async function readDoiChecks(session: Session, projectId: string, ids?: string[]) {
+  // An unsaved editor can cite sources outside the current saved revision.
+  return readSourcePages<DoiCheck>(ids, row => row.source_id, (batch, from, to) => {
+    const query = session.client.from("research_source_link_checks")
+      .select("source_id,doi,status,checked_at", { count: "exact" }).eq("project_id", projectId).eq("owner_id", session.id);
+    const filtered = batch ? query.in("source_id", batch) : query;
+    return filtered.order("source_id").range(from, to);
+  });
 }
 
 export async function refreshDoiChecks(session: Session, projectId: string, draft: Draft, signal: AbortSignal) {
-  const cited = citationCounts(draft);
-  const [sources, previousChecks] = await Promise.all([listSources(session, projectId), readDoiChecks(session, projectId)]);
+  const cited = citedSourceIds(draft);
+  const [sources, previousChecks] = await Promise.all([
+    listCitedSources(session, projectId, cited), readDoiChecks(session, projectId, cited),
+  ]);
   const lastChecked = new Map(previousChecks.map((check) => [check.source_id, check.checked_at]));
   const targets = sources.flatMap((source) => {
     const doi = normalizeDoi(source.doi);
-    return cited.has(source.id) && doi ? [{ id: source.id, doi }] : [];
+    return doi ? [{ id: source.id, doi }] : [];
   }).sort((a, b) => (lastChecked.get(a.id) ?? "").localeCompare(lastChecked.get(b.id) ?? ""));
   const checks: DoiCheck[] = [];
   let unavailable = 0;
@@ -43,6 +48,7 @@ export async function refreshDoiChecks(session: Session, projectId: string, draf
     });
     if (error) throw error;
   }
-  return { checks: await readDoiChecks(session, projectId), checked: checks.length, unavailable,
+  return { checks: await readDoiChecks(session, projectId, cited), checked: checks.length,
+    missing: checks.filter(check => check.status === "missing").length, unavailable,
     skipped: Math.max(0, targets.length - doiCheckBatchSize) + limited };
 }

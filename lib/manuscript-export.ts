@@ -1,17 +1,21 @@
 import { auditCitations, toAuditSource, type DoiCheck } from "./citation-audit.ts";
 import { formatCitations } from "./citations.ts";
 import { referenceOrder } from "./citation-labels.ts";
-import type { ExportReadiness } from "./export-readiness.ts";
+import type { ExportReadiness, previewBlockers } from "./export-readiness.ts";
 import { defaultExportSettings, type ExportSettings } from "./export-settings.ts";
-import { manuscriptTableBlock } from "./manuscript-table.ts";
+import { listCounter, type ListMarker } from "./list-marker.ts";
+import { barRatios, manuscriptTableBlock } from "./manuscript-table.ts";
 import { outlineOf, withPathwayOutline } from "./outline.ts";
 import type { DraftRevision } from "./revision-model.ts";
-import type { ReviewReport } from "./review-model.ts";
+import { reviewClaimLabel, type ReviewReport } from "./review-model.ts";
 import { citedSourceIds, draftSchema, verificationLabels, type CitationStyle, type Draft, type Project, type SavedSource } from "./workflow.ts";
 
-export type ExportRun = { text: string; bold?: boolean; italic?: boolean; reference?: string };
-type TextBlock = { kind: "title" | "heading" | "subheading" | "body" | "reference"; runs: ExportRun[]; bookmark?: string };
-export type ExportTable = { kind: "table"; caption?: string; headers: string[]; rows: string[][]; fractions?: readonly number[] };
+export type ExportRun = {
+  text: string; bold?: boolean; italic?: boolean; reference?: string;
+  footnote?: { number: number; note: string };
+};
+type TextBlock = { kind: "title" | "heading" | "subheading" | "body" | "reference"; runs: ExportRun[]; bookmark?: string; list?: ListMarker };
+export type ExportTable = { kind: "table"; caption?: string; headers: string[]; rows: string[][]; bars?: readonly number[]; fractions?: readonly number[] };
 type ExportBlock = TextBlock | ExportTable;
 const auditColumnWidths = [0.44, 0.32, 0.24] as const;
 export function exportTableWidths(table: ExportTable, width: number) {
@@ -20,7 +24,7 @@ export function exportTableWidths(table: ExportTable, width: number) {
 }
 export type ExportWarning = { title: string; message: string; severity: "review" | "attention" };
 type ExportProject = Pick<Project, "title" | "pathway" | "mode">;
-type NormalizedManuscript = { document: Draft; recovered: boolean };
+type NormalizedManuscript = { document: Draft; recovered: boolean; recoveredFigure?: boolean };
 export type ManuscriptExport = {
   title: string; version: number; savedAt: string; style: CitationStyle; filename: string;
   pageSize: ExportSettings["pageSize"];
@@ -28,7 +32,9 @@ export type ManuscriptExport = {
   referenceCount: number; warnings: ExportWarning[]; blocks: ExportBlock[];
 };
 export type ManuscriptExportPreview = Omit<ManuscriptExport, "blocks"> & {
-  fingerprint: string; readiness: Omit<ExportReadiness, "findings">; pdfAvailable: boolean;
+  fingerprint: string; pdfAvailable: boolean;
+  readiness: Omit<ExportReadiness, "findings"> & { blockers: ReturnType<typeof previewBlockers> };
+  tableCount?: number; figureCount?: number; footnoteCount?: number;
 };
 
 const invalidXml = /[^\u0009\u000A\u000D\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu;
@@ -56,10 +62,16 @@ export function normalizeManuscript(document: unknown, project: ExportProject): 
   };
   // Preserve known block and inline types even when adjacent nodes use an older format.
   const content: Draft["content"] = [];
+  let recoveredFigure = false;
   for (const item of input.content) {
     const node = blockObject(item);
     const attrs = blockObject(node?.attrs);
-    const table = node?.type === "manuscriptTable" ? manuscriptTableBlock.safeParse(item) : undefined;
+    let table = node?.type === "manuscriptTable" ? manuscriptTableBlock.safeParse(item) : undefined;
+    if (table && !table.success && attrs && "figure" in attrs) {
+      // Invalid display metadata need not cost the author a valid caption and cells.
+      table = manuscriptTableBlock.safeParse({ ...node, attrs: { ...attrs, figure: undefined } });
+      if (table.success) recoveredFigure = true;
+    }
     if (table?.success) {
       content.push(table.data);
     } else if (node?.type === "sectionHeading" && typeof attrs?.id === "string" && typeof attrs.title === "string") {
@@ -72,14 +84,17 @@ export function normalizeManuscript(document: unknown, project: ExportProject): 
         const text = textOf(inline);
         return [{ type: "text", text: text || "[Unsupported inline content]" }];
       });
-      content.push(rebuilt.length ? { type: "paragraph", content: rebuilt } : { type: "paragraph" });
+      const listKind = attrs?.listKind;
+      content.push({ type: "paragraph", ...(rebuilt.length && { content: rebuilt }),
+        ...(listKind === "number" || listKind === "bullet" ? { attrs: { listKind } } : {}) });
     } else {
       const text = textOf(node);
       content.push(node?.type === "paragraph" && node.content === undefined ? { type: "paragraph" }
         : { type: "paragraph", content: [{ type: "text", text: text || "[Unsupported content]" }] });
     }
   }
-  return { document: withPathwayOutline({ type: "doc", content }, project.pathway, project.mode), recovered: true };
+  return { document: withPathwayOutline({ type: "doc", content }, project.pathway, project.mode), recovered: true,
+    ...(recoveredFigure && { recoveredFigure }) };
 }
 
 function filenameFor(title: string, version: number) {
@@ -96,7 +111,9 @@ export function prepareManuscriptExport(project: ExportProject, revision: DraftR
   const used = sources.filter(({ id }) => cited.has(id));
   const warnings: ExportWarning[] = [];
   if (recovered) warnings.push({ title: "Unsupported formatting", severity: "attention",
-    message: "Unsupported elements were exported as plain text or marked in the manuscript. Review the affected content in Word." });
+    message: normalized.recoveredFigure
+      ? "Some figure settings could not be restored. The captions and values appear in tables. Check the manuscript for other formatting changes."
+      : "Unsupported elements were exported as plain text or marked in the manuscript. Review the affected content in Word." });
   for (const issue of auditCitations(document, used.map(toAuditSource), checks)) {
     const details = [issue.location ? "Paragraph " + (issue.location.paragraph + 1) : "", issue.source?.title, issue.other?.title].filter(Boolean);
     warnings.push({
@@ -126,32 +143,46 @@ export function prepareManuscriptExport(project: ExportProject, revision: DraftR
   const referenceSection = document.content.findIndex((block) => block.type === "sectionHeading" && block.attrs.id === "references");
   const nextSection = referenceSection < 0 ? -1 : document.content.findIndex((block, index) =>
     index > referenceSection && block.type === "sectionHeading" && block.attrs.level === 1);
+  // Replace only the lone empty paragraph that the editor gives the references section.
+  // Keeping it in Word can strand the heading on the previous page.
+  const sectionEnd = nextSection < 0 ? document.content.length : nextSection;
+  const replacePlaceholder = references.length > 0 && referenceSection >= 0 && sectionEnd === referenceSection + 2;
   const appendReferences = () => {
     if (referenceSection < 0 && references.length) blocks.push({ kind: "heading", runs: [{ text: "Cited references" }] });
     for (const reference of referenceLookup.values()) {
       blocks.push({ kind: "reference", bookmark: reference.bookmark, runs: [{ text: text(reference.bibliography) }] });
     }
   };
+  const nextMarker = listCounter();
+  let footnoteNumber = 0;
   document.content.forEach((block, index) => {
+    const list = nextMarker(block.type === "paragraph" ? block.attrs?.listKind : undefined);
     if (index === nextSection) appendReferences();
+    if (replacePlaceholder && index === referenceSection + 1 && block.type === "paragraph" && !list && !block.content?.length) return;
     if (block.type === "sectionHeading") {
       blocks.push({ kind: block.attrs.level === 1 ? "heading" : "subheading", runs: [{ text: text(block.attrs.title) }] });
     } else if (block.type === "manuscriptTable") {
       const { caption, firstRowHeader, rows } = block.attrs;
       const values = rows.map((row) => row.map(text));
-      blocks.push({ kind: "table", caption: text(caption), headers: firstRowHeader ? values[0] : [], rows: firstRowHeader ? values.slice(1) : values });
+      const bars = barRatios(block.attrs);
+      blocks.push({ kind: "table", caption: text(caption), headers: firstRowHeader ? values[0] : [],
+        rows: firstRowHeader ? values.slice(1) : values, ...(bars ? { bars } : {}) });
     } else {
       const runs: ExportRun[] = (block.content ?? []).map((node) => {
         if (node.type === "hardBreak") return { text: "\n", bold: node.marks?.some(({ type }) => type === "bold"),
           italic: node.marks?.some(({ type }) => type === "italic") };
         if (node.type === "text") return { text: text(node.text), bold: node.marks?.some(({ type }) => type === "bold"),
           italic: node.marks?.some(({ type }) => type === "italic") };
+        if (node.type === "footnote") {
+          const number = ++footnoteNumber;
+          return { text: "[" + number + "]", footnote: { number, note: text(node.attrs.note) } };
+        }
         const formatted = referenceLookup.get(node.attrs.sourceId);
         const label = labels.get(node.attrs.sourceId);
         return formatted ? { text: text(formatted.inline), reference: formatted.bookmark }
           : { text: label ? "[Unresolved citation · " + text(label) + "]" : "[Unresolved citation]" };
       });
-      blocks.push({ kind: "body", runs });
+      blocks.push({ kind: "body", runs, ...(list && { list }) });
     }
   });
   if (nextSection === -1) appendReferences();
@@ -171,17 +202,23 @@ export function prepareManuscriptExport(project: ExportProject, revision: DraftR
       text([source.retrievedAt && "Retrieved " + source.retrievedAt.slice(0, 10), source.verifiedAt && "Verified " + source.verifiedAt.slice(0, 10)].filter(Boolean).join("\n")),
     ]) });
     else blocks.push({ kind: "body", runs: [{ text: "No saved sources are linked in this revision." }] });
-    const findings = review?.findings.filter(({ category }) => category === "citations" || category === "evidence");
+    const matching = review?.version === revision.version ? review : null;
+    const findings = matching?.findings.filter(({ category }) => category === "citations" || category === "evidence");
     if (findings?.length) {
       blocks.push({ kind: "subheading", runs: [{ text: "Citation and evidence findings" }] });
       for (const finding of findings) {
         const where = [finding.location?.section?.title, finding.location?.paragraph && `Paragraph ${finding.location.paragraph}`].filter(Boolean).join(" · ");
+        // Claim rationales may contain private reviewer notes. Only share the
+        // locator, evidence access, cited source and suggested correction.
+        const detail = finding.claim
+          ? [reviewClaimLabel(finding.claim), finding.source?.title].filter(Boolean).join(" · ") + "\n"
+          : finding.rationale + " ";
         blocks.push({ kind: "body", runs: [{ text: text(finding.title + (where ? " · " + where : "")), bold: true },
-          { text: text("\n" + finding.rationale + " " + finding.fix) }] });
+          { text: text("\n" + detail + finding.fix) }] });
       }
-    } else blocks.push({ kind: "body", runs: [{ text: review ? "No citation or evidence findings were recorded by these checks."
+    } else blocks.push({ kind: "body", runs: [{ text: matching ? "No citation or evidence findings were recorded by these checks."
       : "Review findings were unavailable for this export." }] });
-    if (review?.limited) blocks.push({ kind: "body", runs: [{ text: "The review reached a limit or encountered unsupported text." }] });
+    if (matching?.limited) blocks.push({ kind: "body", runs: [{ text: "The review reached a limit or encountered unsupported text." }] });
   }
   if (replacedCharacters) warnings.push({ title: "Characters replaced", severity: "attention",
     message: "Some characters that the export formats cannot store were replaced with the replacement symbol." });

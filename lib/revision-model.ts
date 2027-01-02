@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { citationLabels, type CitationOption } from "./citation-labels.ts";
 import { tablePlainText } from "./manuscript-table.ts";
-import { citationStyleSchema, citedSourceIds, draftSchema, draftVersionSchema, type CitationStyle, type Draft } from "./workflow.ts";
+import { citationStyleSchema, citedSourceIds, draftSchema, footnotePlainText, draftVersionSchema, type CitationStyle, type Draft } from "./workflow.ts";
 
 export type RevisionOrigin = "initial" | "manual" | "autosave" | "restored";
 export type RevisionSummary = {
@@ -32,18 +32,72 @@ export const localDraftSchema = z.strictObject({
 }).refine(({ baseVersion, pending }) => !pending || pending.version === baseVersion);
 export type LocalDraft = z.infer<typeof localDraftSchema>;
 
-export function revisionLines(document: Draft, catalog: CitationOption[]) {
+type SavedDraft = Pick<PendingSave, "version" | "document" | "citationStyle">;
+
+export function isRedundantAutosave(saved: SavedDraft, local: LocalDraft) {
+  // A lost response may hide a committed edit. Always resolve its original operation first.
+  if (local.pending || saved.version !== local.baseVersion || saved.citationStyle !== local.citationStyle) return false;
+  // Parse both sides to normalise JSONB key ordering and the editor's default paragraph attributes.
+  const previous = draftSchema.safeParse(saved.document);
+  const current = draftSchema.safeParse(local.document);
+  return previous.success && current.success && JSON.stringify(previous.data) === JSON.stringify(current.data);
+}
+
+type RevisionLine = {
+  text: string;
+  links: { id: string; end: number; title?: string }[];
+};
+
+function revisionRows(document: Draft, catalog: CitationOption[]): RevisionLine[] {
   const citations = new Map(citationLabels(catalog, citedSourceIds(document)).map((option) => [option.id, option]));
-  return document.content.flatMap((block) => {
-    if (block.type === "sectionHeading") return [block.attrs.title];
-    if (block.type === "manuscriptTable") return [tablePlainText(block.attrs)];
-    const text = block.content?.map((node) => {
-      if (node.type === "text") return node.text;
-      if (node.type === "hardBreak") return "\n";
-      return citations.get(node.attrs.sourceId)?.inline ?? "[Unresolved citation]";
-    }).join("");
-    return text ? [text] : [];
+  return document.content.flatMap<RevisionLine>((block) => {
+    if (block.type === "sectionHeading") return [{ text: block.attrs.title, links: [] }];
+    if (block.type === "manuscriptTable") return [{ text: tablePlainText(block.attrs), links: [] }];
+    const links: RevisionLine["links"] = [];
+    let text = "";
+    for (const node of block.content ?? []) {
+      if (node.type === "text") text += node.text;
+      else if (node.type === "hardBreak") text += "\n";
+      else if (node.type === "footnote") text += footnotePlainText(node.attrs.note);
+      else {
+        const id = node.attrs.sourceId;
+        const source = citations.get(id);
+        text += source?.inline ?? "[Unresolved citation]";
+        links.push({ id, end: text.length, title: source?.title });
+      }
+    }
+    return text ? [{ text, links }] : [];
   });
+}
+
+export function revisionLines(document: Draft, catalog: CitationOption[]) {
+  return revisionRows(document, catalog).map(line => line.text);
+}
+
+export function compareRevisions(selected: DraftRevision, current: DraftRevision, citations: Record<CitationStyle, CitationOption[]>) {
+  const before = revisionRows(selected.document, citations[selected.citation_style]);
+  const after = revisionRows(current.document, citations[current.citation_style]);
+  // The same author and year can refer to a different work. Even a typed
+  // imitation of a citation looks identical after rendering.
+  const key = ({ text, links }: RevisionLine) => JSON.stringify([text, links.map(({ id, end }) => [id, end])]);
+  const { removed, added } = compareRevisionLines(before.map(key), after.map(key));
+  const removedText = new Set([...removed].map(index => before[index].text));
+  const ambiguous = new Set([...added].map(index => after[index].text).filter(text => removedText.has(text)));
+  const sources = new Map<string, number>();
+  function display(rows: RevisionLine[], changed: Set<number>) {
+    return rows.map(({ text, links }, index) => {
+      if (!changed.has(index) || !ambiguous.has(text)) return text;
+      let result = "";
+      let start = 0;
+      for (const { end, id, title } of links) {
+        if (!sources.has(id)) sources.set(id, sources.size + 1);
+        result += text.slice(start, end) + " [Source " + sources.get(id) + (title ? " · " + title : "") + "]";
+        start = end;
+      }
+      return result + text.slice(start);
+    });
+  }
+  return { removed, added, oldLines: display(before, removed), latestLines: display(after, added) };
 }
 
 export function compareRevisionLines(previous: string[], current: string[]) {

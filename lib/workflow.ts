@@ -1,7 +1,8 @@
 import { z } from "zod";
+import { projectDetails, projectTopic } from "./project-details.ts";
 import { manuscriptTableBlock } from "./manuscript-table.ts";
 import { openAlexCountries } from "./openalex-countries.ts";
-import { outlineTemplates, templatesFor } from "./outline.ts";
+import { outlineTemplates, templatesFor, withPathwayOutline } from "./outline.ts";
 
 export const pathways = [
   { id: "undergraduate", label: "Undergraduate project", heading: "Measuring the research topic" },
@@ -26,6 +27,7 @@ export const citationStyleLabels: Record<CitationStyle, string> = {
 };
 
 export const projectInput = z.object({
+  ...projectDetails.shape, topic: projectTopic,
   id: projectIdSchema,
   title: z.string().trim().min(3).max(140),
   pathway: z.enum(pathwayIds),
@@ -88,6 +90,7 @@ export const manualSourceInput = z.strictObject({
 export type ManualSourceInput = z.infer<typeof manualSourceInput>;
 
 export const sourceTextLimit = 100_000;
+export const sourceTextFileByteLimit = sourceTextLimit * 4 + 3;
 export const sourceTextRights = {
   owner: "I own the rights",
   licence: "Open licence",
@@ -144,12 +147,21 @@ export type EvidenceHit = EvidenceResult & { match: "keyword" | "meaning" | "bot
 export type MeaningCoverage = "off" | "complete" | "partial" | "unavailable" | "limited";
 
 const marks = z.array(z.strictObject({ type: z.enum(["bold", "italic"]) })).max(2);
+export const footnoteText = z.string().trim().min(1).max(1000).refine(value =>
+  value.isWellFormed() && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\uFFFC\uFFFE\uFFFF]/u.test(value));
+
+export function footnotePlainText(note: string) {
+  return " [Footnote · " + note + "]";
+}
+
 const inlineNode = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("footnote"), attrs: z.strictObject({ note: footnoteText }) }),
   z.strictObject({ type: z.literal("text"), text: z.string().min(1).max(25_000), marks: marks.optional() }),
   z.strictObject({ type: z.literal("hardBreak"), marks: marks.optional() }),
   z.strictObject({ type: z.literal("citation"), attrs: z.strictObject({ sourceId: z.uuid() }) }),
 ]);
 const paragraph = z.strictObject({
+  attrs: z.strictObject({ listKind: z.enum(["bullet", "number"]).nullable() }).optional(),
   type: z.literal("paragraph"), content: z.array(inlineNode).min(1).max(500).optional(),
 });
 const draftSection = z.strictObject({
@@ -172,7 +184,24 @@ export const draftSchema = z.strictObject({
     hasChapter = true;
   }
   return paragraphs <= 300 && ids.size <= 75;
+}).transform(document => {
+  // Tiptap emits defaults for ordinary paragraphs. Keep their saved shape unchanged.
+  for (const block of document.content) {
+    if (block.type === "paragraph" && block.attrs?.listKind === null) delete block.attrs;
+  }
+  return document;
 });
+// A newer editor may have written nodes this build cannot preserve. Check the
+// stored shape before expanding legacy outlines or letting the editor save.
+export function editableDraft(document: unknown, pathway: StudyPathway, mode: StudyMode): Draft | null {
+  const parsed = draftSchema.safeParse(document);
+  if (!parsed.success) return null;
+  const expanded = withPathwayOutline(parsed.data, pathway, mode);
+  if (expanded === parsed.data) return parsed.data;
+  const result = draftSchema.safeParse(expanded);
+  return result.success ? result.data : null;
+}
+
 export const draftVersionSchema = z.number().int().nonnegative().max(2_000_000_000);
 export const draftInput = z.object({
   version: draftVersionSchema,
@@ -229,6 +258,7 @@ type BibliographicMetadata = {
 export type DiscoveryRecord = BibliographicMetadata & {
   workId: string | null;
   incompleteAuthors?: boolean;
+  openAlexPages?: { doi: string; volume: string; issue: string; first: string; last: string };
   provider?: "crossref" | "manual";
   manualType?: ManualSourceInput["manualType"];
   doi: string | null;
@@ -284,6 +314,9 @@ export const verificationLabels: Record<Verification, string> = {
 
 export const projectPath = (id: string, view?: "literature" | "write" | "profile" | "search" | "notes" | "methods" | "data" | "review") =>
   `/app/projects/${id}${view ? `?view=${view}` : ""}`;
+
+export const citationDraftPath = (projectId: string, sourceId: string) =>
+  `${projectPath(projectId, "write")}&source=${encodeURIComponent(sourceId)}`;
 
 export const sourcePath = (projectId: string, sourceId: string) =>
   `${projectPath(projectId, "literature")}&source=${sourceId}`;

@@ -1,11 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Modal } from "@/components/primitives";
 import { requestJson } from "@/lib/api-client";
 import type { CitationOption } from "@/lib/citations";
-import { compareRevisionLines, revisionLines, type DraftRevision, type RevisionSummary } from "@/lib/revision-model";
-import type { CitationStyle } from "@/lib/workflow";
+import { compareRevisions, type DraftRevision, type RevisionSummary } from "@/lib/revision-model";
+import { citationStyleLabels, type CitationStyle } from "@/lib/workflow";
 
 type RevisionPage = { revisions: RevisionSummary[]; next: number | null };
 type RevisionResponse = { revision: DraftRevision };
@@ -15,6 +15,16 @@ const labels = { initial: "Starting draft", manual: "Saved by you", autosave: "A
 const number = (version: number) => version + 1;
 const date = (created: string) => new Date(created).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 const messageFor = (error: unknown) => error instanceof Error ? error.message : "Couldn’t load revisions.";
+
+function describeComparison({ selected, current }: Comparison, added: number, removed: number) {
+  if (selected.version === current.version) return `Revision ${number(current.version)} is the current draft.`;
+  const changes = added || removed
+    ? `${added} ${added === 1 ? "addition" : "additions"}, ${removed} ${removed === 1 ? "removal" : "removals"}.`
+    : "No text changes.";
+  const style = selected.citation_style === current.citation_style ? ""
+    : " Citation style changed from " + citationStyleLabels[selected.citation_style] + " to " + citationStyleLabels[current.citation_style] + ".";
+  return `From revision ${number(selected.version)} to current revision ${number(current.version)}. ${changes}${style}`;
+}
 
 export function RevisionHistory({ projectId, savedVersion, canRestore, citations, onRestore, onClose, onExport }: {
   projectId: string;
@@ -30,12 +40,15 @@ export function RevisionHistory({ projectId, savedVersion, canRestore, citations
   const [selected, setSelected] = useState<number>();
   const [comparison, setComparison] = useState<Comparison>();
   const [error, setError] = useState("");
-  const [confirm, setConfirm] = useState(false);
+  const [confirmation, setConfirmation] = useState<{ selected: number; current: number }>();
+  const promptId = useId();
+  const restoreAction = useRef<HTMLButtonElement>(null);
+  const moveFocus = useRef(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const pagination = useRef<AbortController | null>(null);
-  const restoreAttempt = useRef<{ key: string; id: string } | null>(null);
+  const restoreAttempt = useRef<{ key: string; id: string; pending: boolean } | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -88,16 +101,26 @@ export function RevisionHistory({ projectId, savedVersion, canRestore, citations
   const available = comparison?.selected.version === selected && comparison?.current.version === current ? comparison : undefined;
   const canConfirm = canRestore && current === savedVersion && available && selected !== undefined && selected !== current;
 
+  const confirming = canConfirm && confirmation?.selected === selected && confirmation.current === current;
+
+  useLayoutEffect(() => {
+    // Only move focus after the researcher opens or cancels the prompt.
+    if (moveFocus.current) restoreAction.current?.focus();
+    moveFocus.current = false;
+  }, [confirming]);
+
   async function restore() {
-    if (!canConfirm || selected === undefined || restoring) return;
+    if (!confirming || restoring || restoreAttempt.current?.pending) return;
     const key = savedVersion + ":" + selected;
-    if (restoreAttempt.current?.key !== key) restoreAttempt.current = { key, id: crypto.randomUUID() };
+    if (restoreAttempt.current?.key !== key) restoreAttempt.current = { key, id: crypto.randomUUID(), pending: false };
+    const attempt = restoreAttempt.current;
+    attempt.pending = true;
     setRestoring(true);
     setError("");
     try {
       const result = await requestJson<RevisionResponse>(url, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ version: savedVersion, restoreVersion: selected, operationId: restoreAttempt.current.id }),
+        body: JSON.stringify({ version: savedVersion, restoreVersion: selected, operationId: attempt.id }),
         signal: AbortSignal.timeout(20_000),
       });
       onRestore(result.revision);
@@ -105,25 +128,27 @@ export function RevisionHistory({ projectId, savedVersion, canRestore, citations
     } catch (error) {
       setError(messageFor(error));
     } finally {
+      attempt.pending = false;
       setRestoring(false);
     }
   }
 
-  const oldLines = available ? revisionLines(available.selected.document, citations[available.selected.citation_style]) : [];
-  const latestLines = available ? revisionLines(available.current.document, citations[available.current.citation_style]) : [];
-  const { removed, added } = compareRevisionLines(oldLines, latestLines);
+  const selectedEntry = page?.revisions.find(entry => entry.version === selected);
+  const diff = available && compareRevisions(available.selected, available.current, citations);
+
+  const errorNotice = error && <p className="notice warning" role="alert">{error}{" "}
+    <button className="text-button inline-link" type="button" onClick={() => {
+      setConfirmation(undefined); setError(""); setRefresh((value) => value + 1);
+    }}>Refresh history</button></p>;
 
   return <Modal title="Revision history" onClose={onClose} dismissible={!restoring}>
-    {error && <p className="notice warning" role="alert">{error}{" "}
-      <button className="text-button inline-link" type="button" onClick={() => {
-        setConfirm(false); setError(""); setRefresh((value) => value + 1);
-      }}>Refresh history</button></p>}
+    {!confirming && errorNotice}
     {!page && !error && <p role="status">Loading revisions…</p>}
     {page && <div className="revision-history-grid">
       <nav aria-label="Saved revisions">
         <ul>{page.revisions.map((entry) => <li key={entry.version}>
           <button type="button" className="text-button revision-entry" disabled={restoring} aria-pressed={entry.version === selected}
-            onClick={() => { setSelected(entry.version); setConfirm(false); setError(""); }}>
+            onClick={() => { setSelected(entry.version); setConfirmation(undefined); setError(""); }}>
             <strong>Revision {number(entry.version)}{entry.version === current && " · Current"}</strong>
             <small>{entry.import_id ? "Manuscript import" : entry.suggestion
               ? entry.suggestion.edited ? "Etta suggestion edited by you" : "Etta suggestion applied by you"
@@ -136,34 +161,41 @@ export function RevisionHistory({ projectId, savedVersion, canRestore, citations
           disabled={loadingEarlier || restoring}>{loadingEarlier ? "Loading…" : "Earlier revisions"}</button>}
       </nav>
       <section aria-label="Revision comparison">
-        {!available && !error && <p role="status">Loading comparison…</p>}
-        {available && <button className="button secondary" type="button" disabled={restoring}
-          onClick={() => onExport(available.selected.version)}>Export this revision</button>}
-        {available?.selected.import_id && <p>
-          <a className="inline-link" href={"/api/projects/" + projectId + "/imports/" + available.selected.import_id + "?download=1"} download>
+        <p className="profile-field-note" role="status" aria-atomic="true">
+          {available && diff ? describeComparison(available, diff.added.size, diff.removed.size) : !error && "Loading comparison…"}
+        </p>
+        {selectedEntry && <button className="button secondary" type="button" disabled={restoring}
+          onClick={() => onExport(selectedEntry.version)}>Export this revision</button>}
+        {selectedEntry?.import_id && <p>
+          <a className="inline-link" href={"/api/projects/" + projectId + "/imports/" + selectedEntry.import_id + "?download=1"} download>
             Download original manuscript
           </a>
         </p>}
         {selected !== current && (!canRestore || current !== savedVersion) &&
           <p>Open the latest saved draft and save any pending edits to restore an earlier revision.</p>}
-        {canConfirm && !confirm && <button className="button secondary" type="button" onClick={() => setConfirm(true)}>Restore as new revision</button>}
-        {canConfirm && confirm && <div className="notice warning">
-          <p>Restore revision {number(selected)} as a new revision? Both saved revisions stay in history.</p>
+        {canConfirm && !confirming && <button ref={restoreAction} className="button secondary" type="button" onClick={() => {
+          moveFocus.current = true;
+          setConfirmation({ selected, current });
+        }}>Restore as new revision</button>}
+        {confirming && <div className="notice warning" role="group" aria-label="Restore confirmation">
+          <p id={promptId}>Restore revision {number(selected)} as a new revision? Both saved revisions stay in history.</p>
+          {errorNotice}
           <div className="dialog-actions">
-            <button className="button secondary" type="button" disabled={restoring} onClick={() => setConfirm(false)}>Cancel</button>
-            <button className="button primary" type="button" disabled={restoring} onClick={() => void restore()}>
+            <button ref={restoreAction} className="button secondary" type="button" aria-describedby={promptId} disabled={restoring}
+              onClick={() => { moveFocus.current = true; setConfirmation(undefined); }}>Cancel</button>
+            <button className="button primary" type="button" aria-describedby={promptId} aria-disabled={restoring} onClick={() => void restore()}>
               {restoring ? "Restoring…" : "Confirm restore"}
             </button>
           </div>
         </div>}
-        {available && <div className="revision-comparison">
+        {available && diff && <div className="revision-comparison">
           <article className="panel">
             <h3>Revision {number(available.selected.version)}</h3>
-            {oldLines.map((line, index) => <p key={index}>{removed.has(index) ? <del>{line}</del> : line}</p>)}
+            {diff.oldLines.map((line, index) => <p key={index}>{diff.removed.has(index) ? <del>{line}</del> : line}</p>)}
           </article>
           <article className="panel">
             <h3>Current · Revision {number(available.current.version)}</h3>
-            {latestLines.map((line, index) => <p key={index}>{added.has(index) ? <ins>{line}</ins> : line}</p>)}
+            {diff.latestLines.map((line, index) => <p key={index}>{diff.added.has(index) ? <ins>{line}</ins> : line}</p>)}
           </article>
         </div>}
       </section>

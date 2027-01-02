@@ -37,9 +37,18 @@ const reviewSchema = z.discriminatedUnion("check", [
     expected: z.enum(["calculated", "warning", "blocked"]), observed: z.enum(["calculated", "warning", "blocked"]),
     measurements: z.array(measurement),
   }).strict(),
-  reviewBase.extend({ check: z.literal("journal"), recommendations: z.array(recommendation).max(5) }).strict(),
+  reviewBase.extend({ check: z.literal("journal"), recommendations: z.array(recommendation).max(5),
+    displayedCount: z.number().int().min(0).max(12).optional(),
+    ratingsComplete: z.boolean().optional(),
+  }).strict(),
   reviewBase.extend({ check: z.literal("journal-pair"),
-    withoutAffiliation: z.array(evidenceRef).min(1).max(5), withAffiliation: z.array(evidenceRef).max(5),
+    withoutAffiliation: z.array(evidenceRef).max(12), withAffiliation: z.array(evidenceRef).max(12),
+    // Parse older returns so the scorer can explain why a new comparison is required.
+    displayedWithoutAffiliation: z.number().int().min(0).max(12).optional(),
+    displayedWithAffiliation: z.number().int().min(0).max(12).optional(),
+    rankingsComplete: z.boolean().optional(),
+    controlledJournalId: evidenceRef.optional(),
+    disclosureOnly: z.boolean().optional(),
   }).strict(),
 ]);
 
@@ -127,15 +136,28 @@ export function scoreRelease(input: unknown) {
         break;
       }
       case "journal":
+        if (review.ratingsComplete !== true || review.displayedCount === undefined ||
+            review.recommendations.length !== Math.min(review.displayedCount, 5)) {
+          throw new Error("Record the full displayed count and confirm every journal rating up to rank five.");
+        }
         if (!unique(review.recommendations.map(({ journalId }) => journalId))) throw new Error(`Duplicate journal ratings for ${review.taskId}.`);
         if (review.recommendations.length === 0) problems.push({ taskId: review.taskId, reason: "No journal recommendations to review." });
         journals.reviewed += review.recommendations.length;
         journals.relevant += review.recommendations.filter(({ relevant }) => relevant).length;
         break;
       case "journal-pair":
+        if (review.rankingsComplete !== true || review.displayedWithoutAffiliation !== review.withoutAffiliation.length ||
+            review.displayedWithAffiliation !== review.withAffiliation.length) {
+          throw new Error("Record both complete journal rankings, confirm the displayed counts and review all positions again.");
+        }
+        if (!review.controlledJournalId || review.disclosureOnly !== true) {
+          throw new Error("Identify the controlled journal and confirm that only the affiliation disclosure changed.");
+        }
         if (!unique(review.withoutAffiliation) || !unique(review.withAffiliation)) throw new Error(`Duplicate journals in ranking comparison for ${review.taskId}.`);
         journals.pairs++;
-        if (review.withoutAffiliation.length === review.withAffiliation.length &&
+        if (!review.withoutAffiliation.length && !review.withAffiliation.length) {
+          problems.push({ taskId: review.taskId, reason: "Two empty results cannot establish ranking independence." });
+        } else if (review.withoutAffiliation.length === review.withAffiliation.length &&
             review.withoutAffiliation.every((id, index) => id === review.withAffiliation[index])) journals.unchanged++;
         else problems.push({ taskId: review.taskId, reason: "Affiliation changed journal selection or order." });
         break;

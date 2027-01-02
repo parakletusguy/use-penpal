@@ -1,4 +1,5 @@
 import "server-only";
+import { readSourcePages } from "@/lib/repository";
 import { getSession, writer } from "@/lib/supabase";
 import type { SourceTextInput, SourceTextSummary } from "@/lib/workflow";
 
@@ -14,11 +15,11 @@ export async function ownsSource(session: Session, projectId: string, sourceId: 
 }
 
 export async function readSourceTexts(session: Session, projectId: string, sourceId: string) {
-  const { data, error } = await session.client.from(table).select(summaryColumns)
-    .eq("owner_id", session.id).eq("project_id", projectId).eq("source_id", sourceId)
-    .order("created_at", { ascending: false }).order("id");
-  if (error) throw error;
-  return data as SourceTextSummary[];
+  return readSourcePages<SourceTextSummary>(undefined, row => row.id, (_, from, to) =>
+    session.client.from(table).select(summaryColumns, { count: "exact" })
+      .eq("owner_id", session.id).eq("project_id", projectId).eq("source_id", sourceId)
+      .order("created_at", { ascending: false }).order("id").range(from, to)
+      .overrideTypes<SourceTextSummary[], { merge: false }>());
 }
 
 export async function readSourceText(session: Session, projectId: string, sourceId: string, id: string) {
@@ -54,7 +55,9 @@ export async function addSourceText(session: Session, projectId: string, sourceI
 }
 
 export async function deleteSourceText(session: Session, projectId: string, sourceId: string, id: string) {
-  const { error } = await writer().from(table).delete()
-    .eq("owner_id", session.id).eq("project_id", projectId).eq("source_id", sourceId).eq("id", id);
-  if (error) throw error;
+  // Never fall back to direct deletion when the marker migration is unavailable.
+  const { data, error } = await writer().rpc("delete_research_source_text", {
+    p_owner_id: session.id, p_project_id: projectId, p_source_id: sourceId, p_text_id: id,
+  });
+  if (error || data !== true) throw error ?? new Error("Evidence removal could not be confirmed.");
 }

@@ -43,7 +43,11 @@ test("writing selection is versionable without losing existing citation nodes or
 test("writing requests require consent and reject new numerical details or invented excerpts", () => {
   const request = { action: "generate", id: identifier(2), version: 0, mode: "clarity", span, abstractSourceId: sourceId };
   assert.equal(writingRequest.safeParse(request).success, false);
-  assert.equal(writingRequest.safeParse({ ...request, consent: "selected-writing-v1" }).success, true);
+  assert.equal(writingRequest.safeParse({ ...request, consent: "selected-writing-v1" }).success, false);
+  const confirmed = { ...request, includeContext: false, consent: "selected-writing-v2", fingerprint: "a".repeat(64) };
+  assert.equal(writingRequest.safeParse(confirmed).success, true);
+  assert.equal(writingRequest.safeParse({ ...confirmed, fingerprint: undefined }).success, false);
+  assert.equal(writingRequest.safeParse({ ...confirmed, context: { topic: "Injected" } }).success, false);
   const response = { replacement: proposal, explanation: "Removed redundant wording.", evidenceQuote: "50 households" };
   assert.deepEqual(validateWritingOutput(response, original, "We surveyed 50 households."), response);
   assert.throws(() => validateWritingOutput(response, original), /Unsupported evidence/);

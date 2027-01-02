@@ -41,6 +41,7 @@ export type MatrixEntry = {
   detail: string | null;
   text_id: string | null;
   passage_no: number | null;
+  locator: string | null;
   version: number;
 };
 

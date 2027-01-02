@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { useEffect, useId, useRef, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, type ReactNode } from "react";
 import { BadgeCheck, BookOpen, ChevronDown, Info, TriangleAlert, X } from "lucide-react";
 import { citationStyleLabels, citationStyleSchema, citationStyles, verificationLabels,
   type CitationStyle, type Verification } from "@/lib/workflow";
@@ -54,6 +54,29 @@ export function EttaHeading() {
       <div><strong>Etta</strong><p>Research assistant</p></div>
     </div>
   );
+}
+
+export function useRevisionFocus(version: number | undefined, busy: boolean) {
+  const prefix = useId();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const origin = useRef<string | null>(null);
+
+  useLayoutEffect(() => {
+    if (busy) return;
+    if (version !== undefined) {
+      heading.current?.focus();
+    } else if (origin.current) {
+      // The original list button was disabled during loading and remounts after Back.
+      document.getElementById(origin.current)?.focus();
+      origin.current = null;
+    }
+  }, [busy, version]);
+
+  function revisionButton(number: number) {
+    const id = prefix + "-revision-" + number;
+    return { id, onClickCapture: () => { origin.current = id; } };
+  }
+  return { heading, revisionButton };
 }
 
 export function Modal({ title, onClose, children, dismissible = true }: {

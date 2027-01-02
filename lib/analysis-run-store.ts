@@ -1,4 +1,5 @@
 import "server-only";
+import { observeServiceFailure } from "@/lib/service-monitor";
 import type { AnalysisJob } from "@/lib/analysis-job";
 import type { AnalysisRun, AnalysisRunInput, AnalysisRunSummary, AnalysisWorkerResponse } from "@/lib/analysis-run";
 import { analysisWorkerConfig, runAnalysisWorker } from "@/lib/analysis-worker";
@@ -26,6 +27,16 @@ export async function listAnalysisRuns(scope: AnalysisScope, offset: number) {
     .order("id", { ascending: false }).range(offset, offset + size);
   if (error) throw error;
   return { runs: (data.slice(0, size) as unknown as AnalysisRunSummary[]).map(displayStatus), next: data.length > size ? offset + size : null };
+}
+
+// References in editable prose are untrusted. Scope the entire page of lookups
+// to this signed-in owner and project, including after a manuscript is copied.
+export async function readManuscriptRuns({ session, projectId }: Pick<AnalysisScope, "session" | "projectId">, ids: string[]) {
+  if (!ids.length) return [];
+  const { data, error } = await session.client.from(table).select(summary + ",dataset_id,manifest,result")
+    .eq("owner_id", session.id).eq("project_id", projectId).in("id", ids).eq("status", "completed");
+  if (error) throw error;
+  return data as unknown as (AnalysisRun & { dataset_id: string })[];
 }
 
 export async function readAnalysisRun(scope: AnalysisScope, id: string) {
@@ -60,9 +71,11 @@ export async function executeAnalysis(scope: AnalysisScope, id: string, worker: 
   catch { /* The saved run reports worker unavailability. */ }
   try {
     const recorded = await finishAnalysis(scope, id, output);
-    console.info({ event: "etta.analysis", featureVersion: 1, procedure: job.parameters.procedure,
+    if (!recorded || !output) observeServiceFailure("analysis");
+    console.info({ event: "etta.analysis", featureVersion: 1, traceId: id, procedure: job.parameters.procedure,
       outcome: recorded ? output?.result.status ?? "failed" : "expired", elapsedMs: Math.round(performance.now() - started) });
   } catch {
-    console.warn({ event: "etta.analysis", featureVersion: 1, outcome: "record-unavailable" });
+    observeServiceFailure("analysis");
+    console.warn({ event: "etta.analysis", featureVersion: 1, traceId: id, outcome: "record-unavailable" });
   }
 }

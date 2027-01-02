@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import type { Draft } from "../lib/workflow.ts";
-import { compareRevisionLines } from "../lib/revision-model.ts";
+import { compareRevisionLines, compareRevisions, isRedundantAutosave, type DraftRevision, type LocalDraft } from "../lib/revision-model.ts";
 
 const owner = "25396854-6d9e-4a98-8fba-4a706fbe4cbf";
 const other = "ff173eaa-4b83-48b8-9d68-53b02a27b02e";
@@ -18,10 +18,75 @@ const draft = (text: string, citations = 0): Draft => ({ type: "doc", content: [
   ] },
 ] });
 
+test("autosave skips only unchanged, confirmed drafts including citation and list attributes", () => {
+  const original = draft("Original words", 1);
+  const saved = { version: 7, citationStyle: "apa" as const, document: original };
+  const local: LocalDraft = { baseVersion: 7, citationStyle: "apa", document: original, pending: null };
+  assert.equal(isRedundantAutosave(saved, local), true);
+  const reordered = structuredClone(original);
+  reordered.content[1] = { attrs: { listKind: null }, type: "paragraph", content: [
+    { text: "Original words", type: "text" }, { attrs: { sourceId: orphan }, type: "citation" },
+  ] };
+  assert.equal(isRedundantAutosave(saved, { ...local, document: reordered }), true);
+  reordered.content[1].attrs = { listKind: "number" };
+  assert.equal(isRedundantAutosave(saved, { ...local, document: reordered }), false);
+  assert.equal(isRedundantAutosave(saved, { ...local, document: draft("Original words") }), false);
+  assert.equal(isRedundantAutosave(saved, { ...local, document: draft("New words", 1) }), false);
+  assert.equal(isRedundantAutosave(saved, { ...local, citationStyle: "harvard1" }), false);
+  assert.equal(isRedundantAutosave(saved, { ...local, baseVersion: 6 }), false);
+  assert.equal(isRedundantAutosave(saved, { ...local, pending: {
+    ...saved, document: draft("Unconfirmed edit"), operationId: operation(1), origin: "autosave",
+  } }), false);
+});
+
 test("revision comparison preserves repeated and reordered lines", () => {
   const { added, removed } = compareRevisionLines(["Heading", "A", "A", "B"], ["Heading", "B", "A", "New"]);
   assert.deepEqual([...removed], [1, 2]);
   assert.deepEqual([...added], [2, 3]);
+});
+
+const citationHistory = [orphan, other].map((id, order) => ({
+  id, inline: "(Singh, 2020)", title: order ? "Delta study" : "Lake study",
+  bibliography: "Singh, P. (2020).", status: "verified" as const, yearGroup: { id: "singh", order, date: "2020" },
+}));
+const catalog = { apa: citationHistory, harvard1: citationHistory };
+function revision(...parts: (string | { id: string })[]): DraftRevision {
+  return {
+    version: 1, origin: "manual", restored_from: null, created_at: "2026-12-30T09:00:00Z", citation_style: "apa",
+    document: { type: "doc", content: [{ type: "paragraph", content: parts.map(part => typeof part === "string"
+      ? { type: "text", text: part } : { type: "citation", attrs: { sourceId: part.id } }) }] },
+  };
+}
+
+test("revision history distinguishes different sources with identical rendered citations before restoring", () => {
+  const before = revision("See ", citationHistory[0]);
+  const after = revision("See ", citationHistory[1]);
+  const diff = compareRevisions(before, after, catalog);
+  assert.deepEqual([...diff.removed], [0]);
+  assert.deepEqual([...diff.added], [0]);
+  assert.deepEqual(diff.oldLines, ["See (Singh, 2020) [Source 1 · Lake study]"]);
+  assert.deepEqual(diff.latestLines, ["See (Singh, 2020) [Source 2 · Delta study]"]);
+  const same = compareRevisions(before, before, catalog);
+  assert.deepEqual(same.oldLines, ["See (Singh, 2020)"]);
+  assert.equal(same.added.size + same.removed.size, 0);
+  const unresolved = compareRevisions(before, after, { apa: [], harvard1: [] });
+  assert.deepEqual(unresolved.oldLines, ["See [Unresolved citation] [Source 1]"]);
+  assert.deepEqual(unresolved.latestLines, ["See [Unresolved citation] [Source 2]"]);
+});
+
+test("revision history distinguishes a linked citation from the same label typed into the paragraph", () => {
+  const label = "(Singh, 2020)";
+  const linked = citationHistory[0];
+  const before = revision(linked, " and " + label);
+  const after = revision(label + " and ", linked);
+  const diff = compareRevisions(before, after, catalog);
+  assert.deepEqual(diff.oldLines, [label + " [Source 1 · Lake study] and " + label]);
+  assert.deepEqual(diff.latestLines, [label + " and " + label + " [Source 1 · Lake study]"]);
+  const typed = compareRevisions(before, revision(label + " and " + label), catalog);
+  assert.equal(typed.removed.size, 1);
+  assert.deepEqual(typed.latestLines, [label + " and " + label]);
+  const otherText = compareRevisions(before, revision("See ", linked), catalog);
+  assert.deepEqual(otherText.latestLines, ["See " + label]);
 });
 
 test("draft versions commit atomically, replay safely and restore earlier snapshots for the owner", async (t) => {

@@ -1,14 +1,24 @@
-export const emailCodePattern = "[0-9]{6}";
-const sixDigits = new RegExp("^" + emailCodePattern + "$");
+export type EmailCodeLength = 6 | 8;
 
-export function emailCodeError(value: string) {
-  if (sixDigits.test(value)) return "";
-  if (/^[0-9]{7,}$/.test(value)) {
-    return "PenPal needs six digits. Do not shorten a longer code. Check your latest PenPal email.";
-  }
-  return "Enter the six-digit code from your email.";
+export function emailCodeLength(value: string | undefined): EmailCodeLength | null {
+  if (value === undefined || value === "6") return 6;
+  return value === "8" ? 8 : null;
 }
 
-export function emailCodeHint(value: string) {
-  return /^[0-9]{0,6}$/.test(value) ? "" : emailCodeError(value);
+export const codesUnavailable = "Email codes are temporarily unavailable. Please try again later.";
+export const digitCount = (length: EmailCodeLength) => length === 8 ? "eight" : "six";
+export const emailCodePattern = (length: EmailCodeLength) => `[0-9]{${length}}`;
+
+export function emailCodeError(value: string, length: EmailCodeLength) {
+  if (/^[0-9]+$/.test(value)) {
+    if (value.length === length) return "";
+    if (value.length > length) {
+      return `PenPal needs ${digitCount(length)} digits. Do not shorten a longer code. Check your latest PenPal email.`;
+    }
+  }
+  return `Enter the ${digitCount(length)}-digit code from your email.`;
+}
+
+export function emailCodeHint(value: string, length: EmailCodeLength) {
+  return value.length <= length && /^[0-9]*$/.test(value) ? "" : emailCodeError(value, length);
 }

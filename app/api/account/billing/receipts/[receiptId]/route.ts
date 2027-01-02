@@ -15,16 +15,16 @@ export async function GET(_request: Request, { params }: Context) {
     const item = await readPaymentReceipt(session.id, receiptId);
     if (!item) return reply("Payment record not found.", 404);
     const text = [
-      "PenPal payment record",
+      item.isTest ? "PenPal test payment record · Simulation only. No money moved." : "PenPal payment record",
       `Record ${item.id}`,
-      `Paid ${formatBillingDate(item.paidAt)}`,
+      `${item.isTest ? "Simulated on" : "Paid"} ${formatBillingDate(item.paidAt)}`,
       `Amount ${formatBillingAmount(item.amountMinor,item.currency)}`,
       `Refunded ${formatBillingAmount(item.refundedMinor,item.currency)}`,
       `Billing period ${formatBillingDate(item.periodStart)} to ${formatBillingDate(item.periodEnd)}`,
       "",
     ].join("\n");
     return new Response(text, { headers: { ...headers, "Content-Type": "text/plain; charset=utf-8",
-      "Content-Disposition": `attachment; filename="penpal-payment-${item.id}.txt"` } });
+      "Content-Disposition": `attachment; filename="penpal-${item.isTest ? "test-" : ""}payment-${item.id}.txt"` } });
   } catch {
     return reply("The payment record is temporarily unavailable.", 503);
   }

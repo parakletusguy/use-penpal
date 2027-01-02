@@ -1,9 +1,11 @@
+import { readRecordPages as readSourcePages } from "@/lib/record-pages";
 import "server-only";
 import { createHash } from "node:crypto";
 import { getSession, writer } from "@/lib/supabase";
 import type { DiscoveryRecord, DuplicateReview, ManualSourceInput, Project,
   ReferenceRecord, SavedSource, SourceSaveResponse, Verification } from "@/lib/workflow";
 import { consentVersion } from "@/lib/workflow";
+import type { ProfileReview, ResearchProfile, ReviewArea } from "@/lib/research-profile";
 import { getWork, resolveDoi, verifyWork, type VerificationResult } from "@/lib/providers";
 import { reserveDiscoveryAttempt } from "@/lib/discovery-search";
 import type { PublicationStatus } from "@/lib/publication-status";
@@ -15,7 +17,38 @@ const summaries = "id,title,pathway,mode,updated_at";
 const managedSummaries = `${summaries},lifecycle,management_version` as const;
 const columns = summaries + ",draft,draft_version,citation_style";
 
-export async function listProjects(session: Session, folder: ProjectFolder = "active") {
+export type DashboardProject = ProjectSummary & {
+  activity?: { version: number; savedAt: string | null; pending: ReviewArea[] };
+};
+type ProjectActivityRow = ProjectSummary & {
+  draft_version: number;
+  research_project_revisions: { version: number; created_at: string }[];
+  research_profile_reviews: Pick<ProfileReview, "area" | "changed_version" | "reviewed_version">[];
+};
+
+export async function listProjects(session: Session, folder: ProjectFolder = "active"): Promise<DashboardProject[]> {
+  if (folder === "active") {
+    // One owner-scoped query. Embed only the latest save and the three possible profile flags.
+    const { data, error } = await session.client.from("research_projects")
+      .select(`${managedSummaries},draft_version,research_project_revisions(version,created_at),research_profile_reviews(area,changed_version,reviewed_version)`)
+      .eq("owner_id", session.id).eq("lifecycle", folder)
+      .order("updated_at", { ascending: false }).order("id")
+      .order("version", { referencedTable: "research_project_revisions", ascending: false })
+      .limit(1, { referencedTable: "research_project_revisions" });
+    if (!error && data) {
+      return (data as unknown as ProjectActivityRow[]).map(({
+        draft_version: version, research_project_revisions: revisions, research_profile_reviews: reviews, ...project
+      }) => {
+        if (!Array.isArray(revisions) || !Array.isArray(reviews)) return project;
+        // A rename or restore can change updated_at without saving the manuscript.
+        const last = revisions[0];
+        const savedAt = last?.version === version && Number.isFinite(Date.parse(last.created_at)) ? last.created_at : null;
+        const pending = reviews.filter(row => row.reviewed_version !== row.changed_version).map(row => row.area);
+        return { ...project, activity: { version, savedAt, pending } };
+      });
+    }
+  }
+  // Keep projects accessible if the deployment cannot load the embedded activity.
   const { data, error } = await session.client.from("research_projects")
     .select(managedSummaries).eq("owner_id", session.id).eq("lifecycle", folder)
     .order("updated_at", { ascending: false }).order("id");
@@ -38,10 +71,15 @@ export async function ownsProject(session: Session, id: string) {
 }
 
 export async function createProject(session: Session, input: Pick<Project, "id" | "title" | "pathway" | "mode" | "citation_style">,
-  template?: OutlineTemplate) {
-  const { error } = await writer().from("research_projects")
-    .insert({ ...input, owner_id: session.id, consent_version: consentVersion,
-      draft: startManuscript(input.pathway, input.mode, template) });
+  template?: OutlineTemplate, profile?: ResearchProfile) {
+  const draft = startManuscript(input.pathway, input.mode, template);
+  const client = writer();
+  const { error } = profile
+    ? await client.rpc("create_research_project_with_profile", {
+      p_owner_id: session.id, p_project_id: input.id, p_title: input.title, p_pathway: input.pathway,
+      p_mode: input.mode, p_style: input.citation_style, p_consent_version: consentVersion, p_draft: draft, p_profile: profile,
+    })
+    : await client.from("research_projects").insert({ ...input, owner_id: session.id, consent_version: consentVersion, draft });
   if (error?.code === "23505" && await ownsProject(session, input.id)) return;
   if (error) throw error;
 }
@@ -75,23 +113,23 @@ function toSource(row: SourceRow): SavedSource {
     reference: row.reference, verifiedAt: row.verified_at, publicationStatus: row.publication_status ?? undefined };
 }
 
+export { readSourcePages };
+
+async function sourceRows(session: Session, projectId: string, ids?: string[]) {
+  return readSourcePages<SourceRow>(ids, row => row.id, (batch, from, to) => {
+    const query = session.client.from("research_sources").select(sourceColumns, { count: "exact" })
+      .eq("owner_id", session.id).eq("project_id", projectId);
+    const filtered = batch ? query.in("id", batch) : query.order("created_at", { ascending: false });
+    return filtered.order("id").range(from, to);
+  });
+}
+
 export async function listSources(session: Session, projectId: string) {
-  const { data, error } = await session.client.from("research_sources").select(sourceColumns)
-    .eq("owner_id", session.id).eq("project_id", projectId).order("created_at", { ascending: false });
-  if (error) throw error;
-  return (data as SourceRow[]).map(toSource);
+  return (await sourceRows(session, projectId)).map(toSource);
 }
 
 export async function listCitedSources(session: Session, projectId: string, ids: string[]) {
-  const sources: SavedSource[] = [];
-  // Keep each PostgREST row filter short even when a draft has a large bibliography.
-  const pageSize = 80;
-  for (let offset = 0; offset < ids.length; offset += pageSize) {
-    const { data, error } = await session.client.from("research_sources").select(sourceColumns)
-      .eq("project_id", projectId).eq("owner_id", session.id).in("id", ids.slice(offset, offset + pageSize));
-    if (error) throw error;
-    sources.push(...(data as SourceRow[]).map(toSource));
-  }
+  const sources = (await sourceRows(session, projectId, ids)).map(toSource);
   return sources.sort((left, right) => left.id.localeCompare(right.id));
 }
 
@@ -129,7 +167,7 @@ function sourceKey(record: DiscoveryRecord) {
 }
 
 async function storeSource(session: Session, projectId: string, record: DiscoveryRecord,
-  result: VerificationResult, duplicate: SavedSource | null, reviewedIds: string[] = []): Promise<SourceSaveResponse | null> {
+  result: VerificationResult, duplicate: SavedSource | null, reviewedIds: string[] = []): Promise<SourceSaveResponse | "conflict" | null> {
   const key = sourceKey(record);
   const { publicationStatus, ...sourceRecord } = record;
   const checks = { ...publicationStatus, ...result.publicationStatus };
@@ -137,6 +175,12 @@ async function storeSource(session: Session, projectId: string, record: Discover
     if (source.doi !== record.doi || source.workId !== record.workId) return { source };
     const savedStatus = await recordPublicationStatus(session, projectId, source, checks);
     return { source: { ...source, publicationStatus: savedStatus } };
+  }
+  async function recoverConcurrentSave() {
+    const matchingWork = record.workId ? await lookupSource(session, projectId, "provider_work_id", record.workId) : null;
+    if (matchingWork?.doi && record.doi && matchingWork.doi !== record.doi) return "conflict" as const;
+    const existing = await lookupSource(session, projectId, "source_key", key) ?? (!record.doi ? matchingWork : null);
+    return existing ? { source: existing } : null;
   }
   const change = {
     verification: result.status,
@@ -154,10 +198,7 @@ async function storeSource(session: Session, projectId: string, record: Discover
     const { data, error } = await (duplicate.workId
       ? update.eq("provider_work_id", duplicate.workId)
       : update.is("provider_work_id", null)).select(sourceColumns).maybeSingle();
-    if (error?.code === "23505") {
-      const existing = await lookupSource(session, projectId, "source_key", key);
-      return existing ? { source: existing } : null;
-    }
+    if (error?.code === "23505") return recoverConcurrentSave();
     if (error) throw error;
     const source = data ? toSource(data as SourceRow) : await lookupSource(session, projectId, "source_key", key);
     return source ? savedWithStatus(source) : null;
@@ -168,11 +209,7 @@ async function storeSource(session: Session, projectId: string, record: Discover
     p_owner_id: session.id, p_project_id: projectId, p_source_key: key, p_record: sourceRecord,
     p_verification: result.status, p_reference: result.reference, p_reviewed_ids: reviewedIds,
   });
-  if (error?.code === "23505") {
-    const existing = await lookupSource(session, projectId, "source_key", key) ??
-      (record.workId && !record.doi ? await lookupSource(session, projectId, "provider_work_id", record.workId) : null);
-    return existing ? { source: existing } : null;
-  }
+  if (error?.code === "23505") return recoverConcurrentSave();
   if (error) throw error;
   const saved = data as SaveResult | null;
   if (!saved) return null;
@@ -202,7 +239,7 @@ export async function saveDoiSource(session: Session, projectId: string, doi: st
   if (!resolved) return existing ? { source: existing } : null;
   const { record, verification } = resolved;
   if (existing?.workId && !record.workId) return { source: existing };
-  const matchingWork = !existing && record.workId
+  const matchingWork = record.workId && record.workId !== existing?.workId
     ? await lookupSource(session, projectId, "provider_work_id", record.workId)
     : null;
   if (matchingWork?.doi && matchingWork.doi !== doi) return "conflict" as const;

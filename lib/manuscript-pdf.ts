@@ -36,9 +36,26 @@ function pdfText(value: string, name: FontName, missing?: Set<number>) {
   }).replace(/\r\n?/gu, "\n").replaceAll("\t", "    ");
 }
 
+// Share the endnotes with the font check so missing glyphs are reported before download.
+function* pdfBlocks({ blocks }: ManuscriptExport): Generator<ManuscriptExport["blocks"][number]> {
+  yield* blocks;
+  let startedNotes = false;
+  for (const block of blocks) {
+    if (block.kind !== "body") continue;
+    for (const { footnote } of block.runs) {
+      if (!footnote) continue;
+      if (!startedNotes) {
+        yield { kind: "heading", runs: [{ text: "Notes" }] };
+        startedNotes = true;
+      }
+      yield { kind: "body", runs: [{ text: "[" + footnote.number + "] " + footnote.note }] };
+    }
+  }
+}
+
 export function pdfFontWarning(manuscript: ManuscriptExport) {
   const missing = new Set<number>();
-  for (const block of manuscript.blocks) {
+  for (const block of pdfBlocks(manuscript)) {
     if (block.kind === "table") {
       if (block.caption) pdfText(block.caption, "Bold", missing);
       for (const header of block.headers) pdfText(header, "Bold", missing);
@@ -66,7 +83,7 @@ function renderTable(doc: PDFKit.PDFDocument, table: ExportTable) {
       width: widths[index] - 2 * padding, lineGap,
     })))) + 2 * padding + 2;
   }
-  function draw(cells: string[], height: number, header = false) {
+  function draw(cells: string[], height: number, header = false, bar?: number) {
     const top = doc.y;
     let x = pageMargin;
     if (header) doc.rect(x, top, width, height).fill("#EDF4F1");
@@ -75,6 +92,9 @@ function renderTable(doc: PDFKit.PDFDocument, table: ExportTable) {
       doc.text(cell, x + padding, top + padding, { width: widths[index] - 2 * padding, lineGap });
       x += widths[index];
     });
+    if (bar) {
+      doc.rect(pageMargin + widths[0] + padding, top + height - padding - 6, (widths[1] - 2 * padding) * bar, 6).fill("#006B68");
+    }
     doc.moveTo(pageMargin, top + height).lineTo(pageMargin + width, top + height).lineWidth(0.5).stroke("#C9D5D0");
     doc.x = pageMargin;
     doc.y = top + height;
@@ -90,7 +110,7 @@ function renderTable(doc: PDFKit.PDFDocument, table: ExportTable) {
     doc.font("Bold").fontSize(11).fillColor("#202824");
     const captionHeight = doc.heightOfString(caption, { width, lineGap });
     const firstRow = table.rows[0]?.map((value) => pdfText(value, "Regular"));
-    const rowHeight = firstRow ? Math.min(measure(firstRow, "Regular"), 54) : 0;
+    const rowHeight = firstRow ? (table.bars ? measure(firstRow, "Regular") + 10 : Math.min(measure(firstRow, "Regular"), 54)) : 0;
     if (doc.y + captionHeight + headHeight + rowHeight + 4 > bottom()) doc.addPage();
     doc.font("Bold").fontSize(11).text(caption, { width, lineGap });
     doc.y += 4;
@@ -107,9 +127,10 @@ function renderTable(doc: PDFKit.PDFDocument, table: ExportTable) {
     if (doc.y + headHeight > bottom()) doc.addPage();
     draw(head, headHeight, true);
   }
-  for (const row of table.rows) {
+  for (const [index, row] of table.rows.entries()) {
+    const bar = table.bars?.[index];
     const values = row.map((value) => pdfText(value, "Regular"));
-    const height = measure(values, "Regular");
+    const height = measure(values, "Regular") + (bar === undefined ? 0 : 10);
     if (height + headHeight > bottom() - pageMargin) {
       // Reflow a row with unusually long metadata as labelled paragraphs.
       for (const [index, value] of values.entries()) {
@@ -125,7 +146,7 @@ function renderTable(doc: PDFKit.PDFDocument, table: ExportTable) {
       needsHeader = Boolean(headHeight);
     }
     if (needsHeader) draw(head, headHeight, true);
-    draw(values, height);
+    draw(values, height, false, bar);
     needsHeader = false;
   }
   doc.y += 10;
@@ -143,9 +164,9 @@ export async function renderManuscriptPdf(manuscript: ManuscriptExport) {
   });
   try {
     for (const [name, { bytes }] of fonts()) doc.registerFont(name, bytes);
-    for (const block of manuscript.blocks) {
+    for (const block of pdfBlocks(manuscript)) {
       doc.x = pageMargin;
-      const width = doc.page.width - 2 * pageMargin;
+      let width = doc.page.width - 2 * pageMargin;
       if (block.kind === "table") {
         renderTable(doc, block);
         continue;
@@ -158,11 +179,26 @@ export async function renderManuscriptPdf(manuscript: ManuscriptExport) {
         const lines = doc.heightOfString(runs.map((run) => pdfText(run.text, "Bold")).join(""), { width, lineGap: 3 });
         if (doc.y > pageMargin && doc.y + lines + 30 > doc.page.height - pageMargin) doc.addPage();
       }
+      if (block.list) {
+        const indent = 36;
+        doc.font("Regular").fontSize(size).fillColor("#202824");
+        if (doc.y + doc.currentLineHeight(true) + 4 > doc.page.height - pageMargin) doc.addPage();
+        const top = doc.y;
+        const marker = pdfText(block.list.label, "Regular");
+        doc.text(marker, pageMargin + indent - 7 - doc.widthOfString(marker), top, { lineBreak: false });
+        doc.x = pageMargin + indent;
+        doc.y = top + (runs.length ? 0 : doc.currentLineHeight(true));
+        width -= indent;
+      }
       if (block.bookmark) doc.addNamedDestination(block.bookmark);
       runs.forEach((run, index) => {
         const name = fontFor(run, heading);
         doc.font(name).fontSize(size).fillColor(run.reference ? "#184C48" : "#202824");
-        doc.text(pdfText(run.text, name), { width, lineGap: 3, goTo: run.reference ?? "", continued: index < runs.length - 1 });
+        // PDFKit inherits an undefined target across continued runs and treats "" as a link.
+        // Its runtime accepts null to clear the previous citation, but the typings omit it.
+        doc.text(pdfText(run.text, name), {
+          width, lineGap: 3, goTo: run.reference ?? null, continued: index < runs.length - 1,
+        } as PDFKit.Mixins.TextOptions);
       });
       doc.y += heading ? 9 : 6;
     }

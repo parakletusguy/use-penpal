@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { ownsProject } from "@/lib/repository";
 import { getSession } from "@/lib/supabase";
 import { addSourceText, deleteSourceText, ownsSource, readSourceText, readSourceTexts } from "@/lib/source-texts";
-import { projectIdSchema, sourceTextInput, sourceTextLimit } from "@/lib/workflow";
+import { uploadScanFailure, uploadScannerConfigured } from "@/lib/upload-scan";
+import { projectIdSchema, sourceTextFileByteLimit, sourceTextInput, sourceTextLimit } from "@/lib/workflow";
 
 type Context = { params: Promise<{ id: string; sourceId: string }> };
 const headers = { "Cache-Control": "private, no-store" };
@@ -50,7 +51,7 @@ async function handle(request: Request, context: Context) {
     const textId = new URL(request.url).searchParams.get("text");
     if (textId !== null && !projectIdSchema.safeParse(textId).success) return fail("Source text not found.", 404);
     if (request.method === "GET") {
-      if (!textId) return json({ texts: await readSourceTexts(session, id, sourceId) });
+      if (!textId) return json({ texts: await readSourceTexts(session, id, sourceId), uploadsConfigured: uploadScannerConfigured() });
       const entry = await readSourceText(session, id, sourceId, textId);
       return entry ? json({ entry }) : fail("Source text not found.", 404);
     }
@@ -67,6 +68,14 @@ async function handle(request: Request, context: Context) {
     const input = sourceTextInput.safeParse(body);
     if (!input.success) return fail(input.error.issues[0]?.message ?? "Check the text and its source details.", 400);
     request.signal.throwIfAborted();
+    if (input.data.origin.kind === "text-file") {
+      // The schema normalises whitespace for passage indexing. Scan the original UTF-8 bytes first.
+      const original = Buffer.from((body as { body: string }).body, "utf8");
+      if (original.length > sourceTextFileByteLimit) return fail("Choose a smaller .txt file.", 413);
+      const failure = await uploadScanFailure(original, request.signal);
+      if (failure) return fail(failure.error, failure.status);
+      request.signal.throwIfAborted();
+    }
     const entry = await addSourceText(session, id, sourceId, input.data);
     return entry ? json({ entry }, 201) : fail("This save request already exists with different details.", 409);
   } catch {

@@ -1,18 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
-import { ownsProject, saveDoiSource, saveManualSource, saveSource } from "@/lib/repository";
+import { getProject, ownsProject, saveDoiSource, saveManualSource, saveSource } from "@/lib/repository";
 import { commitRevision } from "@/lib/revisions";
 import { dailyLimitMessage, discoveryRetryAfter, executeDiscoverySearch,
   logDiscoveryQuota, reserveDiscoveryAttempt } from "@/lib/discovery-search";
 import { normalizeDoi } from "@/lib/providers";
 import { getSession } from "@/lib/supabase";
-import { doiSourceInput, draftInput, manualSourceInput, projectIdSchema, searchInput, sourceInput } from "@/lib/workflow";
+import { doiSourceInput, draftInput, editableDraft, manualSourceInput, projectIdSchema, searchInput, sourceInput } from "@/lib/workflow";
 
 export const runtime = "nodejs";
 type Context = { params: Promise<{ id: string }> };
 type Operation = "literature" | "draft";
 
 const fail = (error: string, status: number) => NextResponse.json({ error }, { status });
+const differentSavedDoi = () => fail("An existing source has a different DOI for this record. Review it in Saved sources.", 409);
 function limitReached(traceId: string) {
   logDiscoveryQuota({ traceId, attempt: 1 });
   return NextResponse.json({ error: dailyLimitMessage, code: "discovery_quota_exhausted", retryable: false, traceId },
@@ -30,7 +31,15 @@ async function handle(request: Request, context: Context, operation: Operation) 
   try {
     const session = await getSession();
     if (!session) return fail("Sign in again to continue.", 401);
-    if (!await ownsProject(session, id)) return fail("Project not found.", 404);
+    let currentVersion: number | undefined;
+    if (operation === "draft") {
+      const project = await getProject(session, id);
+      if (!project) return fail("Project not found.", 404);
+      currentVersion = project.draft_version;
+      if (!editableDraft(project.draft, project.pathway, project.mode)) {
+        return fail("This version of PenPal cannot edit the saved manuscript. Download a project copy in Data and privacy.", 422);
+      }
+    } else if (!await ownsProject(session, id)) return fail("Project not found.", 404);
 
     const raw = await request.text();
     if (raw.length > 200_000) return fail("This draft exceeds the supported size.", 413);
@@ -42,7 +51,12 @@ async function handle(request: Request, context: Context, operation: Operation) 
       const draft = draftInput.safeParse(input);
       if (!draft.success) return fail("Use supported formatting and citations from this project.", 400);
       const saved = await commitRevision(session, id, draft.data);
-      if (saved.status === "saved") return NextResponse.json({ version: saved.version }, { headers: { "Cache-Control": "private, no-store" } });
+      if (saved.status === "saved") {
+        // A retry can return the original receipt after another tab has saved again.
+        const newer = currentVersion !== undefined && currentVersion > saved.version;
+        return NextResponse.json({ version: saved.version, ...(newer ? { currentVersion } : {}) },
+          { headers: { "Cache-Control": "private, no-store" } });
+      }
       if (saved.status === "invalid-source") return fail("One or more citations require a verified or user-supplied source from this project.", 422);
       if (saved.status === "conflict") return fail("Another tab saved a newer revision. Your local edits are still available.", 409);
       if (saved.status === "not-found") return fail("Project not found.", 404);
@@ -75,7 +89,7 @@ async function handle(request: Request, context: Context, operation: Operation) 
       try {
         const source = await saveDoiSource(session, id, doi, request.signal, doiRequest.data.keepSeparateFrom);
         if (source === "quota") return limitReached(randomUUID());
-        if (source === "conflict") return fail("An existing source has a different DOI for this record. Review it in Saved sources.", 409);
+        if (source === "conflict") return differentSavedDoi();
         if (!source) return fail("Neither provider found this DOI. Check the identifier and try again.", 404);
         return NextResponse.json(source);
       } catch {
@@ -98,6 +112,7 @@ async function handle(request: Request, context: Context, operation: Operation) 
     const source = sourceInput.safeParse(input);
     if (!source.success) return fail("Enter a search of 2–220 characters or select a source.", 400);
     const saved = await saveSource(session, id, source.data.workId, request.signal, source.data.keepSeparateFrom);
+    if (saved === "conflict") return differentSavedDoi();
     return saved ? NextResponse.json(saved) : fail("This source is no longer available.", 404);
   } catch {
     return fail(operation === "draft" ? "We couldn’t save your draft. Your changes are still here."

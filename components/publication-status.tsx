@@ -1,9 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
 import { requestJson } from "@/lib/api-client";
-import { publicationNoticeLabels, summarizePublicationStatus, type PublicationStatus } from "@/lib/publication-status";
+import { needsCrossrefRefresh, publicationNoticeLabels, summarizePublicationStatus, type PublicationStatus } from "@/lib/publication-status";
 import { sourcePath, type SavedSource } from "@/lib/workflow";
 
 const checkTime = (value: string) => new Date(value).toLocaleDateString("en-GB", { dateStyle: "medium", timeZone: "UTC" });
@@ -15,11 +15,15 @@ export function PublicationStatusPanel({ projectId, source, onChecked }: {
 }) {
   const { publicationStatus: status } = source;
   const { warning, label } = summarizePublicationStatus(status);
+  const pending = useRef(false);
   const [checking, setChecking] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
 
   async function check() {
+    // Keep the trigger in the tab order while a refresh is pending.
+    if (pending.current) return;
+    pending.current = true;
     setChecking(true);
     setMessage("");
     setError("");
@@ -33,6 +37,7 @@ export function PublicationStatusPanel({ projectId, source, onChecked }: {
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Could not check publication status.");
     } finally {
+      pending.current = false;
       setChecking(false);
     }
   }
@@ -50,10 +55,12 @@ export function PublicationStatusPanel({ projectId, source, onChecked }: {
       </p>;
     })}
     {status?.openAlex?.retracted && <p>OpenAlex reports a retraction for this work.</p>}
-    {warning && <p>Check these updates before relying on this source.</p>}
+    {needsCrossrefRefresh(status)
+      ? <p>The earlier check may have missed some notices. Select Check publication status and review any notices before relying on this source.</p>
+      : warning && <p>Check these updates before relying on this source.</p>}
     {status?.crossref && <p>Crossref checked {checkTime(status.crossref.checkedAt)}.</p>}
     {status?.openAlex && <p>OpenAlex checked {checkTime(status.openAlex.checkedAt)}.</p>}
-    {source.doi || source.workId ? <button className="button secondary" type="button" disabled={checking} onClick={() => void check()}>
+    {source.doi || source.workId ? <button className="button secondary" type="button" aria-disabled={checking} onClick={() => void check()}>
       {checking ? "Checking…" : "Check publication status"}
     </button> : <p>No DOI or OpenAlex record is available for this source.</p>}
     {message && <p role="status">{message}</p>}

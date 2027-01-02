@@ -17,7 +17,7 @@ from scipy import stats
 
 
 SCHEMA_VERSION = 1
-RUNNER_VERSION = "1.0.0"
+RUNNER_VERSION = "1.0.1"
 MAX_INPUT_BYTES = 6 * 1024 * 1024
 MAX_ROWS = 10_000
 MAX_NUMBER = 1e100
@@ -184,6 +184,15 @@ def variation(values, role):
         raise AnalysisBlocked("constant-values", f"{role} needs variation at the precision of the recorded values.")
 
 
+def normalized(values):
+    """Move a common offset out of the calculation and rescale by an exact power of two."""
+    origin = float(np.clip(0.0, np.min(values), np.max(values)))
+    shifted = values - origin
+    peak = float(np.max(np.abs(shifted)))
+    scale = math.ldexp(1.0, math.frexp(peak)[1] - 1) if peak else 1.0
+    return shifted / scale, origin, scale
+
+
 def small_sample(output, size):
     if size < 30:
         output.warn("small-sample", "The sample is small. Inspect the distribution and outliers before relying on the interval or test.")
@@ -198,7 +207,8 @@ def descriptive(output, rows, columns, _):
         counts, edges = [len(x)], [float(x[0]), float(x[0])]
     else:
         counts, edges = np.histogram(x, bins=min(10, len(x)))
-    output.metrics = {"mean": float(np.mean(x)), "median": float(median), "sd": float(np.std(x, ddof=1)) if len(x) > 1 else None,
+    values, _, scale = normalized(x)
+    output.metrics = {"mean": math.fsum(x) / len(x), "median": float(median), "sd": float(np.std(values, ddof=1) * scale) if len(x) > 1 else None,
                       "min": float(np.min(x)), "max": float(np.max(x)), "q1": float(q1), "q3": float(q3)}
     output.chart = {"type": "histogram", "label": columns[0]["name"], "bins": [
         {"left": float(edges[i]), "right": float(edges[i+1]), "count": int(count)} for i, count in enumerate(counts)]}
@@ -254,6 +264,7 @@ def t_test(output, rows, _, params):
     small_message = "At least two complete observations per sample or pair are required."
     minimum(rows, 2, small_message)
     method = params["procedure"]
+    offset = 0.0
     if method == "welch":
         group_a, group_b = params["groups"]
         a, b = (np.asarray([number for number, group in rows if group == wanted], dtype=float) for wanted in (group_a, group_b))
@@ -261,11 +272,15 @@ def t_test(output, rows, _, params):
         minimum(b, 2, small_message)
         variation(np.concatenate([a - a[0], b - b[0]]), "Within-group values")
         small_sample(output, min(len(a), len(b)))
-        test = stats.ttest_ind(a, b, equal_var=False)
-        effect = np.mean(a) - np.mean(b)
+        # Welch's degrees of freedom use squared variances. In raw units these
+        # can underflow to zero, silently producing a spurious one degree of freedom.
+        values, _, scale = normalized(np.concatenate([a, b]))
+        left, right = values[:len(a)], values[len(a):]
+        test = stats.ttest_ind(left, right, equal_var=False)
+        effect = np.mean(left) - np.mean(right)
         output.tables = [{"id": "groups", "title": "Group summaries", "columns": ["Group", "N", "Mean"],
-                          "rows": [[category_label(group_a), len(a), float(np.mean(a))],
-                                   [category_label(group_b), len(b), float(np.mean(b))]]}]
+                          "rows": [[category_label(group_a), len(a), math.fsum(a) / len(a)],
+                                   [category_label(group_b), len(b), math.fsum(b) / len(b)]]}]
         output.assumptions.append("The two groups are independent. The estimate subtracts the second group mean from the first.")
     else:
         values = np.asarray(rows, dtype=float)
@@ -274,15 +289,17 @@ def t_test(output, rows, _, params):
         variation(sample, "Paired differences" if paired else "Sample values")
         small_sample(output, len(sample))
         null_mean = 0 if paired else params["nullMean"]
-        test = stats.ttest_1samp(sample, null_mean)
-        effect = np.mean(sample) - null_mean
+        values, origin, scale = normalized(sample)
+        offset = (float(null_mean) - origin) / scale
+        test = stats.ttest_1samp(values, offset)
+        effect = np.mean(values) - offset
         output.assumptions.append("Measurements are paired by source row. Differences subtract the second value from the first."
                                   if paired else "The sample contains independent observations; the effect subtracts the comparison mean.")
     output.assumptions.append("Inspect the relevant distributions for strong skew and influential outliers, particularly with small samples.")
     interval = test.confidence_interval(CONFIDENCE)
-    offset = params.get("nullMean", 0) if method == "one-sample-t" else 0
     output.metrics = {"t": float(test.statistic), "degreesOfFreedom": float(test.df), "pValue": float(test.pvalue),
-                      "meanDifference": float(effect), "ciLower": float(interval.low - offset), "ciUpper": float(interval.high - offset)}
+                      "meanDifference": float(effect * scale), "ciLower": float((interval.low - offset) * scale),
+                      "ciUpper": float((interval.high - offset) * scale)}
 
 
 def scatter(x, y, columns):
@@ -300,6 +317,8 @@ def associations(output, rows, columns, params):
     small_sample(output, len(x))
     output.assumptions.append("Observations are independent pairs. Inspect linearity and influential points in the scatter plot.")
     output.chart = scatter(x, y, columns)
+    x, x_origin, x_scale = normalized(x)
+    y, y_origin, y_scale = normalized(y)
     if params["procedure"] == "pearson":
         test = stats.pearsonr(x, y)
         interval = test.confidence_interval(CONFIDENCE)
@@ -312,11 +331,21 @@ def associations(output, rows, columns, params):
         if np.ptp(residual) <= 1e-13 * np.ptp(y):
             raise AnalysisBlocked("no-residual-variation", "The fitted line has no measurable residual variation. The usual regression inference is undefined.")
         degrees = len(x) - 2
-        margin = float(stats.t.ppf((1 + CONFIDENCE) / 2, degrees)) * fit.stderr
-        output.metrics = {"slope": float(fit.slope), "intercept": float(fit.intercept), "rSquared": float(fit.rvalue**2),
-                          "slopeSE": float(fit.stderr), "pValue": float(fit.pvalue), "degreesOfFreedom": degrees,
-                          "residualSD": float(np.linalg.norm(residual) / math.sqrt(degrees)),
-                          "ciLower": float(fit.slope - margin), "ciUpper": float(fit.slope + margin)}
+        # Compute uncertainty from residuals even when the rounded correlation is ±1.
+        residual_sd = float(np.linalg.norm(residual) / math.sqrt(degrees))
+        slope_se = residual_sd / float(np.linalg.norm(x - np.mean(x)))
+        probability = 2 * stats.t.sf(abs(fit.slope) / slope_se, degrees)
+        ratio = y_scale / x_scale
+        slope = float(fit.slope * ratio)
+        if (not math.isfinite(ratio) or slope_se * ratio < sys.float_info.min
+                or (fit.slope != 0 and abs(slope) < sys.float_info.min)):
+            raise FloatingPointError("The slope or its uncertainty cannot be expressed reliably in the original units.")
+        intercept = math.fsum([y_origin, y_scale * fit.intercept, -slope * x_origin])
+        margin = float(stats.t.ppf((1 + CONFIDENCE) / 2, degrees)) * slope_se * ratio
+        output.metrics = {"slope": slope, "intercept": intercept, "rSquared": float(fit.rvalue**2),
+                          "slopeSE": slope_se * ratio, "pValue": float(probability), "degreesOfFreedom": degrees,
+                          "residualSD": residual_sd * y_scale,
+                          "ciLower": slope - margin, "ciUpper": slope + margin}
         output.assumptions.append("The slope models the second column as a function of the first. Inference assumes constant residual variance and approximately normal errors.")
 
 

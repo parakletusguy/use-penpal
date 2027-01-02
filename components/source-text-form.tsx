@@ -2,15 +2,17 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { requestJson } from "@/lib/api-client";
-import { sourceTextAttestation, sourceTextInput, sourceTextLimit, sourceTextRights, type SourceTextSummary } from "@/lib/workflow";
+import { sourceTextAttestation, sourceTextFileByteLimit, sourceTextInput, sourceTextLimit, sourceTextRights, type SourceTextSummary } from "@/lib/workflow";
 import { Modal } from "@/components/primitives";
 
-export function SourceTextForm({ path, onClose, onSaved }: {
+export function SourceTextForm({ path, uploadsConfigured, onClose, onSaved }: {
+  uploadsConfigured: boolean;
   path: string;
   onClose: () => void;
   onSaved: (entry: SourceTextSummary) => void;
 }) {
   const [origin, setOrigin] = useState<"pasted" | "text-file">("pasted");
+  const [pasted, setPasted] = useState("");
   const [kind, setKind] = useState("excerpt");
   const [rights, setRights] = useState("");
   const [saving, setSaving] = useState(false);
@@ -32,11 +34,12 @@ export function SourceTextForm({ path, onClose, onSaved }: {
       const file = fields.get("file");
       let body = String(fields.get("body") ?? "");
       if (origin === "text-file") {
+        if (!uploadsConfigured) throw new Error("File scanning is unavailable. Try uploading again later.");
         if (!(file instanceof File) || !file.name.toLowerCase().endsWith(".txt") || !file.size) {
           throw new Error("Choose a plain-text .txt file.");
         }
-        if (file.size > sourceTextLimit * 4 + 3) throw new Error("This file is too large. Choose a smaller .txt file.");
-        try { body = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer()); }
+        if (file.size > sourceTextFileByteLimit) throw new Error("This file is too large. Choose a smaller .txt file.");
+        try { body = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer()); }
         catch { throw new Error("Use a .txt file saved in UTF-8."); }
       }
       const payload = {
@@ -55,7 +58,8 @@ export function SourceTextForm({ path, onClose, onSaved }: {
       const { entry } = await requestJson<{ entry: SourceTextSummary }>(path, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(parsed.data),
+        // Preserve line endings and the UTF-8 signature for the server's file safety check.
+        body: JSON.stringify(origin === "text-file" ? { ...parsed.data, body } : parsed.data),
         signal: controller.signal,
       });
       if (!controller.signal.aborted) onSaved(entry);
@@ -79,14 +83,19 @@ export function SourceTextForm({ path, onClose, onSaved }: {
           <label className="field">Text input
             <select name="origin" value={origin}
               onChange={(event) => setOrigin(event.target.value === "text-file" ? "text-file" : "pasted")}>
-              <option value="pasted">Paste text</option><option value="text-file">Upload .txt</option>
+              <option value="pasted">Paste text</option><option value="text-file" disabled={!uploadsConfigured}>Upload .txt</option>
             </select>
           </label>
         </div>
+        {!uploadsConfigured && <p className="notice warning" role="status">
+          File scanning is unavailable. You can still paste text you have permission to use.
+        </p>}
         {origin === "pasted" ? <label className="field">Paste source text
-          <textarea name="body" rows={4} maxLength={sourceTextLimit} required />
+          <textarea name="body" rows={4} maxLength={sourceTextLimit} required value={pasted}
+            onChange={(event) => setPasted(event.target.value)} />
         </label> : <label className="field">UTF-8 text file
           <input name="file" type="file" accept=".txt,text/plain" required />
+          <span className="profile-field-note">PenPal scans the file before saving its text. Only the text and source details are kept.</span>
         </label>}
         <label className="field">Page or section{kind === "full-text" ? " (optional)" : ""}
           <input name="locator" maxLength={200} required={kind === "excerpt"}
@@ -112,7 +121,7 @@ export function SourceTextForm({ path, onClose, onSaved }: {
         {error && <p className="notice warning" role="alert">{error}</p>}
         <div className="dialog-actions">
           <button type="button" className="button secondary" onClick={onClose}>Cancel</button>
-          <button type="submit" className="button primary">{saving ? "Saving text…" : "Save text"}</button>
+          <button type="submit" className="button primary">{saving ? origin === "text-file" ? "Scanning and saving…" : "Saving text…" : "Save text"}</button>
         </div>
       </fieldset>
     </form>

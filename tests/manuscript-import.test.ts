@@ -34,6 +34,56 @@ function samplePdf(text?: string) {
   return encode(contents);
 }
 
+test("Word import ignores old paragraph properties and flags ambiguous list IDs", async () => {
+  const ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+  const document = encode(`<w:document xmlns:w="${ns}"><w:body><w:p><w:pPr>
+    <w:numPr><w:numId w:val="2"/></w:numPr>
+    <w:pPrChange><w:pPr><w:pStyle w:val="Heading1"/><w:numPr><w:numId w:val="0"/></w:numPr></w:pPr></w:pPrChange>
+    </w:pPr><w:r><w:t>Keep this item</w:t></w:r></w:p></w:body></w:document>`);
+  const definition = '<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum>';
+  const instance = '<w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>';
+  const read = (entries: string) => extractManuscript(zipSync({
+    "word/document.xml": document, "word/numbering.xml": encode(`<w:numbering xmlns:w="${ns}">${entries}</w:numbering>`),
+  }), "docx");
+  const current = await read(definition + instance);
+  assert.equal(current.state, "ready");
+  assert.deepEqual(current.sections[0].lists, [{ index: 0, kind: "bullet" }]);
+  for (const entries of [definition + definition + instance, definition + instance + instance]) {
+    const ambiguous = await read(entries);
+    assert.equal(ambiguous.state, "partial");
+    assert.equal(ambiguous.sections[0].lists, undefined);
+    assert.deepEqual(ambiguous.sections[0].paragraphs, ["Keep this item"]);
+  }
+});
+
+test("Word import preserves simple list types and warns about unsupported counters and nesting", async () => {
+  const ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+  const row = (id: number, level: number) => `<w:p><w:pPr><w:numPr><w:ilvl w:val="${level}"/>
+    <w:numId w:val="${id}"/></w:numPr></w:pPr><w:r><w:t>Item ${id}</w:t></w:r></w:p>`;
+  const document = encode(`<w:document xmlns:w="${ns}"><w:body>${row(1,0)}${row(1,1)}${row(2,0)}${row(3,0)}${row(0,0)}</w:body></w:document>`);
+  const numbering = encode(`<w:numbering xmlns:w="${ns}">
+    <w:abstractNum w:abstractNumId="2"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum>
+    <w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+    <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+    <w:num w:numId="2"><w:abstractNumId w:val="2"/></w:num>
+    <w:num w:numId="3"><w:abstractNumId w:val="1"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="5"/></w:lvlOverride></w:num>
+  </w:numbering>`);
+  const file = zipSync({ "word/document.xml": document, "word/numbering.xml": numbering });
+  const result = await extractManuscript(file, "docx");
+  assert.equal(result.state, "partial");
+  assert.ok(result.notices.some(text => text.includes("list markers")));
+  assert.equal(result.sections[0].paragraphs.length, 5);
+  assert.deepEqual(result.sections[0].lists, [{ index: 0, kind: "number" }, { index: 2, kind: "bullet" }]);
+  const mapped = appendImportedSections(startManuscript("paper","completed"), result.sections,
+    [{ kind: "new", title: "List check" }], operation);
+  assert.ok(mapped);
+  assert.deepEqual(mapped.content.slice(-5).map(block => block.type === "paragraph" && block.attrs?.listKind),
+    ["number", undefined, "bullet", undefined, undefined]);
+  const missing = await extractManuscript(zipSync({ "word/document.xml": document }), "docx");
+  assert.equal(missing.state, "partial");
+  assert.equal(missing.sections[0].lists, undefined);
+});
+
 test("import extracts DOCX, PDF and TXT with no generated citation or scanned text", async () => {
   const original = `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
     <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Introduction</w:t></w:r></w:p>

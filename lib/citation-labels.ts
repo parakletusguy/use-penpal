@@ -7,6 +7,22 @@ export type CitationOption = {
   yearGroup?: { id: string; order: number; date: string };
 };
 
+export type CitationChoice = { requested: string | null | undefined; id: string };
+
+// A link from Literature is a request to select one source. Only the current
+// project's formatted citations are eligible, even when a link is stale.
+export function citationPicker(items: CitationOption[], requested?: string | null, choice?: CitationChoice) {
+  const target = requested ? items.find((item) => item.id === requested) : undefined;
+  const manual = choice && choice.requested === requested;
+  const chosen = manual ? choice.id : requested === undefined ? items[0]?.id : target?.id;
+  return {
+    chosen,
+    target,
+    unavailable: requested !== undefined && !target,
+    items: target ? [target, ...items.filter((item) => item.id !== target.id)] : items,
+  };
+}
+
 // The server provides CSL ordering. Only the cited subset changes while
 // writing offline, undoing an insertion or comparing two saved revisions.
 function yearSuffix(index: number) {

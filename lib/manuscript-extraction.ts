@@ -1,19 +1,23 @@
 import { unzipSync } from "fflate";
 import { SaxesParser } from "saxes";
+import type { ListKind } from "./list-marker.ts";
+import { readWordFootnotes } from "./word-footnotes.ts";
+import { readWordNumbering, wordNamespaces } from "./word-numbering.ts";
 import { manuscriptTableAttrs, tableMaxCaptionLength, tableMaxColumns, tablePlainText, type ManuscriptTableAttrs } from "./manuscript-table.ts";
-import { manuscriptMaxCharacters, manuscriptMaxParagraphs, manuscriptMaxSections,
+import { importedInlineContent, manuscriptMaxCharacters, manuscriptMaxParagraphs, manuscriptMaxSections,
   type ImportExtraction, type ImportedSection, type ManuscriptFormat } from "./manuscript-import.ts";
 
-type TextBlock = { text: string; heading?: boolean; caption?: boolean };
+type TextBlock = { text: string; footnotes?: { offset: number; note: string }[]; heading?: boolean; caption?: boolean; listKind?: ListKind };
 type ExtractedBlock = TextBlock | { table: ManuscriptTableAttrs };
 const maxDocumentXml = 2 * 1024 * 1024;
 const maxPdfPages = 60;
-const wordNamespaces = new Set([
-  "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
-  "http://purl.oclc.org/ooxml/wordprocessingml/main",
+const unsupportedWordContent = new Map([
+  ["drawing", "Figures and embedded objects"], ["pict", "Figures and embedded objects"], ["object", "Figures and embedded objects"],
+  ["footnoteReference", "Unsupported footnotes and their markers"], ["endnoteReference", "Endnotes and their markers"],
 ]);
 const standardHeadings = /^(?:abstract|introduction|background|literature review|research design|methodology|methods|results|findings|discussion|conclusions?|recommendations|references|bibliography|appendices)$/i;
-const clean = (text: string) => text.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").trim();
+const cleanCharacters = (text: string) => text.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "");
+const clean = (text: string) => cleanCharacters(text).trim();
 
 export function matchesManuscriptFormat(bytes: Uint8Array, format: ManuscriptFormat) {
   if (format === "docx") return bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 3 && bytes[3] === 4;
@@ -47,22 +51,36 @@ function plainBlocks(text: string): TextBlock[] {
 
 function wordBlocks(bytes: Uint8Array): { blocks: ExtractedBlock[]; notices: string[] } {
   const path = "word/document.xml";
+  const numberingPath = "word/numbering.xml";
+  const notesPath = "word/footnotes.xml";
   const archive = unzipSync(bytes, { filter: (entry) => {
-    if (entry.name !== path) return false;
+    if (entry.name === notesPath) return entry.originalSize <= maxDocumentXml;
+    if (entry.name !== path && entry.name !== numberingPath) return false;
     if (entry.originalSize > maxDocumentXml) throw new Error("Document XML is too large.");
     return true;
   } });
   const document = archive[path];
   if (!document || document.length > maxDocumentXml) throw new Error("No readable Word document was found.");
+  const numbering = archive[numberingPath];
+  if (numbering && numbering.length > maxDocumentXml) throw new Error("Word numbering is too large.");
+  const kinds = readWordNumbering(numbering);
+  const notes = readWordFootnotes(archive[notesPath]);
+  let noteCharacters = 0;
   const xml = new TextDecoder("utf-8", { fatal: true }).decode(document);
   const parser = new SaxesParser({ xmlns: true });
   const blocks: ExtractedBlock[] = [];
   const notices = new Set<string>();
+  const omissions = new Map<string, boolean>();
   let inBody = false;
   let foundDocument = false;
   let paragraph: TextBlock | undefined;
+  let numId: string | undefined;
+  let level: string | undefined;
+  let inNumbering = false;
+  let previousNum: string | undefined;
+  const seenNumbers = new Set<string>();
   let inText = false;
-  let deleted = 0;
+  let ignoredDepth = 0;
   let tableDepth = 0;
   let table: ManuscriptTableAttrs | undefined;
   let row: string[] | undefined;
@@ -74,7 +92,12 @@ function wordBlocks(bytes: Uint8Array): { blocks: ExtractedBlock[]; notices: str
       [...values, ...Array.from({ length: columns - values.length }, () => "")]) : table.rows;
     const before = blocks.at(-1);
     const caption = before && "text" in before && before.caption && clean(before.text).length <= tableMaxCaptionLength ? clean(before.text) : "";
-    const parsed = manuscriptTableAttrs.safeParse({ ...table, caption, rows: padded });
+    let parsed = manuscriptTableAttrs.safeParse({ ...table, caption, rows: padded });
+    if (table.figure === "bar" && !parsed.success) {
+      // A Word user may have edited the title or cells since export. Keep the data even if it no longer charts.
+      parsed = manuscriptTableAttrs.safeParse({ caption, firstRowHeader: table.firstRowHeader, rows: padded });
+      notices.add("A bar figure could not be restored. Check its caption, headers and values against the original Word file.");
+    }
     if (parsed.success) {
       if (caption) blocks.pop();
       blocks.push({ table: parsed.data });
@@ -86,19 +109,37 @@ function wordBlocks(bytes: Uint8Array): { blocks: ExtractedBlock[]; notices: str
   parser.on("doctype", () => { throw new Error("Document declarations are unsupported."); });
   parser.on("opentag", (tag) => {
     if (!wordNamespaces.has(tag.uri)) return;
+    // Skip nested Word paragraphs and cells in text boxes without disturbing the enclosing paragraph.
+    if (ignoredDepth) { ignoredDepth++; return; }
     const name = tag.local;
     if (name === "document") foundDocument = true;
     if (name === "body") inBody = true;
     if (!inBody) return;
-    if (name === "del") { deleted++; return; }
-    if (deleted) return;
+    if (name === "del" || name === "pPrChange" || name === "tblPrChange") { ignoredDepth = 1; return; }
     const attribute = (key: string) => Object.values(tag.attributes).find((value) => value.local === key && wordNamespaces.has(value.uri))?.value;
+    if (name === "footnoteReference" && paragraph && !tableDepth && !paragraph.heading && !paragraph.caption &&
+        !["1", "true", "on"].includes(attribute("customMarkFollows") ?? "")) {
+      const note = notes.get(attribute("id") ?? "");
+      if (note && noteCharacters + note.length <= manuscriptMaxCharacters && (paragraph.footnotes?.length ?? 0) < 500) {
+        (paragraph.footnotes ??= []).push({ offset: paragraph.text.length, note });
+        noteCharacters += note.length;
+        return;
+      }
+    }
+    const omitted = unsupportedWordContent.get(name);
+    if (omitted) {
+      // Word can store two representations of one figure. Report each kind of loss once.
+      omissions.set(omitted, tableDepth > 0 || omissions.get(omitted) === true);
+      ignoredDepth = 1;
+      return;
+    }
     if (name === "tbl") {
       if (tableDepth++ === 0) table = { caption: "", firstRowHeader: false, rows: [] };
       else notices.add("Text from nested tables was placed in the containing cell.");
     }
     if (tableDepth === 1 && table) {
-      if (name === "tr") row = [];
+      if (name === "tblCaption" && !row && !table.rows.length && attribute("val") === "Bar figure") table.figure = "bar";
+      else if (name === "tr") row = [];
       else if (name === "tc") { cell = []; span = 1; }
       else if (name === "gridSpan" && cell) {
         span = Math.max(1, Math.min(Number.parseInt(attribute("val") ?? "1", 10) || 1, tableMaxColumns + 1));
@@ -109,7 +150,14 @@ function wordBlocks(bytes: Uint8Array): { blocks: ExtractedBlock[]; notices: str
         table.firstRowHeader = true;
       }
     }
-    if (name === "p") paragraph = { text: "" };
+    if (name === "p") {
+      paragraph = { text: "" };
+      numId = level = undefined;
+      inNumbering = false;
+    }
+    if (name === "numPr") inNumbering = true;
+    if (inNumbering && name === "numId") numId = attribute("val");
+    if (inNumbering && name === "ilvl") level = attribute("val");
     if (!paragraph) return;
     if (name === "pStyle") {
       const style = attribute("val") ?? "";
@@ -120,14 +168,30 @@ function wordBlocks(bytes: Uint8Array): { blocks: ExtractedBlock[]; notices: str
     else if (name === "br" || name === "cr") paragraph.text += "\n";
   });
   parser.on("text", (value) => {
-    if (paragraph && inText && !deleted) paragraph.text += value;
+    if (paragraph && inText && !ignoredDepth) paragraph.text += cleanCharacters(value);
   });
   parser.on("closetag", (tag) => {
     if (!wordNamespaces.has(tag.uri)) return;
-    if (tag.local === "del") { deleted--; return; }
-    if (deleted) return;
+    if (!inBody) return;
+    if (ignoredDepth) { ignoredDepth--; return; }
     if (tag.local === "t") inText = false;
+    if (tag.local === "numPr") inNumbering = false;
     if (tag.local === "p" && paragraph) {
+      if (numId && numId !== "0") {
+        const kind = kinds.get(numId);
+        if (!kind || (level !== undefined && level !== "0") || tableDepth || paragraph.heading || !clean(paragraph.text)) {
+          notices.add("Some list markers could not be imported. Check nested lists, tables and numbering in the original.");
+        } else {
+          paragraph.listKind = kind;
+          if (kind === "number") {
+            if (previousNum !== numId && (previousNum || seenNumbers.has(numId))) {
+              notices.add("Check list numbering. PenPal numbers consecutive items together and restarts after other paragraphs.");
+            }
+            seenNumbers.add(numId);
+          }
+        }
+      }
+      previousNum = paragraph.listKind === "number" ? numId : undefined;
       if (tableDepth && cell) cell.push(clean(paragraph.text));
       else blocks.push(paragraph);
       paragraph = undefined;
@@ -149,6 +213,10 @@ function wordBlocks(bytes: Uint8Array): { blocks: ExtractedBlock[]; notices: str
   });
   parser.write(xml).close();
   if (!foundDocument) throw new Error("The archive does not contain a Word manuscript.");
+  for (const [kind, inTable] of omissions) {
+    notices.add(kind + " were omitted from the import. " + (inTable
+      ? "Check the original Word file, including its table cells." : "Check the original Word file for the missing content."));
+  }
   return { blocks, notices: [...notices] };
 }
 
@@ -171,21 +239,31 @@ function groups(blocks: ExtractedBlock[]) {
       characters += tableCharacters;
       continue;
     }
-    const text = clean(block.text);
-    if (!text) continue;
-    if (block.heading && text.length <= 120) {
+    const notes = block.footnotes ?? [];
+    // Whitespace beside a leading or trailing note can be inside the paragraph.
+    // Retain the cleaned Word text and its original UTF-16 positions together.
+    const text = notes.length ? block.text : clean(block.text);
+    if (!text && !notes.length) continue;
+    if (block.heading && !notes.length && text.length <= 120) {
       if (hasContent()) sections.push(current);
       current = { heading: text, paragraphs: [] };
       continue;
     }
+    const size = text.length + notes.reduce((total, item) => total + item.note.length, 0);
+    const lines = text.split("\n").length;
     if (sections.length >= manuscriptMaxSections || paragraphs >= manuscriptMaxParagraphs ||
-      characters + text.length > manuscriptMaxCharacters || text.length > 25_000 || text.split("\n").length > 240) {
+      characters + size > manuscriptMaxCharacters || text.length > 25_000 || lines > 240 ||
+      (notes.length && importedInlineContent(text, notes).length > 500)) {
       partial = true;
       continue;
     }
+    if (block.listKind) (current.lists ??= []).push({ index: current.paragraphs.length, kind: block.listKind });
+    for (const { offset, note } of notes) {
+      (current.footnotes ??= []).push({ index: current.paragraphs.length, note, offset });
+    }
     current.paragraphs.push(text);
     paragraphs++;
-    characters += text.length;
+    characters += size;
   }
   if (hasContent()) sections.push(current);
   return { sections, partial };
@@ -230,7 +308,10 @@ export async function extractManuscript(bytes: Uint8Array, format: ManuscriptFor
       return { state: "needs-text", sections, notices };
     }
     const incomplete = notices.length > 0;
-    if (format === "docx") notices.push("Paragraphs and table cells use plain text. Review figures, notes and formatting in the original.");
+    if (sections.some(section => section.footnotes?.length)) {
+      notices.push("Footnotes use plain text and follow their new order in the draft. Check their wording and placement against the original.");
+    }
+    if (format === "docx") notices.push("Simple lists are editable. Review list numbering and text formatting against the original.");
     if (format === "pdf") notices.push("Imported content uses plain text. Review tables, figures, notes and formatting in the original.");
     return { state: incomplete ? "partial" : "ready", sections, notices };
   } catch {

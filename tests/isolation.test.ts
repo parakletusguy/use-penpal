@@ -156,10 +156,16 @@ test("research rows are visible only to their owner and verification is a server
     (id,owner_id,project_id,source_id,draft_version,paragraph_no,span_start,span_end,claim,text_id,passage_no,
      evidence_access,status,rationale,excerpt,model,assessment_version)
     values (gen_random_uuid(),$1,$2,$3,2,0,0,20,'The attachment records evidence.',$4,1,
-    'excerpt','partial','Check the scope.','Project evidence','fixture-model','claim-support-v1') returning id`;
-  const check = (await pg.query<{ id: string }>(assess, [ALICE, PROJECT, first.source.id, text.id])).rows[0];
-  await assert.rejects(pg.query(assess, [ALICE, PROJECT, separate.source.id, text.id]), /foreign key/);
-  await assert.rejects(pg.query(assess, [BOB, PROJECT, first.source.id, text.id]), /foreign key/);
+    'excerpt',$5,$6,$7,'fixture-model','claim-support-v1') returning id`;
+  const owner = [ALICE, PROJECT, first.source.id, text.id];
+  const partial = ["partial", "Check the scope.", "Project evidence"];
+  const check = (await pg.query<{ id: string }>(assess, [...owner, ...partial])).rows[0];
+  await pg.query(assess, [...owner, "unsupported", "Insufficient evidence.", null]);
+  for (const status of ["supported", "partial"]) {
+    await assert.rejects(pg.query(assess, [...owner, status, "Missing quotation.", null]), /check constraint/);
+  }
+  await assert.rejects(pg.query(assess, [ALICE, PROJECT, separate.source.id, text.id, ...partial]), /foreign key/);
+  await assert.rejects(pg.query(assess, [BOB, PROJECT, first.source.id, text.id, ...partial]), /foreign key/);
   await assert.rejects(pg.query("update public.research_claim_assessments set status='supported'"), /permission denied/);
   const reviewCheck = `update public.research_claim_assessments set reviewer_status='unsupported',
     reviewer_note='The scope differs.', reviewed_at=now(), review_version=1
@@ -222,8 +228,11 @@ test("research rows are visible only to their owner and verification is a server
   await pg.query("select set_config('request.jwt.claim.sub', $1, false)", [ALICE]);
   assert.deepEqual((await pg.query("select status from public.research_source_link_checks")).rows, [{ status: "missing" }]);
   await assert.rejects(pg.query(recordLink, [PROJECT, ALICE, "[]"]), /permission denied/);
-  assert.deepEqual((await pg.query("select draft_version, evidence_access, status, reviewer_status from public.research_claim_assessments")).rows,
-    [{ draft_version: 2, evidence_access: "excerpt", status: "partial", reviewer_status: "unsupported" }]);
+  assert.deepEqual((await pg.query(`select draft_version, evidence_access, status, reviewer_status, excerpt
+    from public.research_claim_assessments order by status`)).rows, [
+    { draft_version: 2, evidence_access: "excerpt", status: "partial", reviewer_status: "unsupported", excerpt: "Project evidence" },
+    { draft_version: 2, evidence_access: "excerpt", status: "unsupported", reviewer_status: null, excerpt: null },
+  ]);
   await assert.rejects(pg.query(reviewCheck, [check.id]), /permission denied/);
   const evidence = "select source_id, text_id, passage_no, locator, kind, body from public.find_research_evidence($1, $2)";
   assert.deepEqual((await pg.query(evidence, [PROJECT, "attachment boundaries"])).rows, [{

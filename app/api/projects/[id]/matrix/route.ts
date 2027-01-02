@@ -1,3 +1,4 @@
+import { withEttaRequest } from "@/lib/etta-run";
 import { NextResponse } from "next/server";
 import { findEvidence } from "@/lib/evidence";
 import { readMatrix, saveMatrixField, suggestMatrixField } from "@/lib/matrix";
@@ -53,4 +54,4 @@ async function handle(request: Request, context: Context) {
 }
 
 export const GET = handle;
-export const POST = handle;
+export const POST = withEttaRequest(["matrix-extraction"], handle);

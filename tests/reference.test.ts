@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { draftSchema } from "../lib/workflow.ts";
+import { matchesCitedSource } from "../lib/citation-audit.ts";
+import { citationDraftPath, draftSchema } from "../lib/workflow.ts";
 import { citationCatalog, formatCitationStyles, formatCitations } from "../lib/citations.ts";
-import { citationLabels, referenceOrder } from "../lib/citation-labels.ts";
+import { citationLabels, citationPicker, referenceOrder } from "../lib/citation-labels.ts";
 import { revisionLines } from "../lib/revision-model.ts";
 import { assessMetadata, getWork, mergeDiscoveryRecords, normalizeDoi, resolveDoi, searchCrossref, searchWorks, toDiscoveryRecord } from "../lib/providers.ts";
 import { citedSourceIds, draftInput, manualSourceInput, projectInput, searchesCrossref, searchInput, sourceTextInput, type SavedSource } from "../lib/workflow.ts";
@@ -28,6 +29,49 @@ const crossref = {
   ],
 };
 const record = toDiscoveryRecord(raw, RETRIEVED)!;
+
+test("an upgraded DOI opens Write with the intended source selected even when a newer title looks identical", () => {
+  const otherId = "d653f256-7fda-4c36-863d-eec052b4cf83";
+  const sources = [otherId, SOURCE_ID].map((id, i): SavedSource => {
+    const row = { ...record, doi: i ? doi : "10.1234/other" };
+    const { reference } = assessMetadata(row, { ...crossref, DOI: row.doi });
+    assert.ok(reference);
+    return { ...row, id, verification: "verified", reference, verifiedAt: RETRIEVED };
+  });
+  const href = citationDraftPath("project", SOURCE_ID);
+  assert.equal(href, "/app/projects/project?view=write&source=" + SOURCE_ID);
+  const target = new URL(href, "https://example.test").searchParams.get("source");
+  const catalog = citationCatalog(sources);
+  for (const style of ["apa", "harvard1"] as const) {
+    const items = citationLabels(catalog[style], []);
+    assert.equal(items[0].title, items[1].title);
+    assert.equal(items[0].inline, items[1].inline);
+    const selected = citationPicker(items, target);
+    assert.equal(selected.chosen, SOURCE_ID);
+    assert.equal(selected.items[0].id, SOURCE_ID);
+    assert.equal(selected.unavailable, false);
+    assert.equal(citationPicker(items).chosen, otherId);
+    assert.equal(citationPicker(items, target, { requested: target, id: otherId }).chosen, otherId);
+    assert.equal(citationPicker(items, target, { requested: otherId, id: otherId }).chosen, SOURCE_ID);
+    assert.deepEqual(sources.filter((item) => matchesCitedSource(item, "https://doi.org/" + doi)).map((item) => item.id), [SOURCE_ID]);
+    assert.deepEqual(items.map((item) => item.id), [otherId, SOURCE_ID]);
+  }
+});
+
+test("a missing or ineligible handoff never falls back to another reference", () => {
+  const manual: SavedSource = { ...record, id: SOURCE_ID, provider: "manual", manualType: "book",
+    doi: null, workId: null, verification: "unresolved", reference: null, verifiedAt: null };
+  const disputed: SavedSource = { ...record, id: "d653f256-7fda-4c36-863d-eec052b4cf83",
+    verification: "conflict", reference: null, verifiedAt: null };
+  const items = citationCatalog([manual, disputed]).apa;
+  assert.equal(items.length, 1);
+  assert.equal(citationPicker(items, SOURCE_ID).target?.status, "user-supplied");
+  for (const requested of [null, "not-in-this-project", disputed.id]) {
+    assert.equal(citationPicker(items, requested).chosen, undefined);
+    assert.equal(citationPicker(items, requested).unavailable, true);
+    assert.equal(citationPicker(items, requested, { requested, id: manual.id }).chosen, manual.id);
+  }
+});
 
 test("subject and author affiliation filters use OpenAlex vocabulary and preserve narrower results", async (t) => {
   const input = { action: "search", query: "financial inclusion", year: "2020", access: "all",
@@ -178,6 +222,43 @@ test("discovery only reports an empty result for a valid empty provider response
   assert.deepEqual(reported, [{ httpStatus: 200, credits: 12 }, { httpStatus: 404, credits: null }]);
 });
 
+test("a second published DOI at the same OpenAlex venue preserves the requested Crossref citation", async (t) => {
+  const requestedDoi = "10.1234/published-copy";
+  const venue = { id: "https://openalex.org/S1" };
+  const location = { doi: `https://doi.org/${requestedDoi}`, version: "publishedVersion", source: venue };
+  let requestedLocation = location;
+  let depositedTitle = title;
+  t.mock.method(globalThis, "fetch", async (url: URL) => {
+    if (url.hostname === "api.crossref.org") {
+      assert.equal(url.pathname, "/works/" + requestedDoi);
+      return Response.json({ message: { ...crossref, DOI: requestedDoi, title: [depositedTitle] } });
+    }
+    assert.equal(url.pathname, "/works/doi:" + requestedDoi);
+    assert.ok(url.searchParams.get("select")?.split(",").includes("locations"));
+    return Response.json({ ...raw, is_retracted: true,
+      locations: [{ doi: raw.doi, version: "publishedVersion", source: venue }, requestedLocation] });
+  });
+  const resolved = await resolveDoi(requestedDoi);
+  assert.equal(resolved?.record.workId, "W123");
+  assert.equal(resolved?.record.doi, requestedDoi);
+  assert.equal(resolved?.verification.status, "verified");
+  assert.equal(resolved?.verification.reference?.DOI, requestedDoi);
+  assert.equal(resolved?.record.abstract, null);
+  assert.equal(resolved?.record.publicationStatus?.openAlex, undefined);
+
+  for (const candidate of [
+    { ...location, version: "submittedVersion" },
+    { ...location, source: { id: "https://openalex.org/S2" } },
+    { ...location, doi: "10.1234/different-copy" },
+  ]) {
+    requestedLocation = candidate;
+    assert.equal((await resolveDoi(requestedDoi))?.verification.status, "conflict");
+  }
+  requestedLocation = location;
+  depositedTitle = "Different publication from the same journal";
+  assert.equal((await resolveDoi(requestedDoi))?.verification.status, "conflict");
+});
+
 test("only matching provider-backed metadata produces a citation option", () => {
   const verified = assessMetadata(record, crossref);
   assert.equal(verified.status, "verified");
@@ -219,12 +300,89 @@ test("author comparison accepts initials and reversed names but blocks contradic
   assert.equal(assessMetadata({ ...hills, authors: ["M. Perrin", "A. Osei", "Hill Research Group"] }, coauthors).status, "conflict");
 });
 
+test("citation verification compares the credited OpenAlex byline with the publisher deposit", async (t) => {
+  let byline = "Perrin, Maya T.";
+  t.mock.method(globalThis, "fetch", async (url: URL) => {
+    if (url.hostname === "api.crossref.org") return Response.json({ message: article });
+    return Response.json({ ...raw, display_name: hills.title, doi: hills.doi, publication_year: hills.year,
+      authorships: [{ raw_author_name: byline, author: { display_name: "Maya T. Vale" } }] });
+  });
+  const resolved = await resolveDoi(article.DOI);
+  assert.deepEqual(resolved?.record.authors, ["Perrin, Maya T."]);
+  assert.equal(resolved?.verification.status, "verified");
+  assert.equal(resolved?.verification.reference?.author[0].family, "Perrin");
+
+  byline = "Avery Dorn";
+  const profileMatch = await getWork("W123");
+  assert.deepEqual(profileMatch?.authors, ["Avery Dorn"]);
+  assert.equal(assessMetadata(profileMatch!, { ...article, author: [{ given: "Maya", family: "Vale" }] }).status, "conflict");
+
+  byline = "  ";
+  assert.deepEqual((await getWork("W123"))?.authors, ["Maya T. Vale"]);
+});
+
+test("OpenAlex marks provider-truncated search bylines as incomplete", async (t) => {
+  t.mock.method(globalThis, "fetch", async (url: URL) => {
+    assert.ok(url.searchParams.get("select")?.split(",").includes("is_authors_truncated"));
+    return Response.json({ results: [{ ...raw, is_authors_truncated: true }, raw] });
+  });
+  const search = { action: "search", query: "financial inclusion", year: "all", access: "all", publication: "all" } as const;
+  const [partial, complete] = await searchWorks(search);
+  assert.equal(partial.incompleteAuthors, true);
+  assert.equal(assessMetadata(partial, crossref).status, "unresolved");
+  assert.equal(complete.incompleteAuthors, undefined);
+});
+
 test("empty normalized titles and incomplete author metadata cannot verify a citation", () => {
   assert.equal(assessMetadata({ ...hills, title: "!!!" }, { ...article, title: ["???"] }).status, "unresolved");
   assert.equal(assessMetadata(hills, { ...article, author: [{}, ...article.author] }).status, "unresolved");
   const incomplete = toDiscoveryRecord({ ...raw, authorships: [{}, ...raw.authorships] }, RETRIEVED)!;
   assert.equal(assessMetadata(incomplete, crossref).status, "unresolved");
   assert.equal(assessMetadata({ ...hills, authors: ["..."] }, { ...article, author: [{ name: "?" }] }).status, "unresolved");
+});
+
+test("DOI entry and a discovery save complete a first-page-only journal reference in both styles", async (t) => {
+  const journal = { ...article, "article-number": undefined, page: "488" };
+  const work = { ...raw, display_name: hills.title, doi: hills.doi, publication_year: hills.year,
+    authorships: [{ raw_author_name: hills.authors[0] }],
+    biblio: { volume: "7", issue: "2", first_page: "488", last_page: "500" } };
+  const selections: string[][] = [];
+  t.mock.method(globalThis, "fetch", async (url: URL) => {
+    if (url.hostname === "api.crossref.org") return Response.json({ message: journal });
+    selections.push((url.searchParams.get("select") ?? "").split(","));
+    return Response.json(work);
+  });
+  const direct = await resolveDoi(article.DOI);
+  const discovered = await getWork("W123");
+  assert.ok(direct && discovered);
+  for (const result of [direct.verification, assessMetadata(discovered, journal)]) {
+    assert.equal(result.status, "verified");
+    assert.equal(result.reference?.page, "488-500");
+    const styles = formatCitationStyles([{ ...discovered, id: SOURCE_ID, verification: result.status,
+      reference: result.reference, verifiedAt: RETRIEVED }]);
+    for (const [option] of Object.values(styles)) assert.match(option.bibliography, /488[–-]500/);
+  }
+  assert.equal(selections.length, 2);
+  for (const selection of selections) assert.ok(selection.includes("biblio"));
+});
+
+test("page completion cannot replace a range, infer an article number or cross publication boundaries", () => {
+  const journal = { ...crossref, type: "journal-article", volume: "7", issue: "2", page: "488" };
+  const biblio = { volume: "7", issue: "2", first_page: "488", last_page: "500" };
+  const work = toDiscoveryRecord({ ...raw, biblio }, RETRIEVED)!;
+  for (const change of [{ last_page: "487" }, { last_page: "488" }, { last_page: null },
+    { last_page: "500A" }, { last_page: "500-503" }, { first_page: "487" }, { volume: "8" }, { issue: null }]) {
+    const candidate = toDiscoveryRecord({ ...raw, biblio: { ...biblio, ...change } }, RETRIEVED)!;
+    assert.equal(assessMetadata(candidate, journal).reference?.page, "488");
+  }
+  for (const change of [{ type: "book" }, { "article-number": "123" }, { issue: "3" }, { volume: undefined }]) {
+    assert.equal(assessMetadata(work, { ...journal, ...change }).reference?.page, "488");
+  }
+  const alternate = "10.1234/other";
+  assert.equal(assessMetadata({ ...work, doi: alternate }, { ...journal, DOI: alternate }).reference?.page, "488");
+  assert.equal(assessMetadata(work, { ...journal, page: "488-501" }).reference?.page, "488-501");
+  assert.equal(assessMetadata(work, { ...journal, page: undefined }).reference?.page, undefined);
+  assert.equal(assessMetadata(work, { ...journal, title: ["Other work"] }).reference, null);
 });
 
 test("APA and Harvard retain suffixes and article numbers without labelling them as page ranges", () => {

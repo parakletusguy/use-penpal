@@ -19,8 +19,11 @@ export type JournalSearchInput = z.infer<typeof journalSearchInput>;
 export type JournalContext = { title: string; abstract: string; topic: string };
 export type JournalEvidence = { provider: JournalProvider; url: string; retrievedAt: string };
 export type Sourced<T> = { value: T; evidence: JournalEvidence; publisherUrl?: string };
-type PublicationFees = { apc: boolean | null; otherCharges: boolean | null; prices: Array<{ amount: number; currency: string }>; otherChargesUrl?: string };
-type ArticleExample = { title: string; year: number; type: ManuscriptType | null; evidence: JournalEvidence };
+type PublicationFees = {
+  apc: boolean | null; otherCharges: boolean | null; prices: Array<{ amount: number; currency: string }>;
+  otherChargesUrl?: string; additionalPolicies?: string[]; maximumNeedsReview?: boolean; conflict?: boolean;
+};
+type ArticleExample = { title: string; doi?: string; year: number; type: ManuscriptType | null; evidence: JournalEvidence };
 export type JournalRecord = {
   id: string; title: string; issns: string[]; identity: JournalEvidence; publisher?: string; website?: string;
   scope?: Sourced<string[]>; access?: Sourced<"open" | "mixed-or-subscription">; fees?: Sourced<PublicationFees>;
@@ -78,6 +81,24 @@ function sameIdentity(left: JournalRecord, right: JournalRecord) {
   return left.id === right.id || left.issns.some((id) => right.issns.includes(id));
 }
 
+function mergeFees(group: JournalRecord[]) {
+  const records = group.flatMap(({ fees }) => fees ? [fees] : []);
+  const [first] = records;
+  if (!first) return;
+  const values = records.map(({ value }) => value);
+  const conflict = values.some((fee) => fee.conflict)
+    || (values.some((fee) => fee.apc === false) && values.some((fee) => fee.apc === true || fee.maximumNeedsReview))
+    || (values.some((fee) => fee.otherCharges === false) && values.some((fee) => fee.otherCharges === true));
+  if (!conflict) return first;
+
+  // Different directory entries for the same ISSN can disagree. Keep the policy links for review.
+  const links = records.flatMap(({ publisherUrl, value }) => [publisherUrl, value.otherChargesUrl, ...value.additionalPolicies ?? []]);
+  const policies = [...new Set(links.filter((url): url is string => Boolean(url)))];
+  return { ...first, publisherUrl: policies[0], value: {
+    apc: null, otherCharges: null, prices: [], conflict: true, additionalPolicies: policies.slice(1),
+  } };
+}
+
 export function mergeJournalRecords(records: JournalRecord[]) {
   const preference = { doaj: 0, openalex: 1, crossref: 2 };
   const groups: JournalRecord[][] = [];
@@ -92,7 +113,7 @@ export function mergeJournalRecords(records: JournalRecord[]) {
     const preferred = group[0];
     const value = <K extends keyof JournalRecord>(key: K) => group.find((item) => item[key] !== undefined)?.[key];
     return { ...preferred, issns: [...new Set(group.flatMap(({ issns }) => issns))].sort(),
-      publisher: value("publisher"), website: value("website"), scope: value("scope"), fees: value("fees"), access: value("access"),
+      publisher: value("publisher"), website: value("website"), scope: value("scope"), fees: mergeFees(group), access: value("access"),
       licences: value("licences"), editorial: value("editorial"), instructions: value("instructions"),
       indexing: [...new Map(group.flatMap(({ indexing }) => indexing).map((record) => [record.value, record])).values()],
       examples: [...new Map(group.flatMap(({ examples }) => examples).map((example) => [example.title.toLowerCase() + "|" + example.type, example])).values()].slice(0, 16),
@@ -103,7 +124,7 @@ export function mergeJournalRecords(records: JournalRecord[]) {
 export function journalConstraints(journal: JournalRecord, input: JournalSearchInput) {
   const checks: boolean[] = [];
   if (input.access === "open") checks.push(journal.access?.value === "open");
-  if (input.fees === "none") checks.push(journal.fees?.value.apc === false && journal.fees.value.otherCharges === false);
+  if (input.fees === "none") checks.push(journal.fees?.value.apc === false && journal.fees.value.otherCharges === false && !journal.fees.value.conflict);
   if (input.indexing !== "any") checks.push(journal.indexing.some(({ value }) => value === (input.indexing === "doaj" ? "DOAJ" : "OpenAlex")));
   return { fits: checks.every(Boolean), score: checks.length ? 20 : null };
 }
@@ -139,6 +160,13 @@ function rankScore(journal: JournalRecord, input: JournalSearchInput, context: J
   return { scope, articleType, transparency, constraints: constraints.score, matchedTerms: strongest.matchedTerms,
     scopeExample: strongest.scopeExample, typeExample,
     total: scope + articleType + transparency + (constraints.score ?? 0) };
+}
+
+export function journalScopeEvidence(match: JournalMatch) {
+  const example = match.score.scopeExample;
+  if (example) return { url: example.evidence.url, label: `${example.title} (${example.year})` };
+  return { url: match.scope?.evidence.url ?? match.identity.url,
+    label: match.scope?.value.length ? "the journal title and scope metadata" : "the journal title" };
 }
 
 export function journalRelationship(journal: JournalRecord): JournalMatch["relationship"] {

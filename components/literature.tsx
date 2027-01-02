@@ -4,7 +4,8 @@ import Link from "next/link";
 import { useEffect, useId, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Bookmark, BookOpen, ChevronDown, ExternalLink, Info, Plus, Search } from "lucide-react";
 import { projectRequest } from "@/lib/api-client";
-import { discoverySubjects, hasOpenAlexOnlyFilters, projectPath, searchesCrossref, type DiscoveryRecord, type DuplicateReview, type EvidencePassage,
+import { citationGuidance, citationRetry, literatureMatch, withLatestChecks } from "@/lib/literature-source";
+import { verificationLabels, discoverySubjects, hasOpenAlexOnlyFilters, citationDraftPath, searchesCrossref, type DiscoveryRecord, type DuplicateReview, type EvidencePassage,
   type SavedSource, type SearchInput, type SourceSaveResponse } from "@/lib/workflow";
 import { openAlexCountries } from "@/lib/openalex-countries";
 import { AccessBadge, EttaAvatar, EttaHeading, Modal, UserSuppliedBadge, VerificationBadge } from "@/components/primitives";
@@ -41,9 +42,10 @@ function selectOptions(label: string, options: readonly (readonly [string, strin
   </label>;
 }
 
-export function Literature({ projectId, title, initialSources, initialSource, initialPassage, meaningAvailable }: {
+export function Literature({ projectId, title, initialSources, initialSource, initialPassage, meaningAvailable,
+  synthesisAvailable, matrixAvailable }: {
   projectId: string; title: string; initialSources: SavedSource[]; initialSource?: SavedSource;
-  initialPassage?: EvidencePassage | null; meaningAvailable: boolean;
+  initialPassage?: EvidencePassage | null; meaningAvailable: boolean; synthesisAvailable: boolean; matrixAvailable: boolean;
 }) {
   const discovery = useDiscovery(projectId, title);
   const { input, job, lastSuccess, action, failure, pending } = discovery;
@@ -53,6 +55,14 @@ export function Literature({ projectId, title, initialSources, initialSource, in
   const previousAffiliation = openAlexCountries.find(([code]) => code === lastSuccess?.input.affiliationCountry)?.[1];
   const resultScope = [previousSubject, previousAffiliation && `${previousAffiliation} affiliation`].filter(Boolean).join(" · ");
   const [saved, setSaved] = useState(initialSources);
+  const [libraryQuery, setLibraryQuery] = useState("");
+  const [verification, setVerification] = useState("");
+  const [abstract, setAbstract] = useState("");
+  const libraryInput = useRef<HTMLInputElement>(null);
+  function clearLibraryFilters() {
+    setLibraryQuery(""); setVerification(""); setAbstract("");
+    libraryInput.current?.focus();
+  }
   const [selected, setSelected] = useState<DiscoveryRecord | null>(initialSource ?? null);
   const [linkedPassage, setLinkedPassage] = useState(initialPassage);
   const [tab, setTab] = useState<"find" | "saved" | "evidence" | "matrix">(
@@ -67,6 +77,11 @@ export function Literature({ projectId, title, initialSources, initialSource, in
   const saveBusy = useRef(false);
   const sourceHeading = useRef<HTMLHeadingElement>(null);
   const listHeading = useRef<HTMLHeadingElement>(null);
+  const checksHeading = useRef<HTMLHeadingElement>(null);
+  const saveError = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (sourceError && document.activeElement === document.body) saveError.current?.focus();
+  }, [sourceError]);
   const resultControlPrefix = useId();
   const reviewOpener = useRef<string | null>(null);
   const restoreListFocus = useRef(false);
@@ -88,10 +103,8 @@ export function Literature({ projectId, title, initialSources, initialSource, in
   const uncertainStart = failure?.recovery?.kind === "start";
   const canStart = !action && !pending && !uncertainStart;
 
-  const sameSource = (a: DiscoveryRecord, b: DiscoveryRecord) =>
-    Boolean((a.workId && a.workId === b.workId) || (a.doi && a.doi === b.doi));
-  const selectedSaved = selected ? saved.find((source) =>
-    ("id" in selected && selected.id === source.id) || sameSource(source, selected)) : undefined;
+  const { saved: selectedSaved, differentDoi } = selected ? literatureMatch(selected, saved) : {};
+  const retry = selectedSaved && citationRetry(selectedSaved);
 
   function startSearch(search: SearchInput = input) {
     if (!canStart) return;
@@ -121,18 +134,24 @@ export function Literature({ projectId, title, initialSources, initialSource, in
     window.scrollTo({ top: 0 });
   }
 
+  function updateSaved(source: SavedSource) {
+    setSaved((previous) => [withLatestChecks(source, previous.find((item) => item.id === source.id)),
+      ...previous.filter((item) => item.id !== source.id)]);
+  }
+
   function showSaved(source: SavedSource) {
-    setSaved((previous) => [source, ...previous.filter((item) => item.id !== source.id)]);
+    updateSaved(source);
     review(source);
   }
 
   async function save(record: DiscoveryRecord, reviewed: string[] = []) {
-    if (saveBusy.current) return;
+    const input = selectedSaved ? retry : record.workId && !differentDoi
+      ? { action: "save", workId: record.workId } : { action: "save-doi", doi: record.doi };
+    if (!input || saveBusy.current) return;
     saveBusy.current = true;
     setSaving(true);
     setSourceError("");
     try {
-      const input = record.workId ? { action: "save", workId: record.workId } : { action: "save-doi", doi: record.doi };
       const result = await projectRequest<SourceSaveResponse>(projectId, "POST", { ...input, keepSeparateFrom: reviewed });
       if ("duplicateReview" in result) {
         setDuplicates({ details: result.duplicateReview, reviewed });
@@ -140,7 +159,11 @@ export function Literature({ projectId, title, initialSources, initialSource, in
       }
       const { source } = result;
       setDuplicates(null);
-      setSaved((previous) => [source, ...previous.filter((item) => item.id !== source.id)]);
+      updateSaved(source);
+      if (record.doi && source.doi !== record.doi) {
+        setSourceError("The returned DOI differs from this search result. Review the saved record before citing.");
+        return;
+      }
       review(record.crossrefMatch ? { ...source, crossrefMatch: record.crossrefMatch } : source);
     } catch (error) {
       setSourceError(error instanceof Error ? error.message : "Could not save this source.");
@@ -152,6 +175,7 @@ export function Literature({ projectId, title, initialSources, initialSource, in
 
   if (selected) {
     const entry = selectedSaved ?? selected;
+    const guidance = selectedSaved && citationGuidance(selectedSaved);
     const crossrefOnly = entry.provider === "crossref";
     const isManual = entry.provider === "manual";
     const date = retrievalDate(entry.retrievedAt);
@@ -166,13 +190,25 @@ export function Literature({ projectId, title, initialSources, initialSource, in
         </button>
         <header className="page-heading heading-actions source-heading">
           <div><h1 ref={sourceHeading} tabIndex={-1}>{entry.title}</h1><p>{metadata(entry)}</p></div>
-          {selectedSaved
-            ? <Link className="button primary" href={projectPath(projectId, "write")}>Open draft <ArrowRight size={18} aria-hidden="true" /></Link>
-            : <button className="button primary" disabled={saving} onClick={() => void save(entry)}>
-              <Bookmark size={18} aria-hidden="true" />{saving ? "Saving and checking…" : "Save source"}
+          {guidance && selectedSaved ? guidance.available
+            ? <Link className="button primary" href={citationDraftPath(projectId, selectedSaved.id)} prefetch={false}>Open draft <ArrowRight size={18} aria-hidden="true" /></Link>
+            : <button type="button" className="button primary" onClick={() => checksHeading.current?.focus()}>Review citation checks</button>
+            : !differentDoi?.doi && <button className="button primary" disabled={saving} onClick={() => void save(entry)}>
+              <Bookmark size={18} aria-hidden="true" />{saving ? "Saving and checking…" : differentDoi ? "Check and save by DOI" : "Save source"}
             </button>}
         </header>
-        {sourceError && !duplicates && <p className="notice warning" role="alert">{sourceError}</p>}
+        {differentDoi && <div className="notice warning discovery-notice">
+          <p>{differentDoi.doi
+            ? "This OpenAlex record has a different DOI in your library. Compare both identifiers before citing."
+            : "Your saved OpenAlex record has no DOI. Check this DOI with OpenAlex and Crossref to update the reference."}</p>
+          <p>Search result · {entry.doi}</p>
+          {differentDoi.doi && <p>Saved source · {differentDoi.doi}</p>}
+          <button type="button" className="button secondary" disabled={saving} onClick={() => review(differentDoi)}>Review saved record</button>
+        </div>}
+        {sourceError && !duplicates && <p ref={saveError} tabIndex={-1} className="notice warning" role="alert">{sourceError}</p>}
+        <p className={guidance ? guidance.available ? "notice" : "notice warning" : "sr-only"} role="status" aria-atomic="true">
+          {guidance && <><strong>Saved to your project.</strong> {guidance.message}</>}
+        </p>
         <div className="detail-grid">
           <article className="panel detail-panel">
             <h2>What you can read</h2>
@@ -202,17 +238,19 @@ export function Literature({ projectId, title, initialSources, initialSource, in
               linkedPassage={linkedPassage} />}
           </article>
           <aside className="panel detail-panel checks">
-            <h2>Citation checks</h2>
+            <h2 ref={checksHeading} tabIndex={-1}>Citation checks</h2>
             <h3>Bibliographic metadata</h3>
             {isManual ? <UserSuppliedBadge /> : selectedSaved ? <VerificationBadge status={selectedSaved.verification} /> : <span className="badge neutral"><Info size={15} aria-hidden="true" />Check when saved</span>}
             {selectedSaved?.verification === "verified" && <p>The DOI, title, first author and publication year match Crossref.</p>}
             {selectedSaved?.verification === "conflict" && <p>The records disagree. Review the DOI and source before citing it.</p>}
             {selectedSaved?.verification === "unresolved" && <p>{isManual ? "The draft labels this citation as user supplied."
               : crossrefOnly ? "Verification needs matching metadata from OpenAlex." : "There isn’t enough matching metadata to verify this reference."}</p>}
-            {selectedSaved?.verification === "unavailable" && <p>{crossrefOnly ? "OpenAlex couldn’t complete the check." : "Crossref didn’t respond."} <button className="text-button inline-link" onClick={() => void save(entry)} disabled={saving}>{saving ? "Checking…" : "Retry verification"}</button></p>}
+            {selectedSaved?.verification === "unavailable" && <p>{crossrefOnly ? "OpenAlex couldn’t complete the check." : "Crossref didn’t respond."}</p>}
+            {retry && <button type="button" className="text-button inline-link" onClick={() => void save(entry)}
+              aria-disabled={saving}>{saving ? "Checking…" : "Retry verification"}</button>}
             {selectedSaved && <PublicationStatusPanel key={selectedSaved.id} projectId={projectId} source={selectedSaved}
               onChecked={(id, status) => setSaved((previous) =>
-                previous.map((item) => item.id === id ? { ...item, publicationStatus: status } : item))} />}
+                previous.map((item) => item.id === id ? withLatestChecks(item, { ...selectedSaved, publicationStatus: status }) : item))} />}
             {entry.doi && <a className="inline-link doi" href={"https://doi.org/" + entry.doi.split("/").map(encodeURIComponent).join("/")} target="_blank" rel="noreferrer"><ExternalLink size={16} aria-hidden="true" />{entry.doi}</a>}
             <div className="status-divider">
               <h3>Claim support</h3><span className="badge neutral"><Info size={15} aria-hidden="true" />Unassessed</span>
@@ -220,11 +258,6 @@ export function Literature({ projectId, title, initialSources, initialSource, in
             </div>
           </aside>
         </div>
-        <p className={selectedSaved ? "badge success saved-note" : "sr-only"} role="status" aria-atomic="true">
-          {selectedSaved && <><Bookmark size={15} aria-hidden="true" />Saved to your project
-            {selectedSaved.verification === "verified" && <span className="sr-only">. Bibliographic metadata verified.</span>}
-          </>}
-        </p>
         {duplicates && <Modal title="Review similar sources" onClose={() => { setDuplicates(null); setSourceError(""); }}>
           <DuplicateReviewDetails projectId={projectId} review={duplicates.details} saving={saving} error={sourceError}
             onBack={() => { setDuplicates(null); setSourceError(""); }}
@@ -242,7 +275,14 @@ export function Literature({ projectId, title, initialSources, initialSource, in
       <button className="button secondary" type="button" onClick={() => startSearch()} disabled={!canStart}><Search size={17} aria-hidden="true" />Run search</button>
     </>
   );
-  const sourceList = tab === "saved" ? saved : lastSuccess?.results;
+  const terms = libraryQuery.trim().toLowerCase().replace(/https?:\/\/(?:dx\.)?doi\.org\//g, "").split(/\s+/).filter(Boolean);
+  const sourceList = tab === "saved" ? saved.filter(source => {
+    const state = source.provider === "manual" ? "manual" : source.verification;
+    if (verification && verification !== state) return false;
+    if (abstract && (abstract === "yes") !== Boolean(source.abstract?.trim())) return false;
+    const record = [source.title, ...source.authors, source.doi, source.year, source.publication].join(" ").toLowerCase();
+    return terms.every(term => record.includes(term));
+  }) : lastSuccess?.results;
   const previousResults = tab === "find" && Boolean(starting || uncertainStart || job?.status !== "succeeded");
   const showEmpty = tab === "saved" || (!action && !pending && !validation && !failure &&
     (!job || job.status === "succeeded"));
@@ -352,8 +392,8 @@ export function Literature({ projectId, title, initialSources, initialSource, in
         </>
       )}
       {tab === "matrix" ? <LiteratureMatrix projectId={projectId} sources={saved}
-        suggestionsAvailable={meaningAvailable} onOpenLibrary={() => setTab("find")} />
-        : tab === "evidence" ? <EvidenceSearch projectId={projectId} meaningAvailable={meaningAvailable} /> : <div className="split">
+        suggestionsAvailable={matrixAvailable} onOpenLibrary={() => setTab("find")} />
+        : tab === "evidence" ? <EvidenceSearch projectId={projectId} meaningAvailable={meaningAvailable} synthesisAvailable={synthesisAvailable} /> : <div className="split">
         <div className="source-list">
           {tab === "find" && coverage && !previousResults && (
             <div className={"notice" + (coverageLimited ? " warning" : "")} role="status">
@@ -366,13 +406,39 @@ export function Literature({ projectId, title, initialSources, initialSource, in
               {coverageLimited && <p>Results from the provider that responded are shown. Search again to check both providers.</p>}
             </div>
           )}
-          <p className={sourceList?.length ? "result-count" : "sr-only"} role="status" aria-atomic="true">
+          {tab === "saved" && saved.length > 0 && <section className="panel detail-panel form-stack" aria-label="Filter saved sources">
+            <label className="field">Search saved sources
+              <input type="search" ref={libraryInput} value={libraryQuery} maxLength={300}
+                placeholder="Title, author, DOI, journal or year" onChange={e => setLibraryQuery(e.target.value)} />
+            </label>
+            <div className="workspace-filters">
+              <label className="field">Verification
+                <select value={verification} onChange={e => setVerification(e.target.value)}>
+                  <option value="">All records</option>
+                  {Object.entries(verificationLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+                  <option value="manual">User supplied</option>
+                </select>
+              </label>
+              <label className="field">Abstract
+                <select value={abstract} onChange={e => setAbstract(e.target.value)}>
+                  <option value="">Any availability</option>
+                  <option value="yes">With abstract</option>
+                  <option value="no">Without abstract</option>
+                </select>
+              </label>
+            </div>
+            <div className="heading-actions">
+              <span role="status">{sourceList?.length ?? 0} of {saved.length} loaded sources</span>
+              <button type="button" className="text-button inline-link" onClick={clearLibraryFilters}>Clear filters</button>
+            </div>
+          </section>}
+          {tab !== "saved" && <p className={sourceList?.length ? "result-count" : "sr-only"} role="status" aria-atomic="true">
             {sourceList?.length ? <>
-                {previousResults ? `Previous results · ${sourceList.length}` : `${sourceList.length} ${tab === "saved" ? "saved" : "found"}`}
+                {previousResults ? `Previous results · ${sourceList.length}` : `${sourceList.length} found`}
                 {" "}{sourceList.length === 1 ? "source" : "sources"}
                 {tab === "find" && <> for <strong>{lastSuccess?.input.query}</strong>{resultScope && ` · ${resultScope}`}</>}
             </> : tab === "find" && lastSuccess && showEmpty ? `No sources found for ${lastSuccess.input.query}.` : null}
-          </p>
+          </p>}
           {sourceList?.length ? (
               <ul>
                 {sourceList.map((source) => (
@@ -400,9 +466,9 @@ export function Literature({ projectId, title, initialSources, initialSource, in
           ) : showEmpty && (
             <div className="panel empty-panel">
               <span className="tile-icon"><BookOpen size={23} aria-hidden="true" /></span>
-              <h2>{tab === "saved" ? "No saved sources yet" : lastSuccess ?
+              <h2>{tab === "saved" ? saved.length ? "No saved sources match" : "No saved sources yet" : lastSuccess ?
                 coverageLimited ? "No matches from the provider that responded" : "No matching records" : "Search your research topic"}</h2>
-              <p>{tab === "saved" ? "Sources you save appear here." : lastSuccess ? <>Edit your search terms for <strong>{lastSuccess.input.query}</strong> or remove a filter.</> : "Use keywords and a place to explore the literature. Check what you can read before saving a source."}</p>
+              <p>{tab === "saved" ? saved.length ? "Try a shorter search or clear the filters." : "Sources you save appear here." : lastSuccess ? <>Edit your search terms for <strong>{lastSuccess.input.query}</strong> or remove a filter.</> : "Use keywords and a place to explore the literature. Check what you can read before saving a source."}</p>
             </div>
           )}
         </div>

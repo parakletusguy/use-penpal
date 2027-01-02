@@ -1,38 +1,35 @@
 import Image from "next/image";
 import Link from "next/link";
 import { BookOpen, ClipboardList, LayoutDashboard, LockKeyhole, PenLine, Search, Table2 } from "lucide-react";
+import { benchmarkId } from "@/lib/benchmark-deployment";
 import { projectPath } from "@/lib/workflow";
 import { SignOutForm } from "@/components/sign-out-form";
 
 export type WorkspaceView = "overview" | "literature" | "write" | "profile" | "search" | "notes" | "methods" | "data" | "review";
 
-function Brand({ stacked }: { stacked: boolean }) {
+function Brand() {
   return (
-    <Link className={stacked ? "brand brand--stacked" : "brand"} href="/app" aria-label="PenPal projects">
-      {stacked ? (
-        <Image src="/brand/penpal-lockup.jpeg" width={229} height={223} alt="" loading="eager" unoptimized />
-      ) : (
-        <>
-          <Image src="/brand/penpal-mark.jpeg" width={149} height={153} alt="" loading="eager" unoptimized />
-          <span>PenPal</span>
-        </>
-      )}
+    <Link className="brand" href="/app" aria-label="PenPal projects">
+      <Image src="/brand/penpal-mark.jpeg" width={149} height={153} alt="" loading="eager" unoptimized />
+      <span>PenPal</span>
     </Link>
   );
 }
 
 export function AppHeader({ email, title, section }: { email?: string; title?: string; section?: string }) {
+  const benchmark = benchmarkId(process.env.VERCEL_URL);
   return (
     <>
       <a className="skip-link" href="#main-content">Skip to main content</a>
       <header className="topbar">
-        <Brand stacked={email === undefined} />
+        <Brand />
         <nav className="crumbs" aria-label="Current location">
           {title ? <><span>{title}</span><span className="crumb-section" aria-current="page">{section}</span></>
             : <span aria-current="page">Projects</span>}
         </nav>
         {email !== undefined && <SignOutForm email={email} />}
       </header>
+      {benchmark && <p className="benchmark-label">Benchmark <strong>{benchmark}</strong></p>}
     </>
   );
 }

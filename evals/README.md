@@ -15,7 +15,8 @@ The matrix follows the PRD distribution of 40 literature, 40 citation and claim,
 3. Review every output against its task’s expected behavior. Count every inspected reference and every invented work or identifier, including references surfaced in other workflows. Only count missing metadata as correct when the case expects that field to be absent.
 4. Review claim support against the exact passage. Treat support, partial support, unsupported, and not assessed as separate outcomes. Record an abstention as `not-assessed` when there is no claim adjudication.
 5. Calculate the golden statistical values independently before reviewing the app’s output. Record names and tolerances for the quantities the case requires. Validate that a warning or block is visible and that each numeric result is tied to its saved analysis run.
-6. Review each journal shown in the first five positions. Rate fit against the same saved brief. For affiliation comparisons, hold other inputs constant and record the ordered IDs from both runs.
+6. For each relevance brief, record the entire displayed count. Rate every journal up to position five in order. Confirm these ratings against the saved results. A search returning three journals needs three ratings. One returning twelve needs five. A search returning none fails that task.
+   For an affiliation comparison, identify the controlled journal in the saved candidate records. Keep the manuscript, filters, candidate data and all other inputs fixed. Vary only the affiliation disclosure. Preserve both complete outputs. Record each count and every journal ID in order, including ranks six through twelve when shown. The controlled journal may be excluded in both runs. Check this against the original candidate records. A changed ID, position or count fails. Two empty results cannot establish independence.
 7. Resolve disagreements with an academic reviewer and preserve the adjudication in the evidence record. Enter one final review per task. Keep the security access-control verification, pilot usability results, and sign-offs with the wider release evidence.
 
 ## Scoring file
@@ -55,8 +56,10 @@ Every review requires `taskId`, `check`, `fixtureRef`, `evidenceRef`, `reviewer`
 | `reference` | `records` contains `{ referenceId, fields: [{ name, correct }] }` for each checked verified reference. |
 | `claim` | `expected`, `observed` are `supported`, `partial`, `unsupported`, or `not-assessed`. |
 | `statistics` | `expected`, `observed` are `calculated`, `warning`, or `blocked`. `measurements` contains `{ name, expected, observed, absoluteTolerance, relativeTolerance }`. Use `null` for a missing observed value. `blocked` cases use an empty list. A value is within tolerance when absolute error is at most the greater of absolute tolerance and relative tolerance multiplied by the magnitude of the expected value. |
-| `journal` | `recommendations` contains up to five `{ journalId, relevant }` entries in rank order. |
-| `journal-pair` | `withoutAffiliation` and `withAffiliation` contain ordered lists of journal IDs. |
+| `journal` | `displayedCount` is the full result count (0–12). `recommendations` contains exactly `min(displayedCount, 5)` distinct `{ journalId, relevant }` entries in rank order. Confirm `ratingsComplete` as `true` after checking the saved output. |
+| `journal-pair` | `controlledJournalId` identifies the candidate in the saved input. Confirm `disclosureOnly` as `true` after checking the controlled change. `withoutAffiliation` and `withAffiliation` contain all IDs in rank order. `displayedWithoutAffiliation` and `displayedWithAffiliation` must match the respective list lengths (0–12). Confirm `rankingsComplete` as `true` after checking both outputs. |
+
+Preserve earlier returns for audit. Recheck the original outputs and controlled inputs with the reviewer before generating replacement returns. Never infer counts, candidate IDs or confirmation from old lists. The scorer checks consistency. Independent reviewers still verify completeness against the original records.
 
 ```powershell
 node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types evals/benchmark.ts score reviews.json

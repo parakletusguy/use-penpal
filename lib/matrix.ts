@@ -4,25 +4,30 @@ import { ModelBudgetExceeded } from "@/lib/model-budget";
 import { matrixExtractionLimit, type MatrixEdit, type MatrixEntry, type MatrixField, type MatrixSuggestionResponse } from "@/lib/matrix-fields";
 import { extractMatrixQuote } from "@/lib/matrix-extraction-provider";
 import { evidenceWritingModel } from "@/lib/openai-structured";
+import { readSourcePages } from "@/lib/repository";
 import { readSourceTexts } from "@/lib/source-texts";
 import { writer, type getSession } from "@/lib/supabase";
 import type { EvidencePassage } from "@/lib/workflow";
 
 type Session = NonNullable<Awaited<ReturnType<typeof getSession>>>;
 const table = "research_matrix_fields";
-const columns = "source_id,field,status,detail,text_id,passage_no,version";
+// The composite foreign keys tie both joins to the same source, project and owner.
+const columns = "source_id,field,status,detail,text_id,passage_no,version,passage:research_evidence_passages(attachment:research_source_texts(locator))";
+type MatrixRow = Omit<MatrixEntry, "locator"> & {
+  passage: { attachment: { locator: string } | null } | null;
+};
+
+function matrixEntry({ passage, ...entry }: MatrixRow): MatrixEntry {
+  return { ...entry, locator: passage?.attachment?.locator ?? null };
+}
 
 export async function readMatrix(session: Session, projectId: string) {
-  const entries: MatrixEntry[] = [];
-  const pageSize = 500;
-  for (let offset = 0; ; offset += pageSize) {
-    const { data, error } = await session.client.from(table).select(columns)
+  const rows = await readSourcePages<MatrixRow>(undefined, row => row.source_id + ":" + row.field, (_, from, to) =>
+    session.client.from(table).select(columns, { count: "exact" })
       .eq("owner_id", session.id).eq("project_id", projectId)
-      .order("source_id").order("field").range(offset, offset + pageSize - 1);
-    if (error) throw error;
-    entries.push(...data as MatrixEntry[]);
-    if (data.length < pageSize) return entries;
-  }
+      .order("source_id").order("field").range(from, to)
+      .overrideTypes<MatrixRow[], { merge: false }>());
+  return rows.map(matrixEntry);
 }
 
 export async function saveMatrixField(session: Session, projectId: string, input: MatrixEdit) {
@@ -33,11 +38,11 @@ export async function saveMatrixField(session: Session, projectId: string, input
   const mutation = version === 0
     ? target.insert({ ...columnsForOwner, ...record })
     : target.update(record).match({ ...columnsForOwner, version });
-  const { data, error } = await mutation.select(columns).maybeSingle<MatrixEntry>();
+  const { data, error } = await mutation.select(columns).maybeSingle<MatrixRow>();
   if (error?.code === "23505") return "changed" as const;
   if (error?.code === "23503") return "invalid-evidence" as const;
   if (error) throw error;
-  return data ?? "changed";
+  return data ? matrixEntry(data) : "changed";
 }
 
 const fieldTerms: Record<MatrixField, string> = {

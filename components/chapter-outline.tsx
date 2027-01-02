@@ -1,9 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Plus } from "lucide-react";
 import { outlineOf, sectionControls, type OutlineChange } from "@/lib/outline";
 import type { Draft } from "@/lib/workflow";
+
+type SectionForm =
+  | { action: "rename"; id: string; original: string; title: string }
+  | { action: "add"; parent?: string; title: string };
 
 export function ChapterOutline({ document, current, disabled, onNavigate, onWrite, onChange }: {
   document: Draft;
@@ -16,10 +20,20 @@ export function ChapterOutline({ document, current, disabled, onNavigate, onWrit
   const headings = outlineOf(document);
   const entry = headings.find(({ id }) => id === current);
   const controls = sectionControls(document, current);
-  const [form, setForm] = useState<{ action: "add" | "rename"; title: string; parent?: string } | null>(null);
+  const [form, setForm] = useState<SectionForm | null>(null);
+  // Caret movement can change the active chapter while an outline edit is open.
+  const stale = form && (form.action === "rename"
+    ? !headings.some(h => h.id === form.id && h.title === form.original)
+    : form.parent !== undefined && !headings.some(h => h.id === form.parent && h.level === 1));
   const [collapsed, setCollapsed] = useState<string[]>([]);
+  const panel = useRef<HTMLDetailsElement>(null);
 
-  return <details className="panel chapter-outline" open>
+  // In the single-column layout an open outline pushes the manuscript off the first screen.
+  useLayoutEffect(() => {
+    if (panel.current && window.matchMedia("(max-width: 60rem)").matches) panel.current.open = false;
+  }, []);
+
+  return <details ref={panel} className="panel chapter-outline" open>
     <summary>Chapter outline</summary>
     <nav aria-label="Manuscript sections">
       <ol>{headings.map(({ id, title, level }, index) => {
@@ -42,7 +56,7 @@ export function ChapterOutline({ document, current, disabled, onNavigate, onWrit
     {entry && controls && <div className="chapter-actions">
       <button className="button secondary" type="button" disabled={disabled} onClick={() => onWrite(entry.id)}>Write here</button>
       <button className="text-button inline-link" type="button" disabled={disabled}
-        onClick={() => setForm({ action: "rename", title: entry.title })}>Rename</button>
+        onClick={() => setForm({ action: "rename", id: entry.id, original: entry.title, title: entry.title })}>Rename</button>
       <div className="chapter-move" role="group" aria-label="Reorder section">
         <button className="icon-button" type="button" aria-label="Move section up"
           title="Move section up" disabled={disabled || !controls.up}
@@ -61,22 +75,26 @@ export function ChapterOutline({ document, current, disabled, onNavigate, onWrit
     {form && <form className="form-stack chapter-form" onSubmit={(event) => {
       event.preventDefault();
       const title = form.title.trim();
-      if (!title) return;
+      if (disabled || stale || !title) return;
       const change = form.action === "rename"
-        ? { action: form.action, id: current, title }
+        ? { action: form.action, id: form.id, title }
         : { action: form.action, id: "section-" + crypto.randomUUID(), title, parent: form.parent };
       if (onChange(change)) {
-        if (form.parent) setCollapsed((previous) => previous.filter((id) => id !== form.parent));
+        if (form.action === "add" && form.parent) setCollapsed((previous) => previous.filter((id) => id !== form.parent));
         setForm(null);
       }
     }}>
+      {stale
+        ? <p className="notice warning" role="alert">The section changed or was removed. Cancel and choose a section again.</p>
+        : form.action === "rename" && <p id="rename-target">Renaming “{form.original}”</p>}
       <label className="field">Section title
         <input required autoFocus maxLength={120} value={form.title} disabled={disabled}
+          aria-describedby={!stale && form.action === "rename" ? "rename-target" : undefined}
           onChange={(event) => setForm({ ...form, title: event.target.value })} />
       </label>
       <div className="chapter-actions">
         <button className="button secondary" type="button" onClick={() => setForm(null)}>Cancel</button>
-        <button className="button primary" type="submit" disabled={disabled}>{form.action === "rename" ? "Save name" : "Add section"}</button>
+        <button className="button primary" type="submit" disabled={disabled || !!stale}>{form.action === "rename" ? "Save name" : "Add section"}</button>
       </div>
     </form>}
   </details>;
